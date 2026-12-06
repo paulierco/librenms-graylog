@@ -129,6 +129,44 @@ $histo = GraylogDataService::buildHistogramFromRows([
     ['timestamp' => '2026-12-06T09:02:00Z', 'level' => 4],
     ['timestamp' => '2026-12-06T09:03:00Z', 'level' => 6],
 ], 3600);
-check(count($histo) === 1 && $histo[0]['error'] === 1 && $histo[0]['warning'] === 1 && $histo[0]['info'] === 1, 'buckets severity counts accurately');
+check(count($histo) === 3 && $histo[0]['error'] === 1 && $histo[1]['warning'] === 1 && $histo[2]['info'] === 1, 'adaptive histogram splits short 2-minute burst into fine bars');
+
+// 7. v0.2.0 "-" placeholder filtering, subsystem extraction & AOS7 quick filters
+$normAos = GraylogClient::normalizeMessageRecord([
+    'timestamp' => '2026-12-06T13:03:49.000Z',
+    'source' => 'switch0-7',
+    'level' => 4,
+    'facility' => 'local0',
+    'message' => 'switch0-7 swlogd ipni dos WARN: VRF 0: DoS type invalid ip from 0.0.0.0/bc:24:11:87:46:77 on port 2/1/23',
+    'action' => '-',
+    'srcip' => '-',
+    'gl2_remote_port' => 514,
+]);
+check(! isset($normAos['fields']['action']) && ! isset($normAos['fields']['srcip']), 'strips Graylog "-" placeholder fields');
+check(($normAos['fields']['gl2_remote_port'] ?? 0) === 514, 'keeps non-placeholder structured fields');
+check($normAos['subsystem'] === 'ipni/dos', 'extracts OmniSwitch swlogd ipni/dos subsystem');
+
+check(GraylogClient::extractSubsystem('switch0-7 swlogd flashManager Main INFO: flashMgrValidateImage_exec: valid') === 'flashManager', 'extracts flashManager subsystem');
+check(GraylogClient::extractSubsystem('switch0-7 sshd-session[31460] Received publickey for root') === 'sshd-session', 'extracts sshd-session daemon');
+check(GraylogClient::extractSubsystem('%BGP-5-ADJCHANGE: neighbor 10.0.0.1 Up') === 'BGP', 'extracts Cisco BGP mnemonic');
+check(GraylogClient::extractSubsystem('fw log', ['type' => 'traffic', 'subtype' => 'forward']) === 'traffic/forward', 'extracts FortiGate type/subtype');
+
+$aosFilters = DeviceMatcher::quickFiltersForOs('aos7');
+$aosIds = array_column($aosFilters, 'id');
+check(in_array('aos_no_noise', $aosIds, true) && in_array('aos_dos', $aosIds, true) && in_array('aos_arp', $aosIds, true), 'AOS7 gets OmniSwitch quick filters');
+
+$subSummary = GraylogDataService::summarizeSubsystems([
+    ['subsystem' => 'flashManager', 'level' => 6],
+    ['subsystem' => 'flashManager', 'level' => 6],
+    ['subsystem' => 'ipni/dos', 'level' => 4],
+]);
+check(count($subSummary) === 2 && $subSummary[0]['name'] === 'flashManager' && $subSummary[0]['count'] === 2, 'summarizes subsystems sorted by count');
+
+$sevAgg = GraylogDataService::summarizeSeverityAggregate([
+    ['level' => 3, 'count' => 2],
+    ['level' => 4, 'count' => 15],
+    ['level' => 6, 'count' => 100],
+]);
+check($sevAgg['error'] === 2 && $sevAgg['warning'] === 15 && $sevAgg['info'] === 100 && $sevAgg['total'] === 117, 'summarizes full-window severity aggregate');
 
 echo "\nAll {$passed} unit assertions passed.\n";

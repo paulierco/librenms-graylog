@@ -5,9 +5,15 @@
 <style>
 .gl-wrap { margin-top: 10px; }
 .gl-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
-.gl-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+.gl-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; align-items: center; }
 .gl-pill { cursor: pointer; font-size: 12px; padding: 3px 9px; border-radius: 12px; border: 1px solid rgba(128,128,128,0.35); background: transparent; color: inherit; }
 .gl-pill:hover, .gl-pill.active { background: #337ab7; color: #fff; border-color: #337ab7; }
+.gl-sub-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; font-size: 12px; }
+.gl-sub-chip { display: inline-flex; align-items: center; border-radius: 12px; border: 1px solid rgba(128,128,128,0.35); overflow: hidden; font-size: 11px; }
+.gl-sub-chip-btn { border: none; background: transparent; color: inherit; padding: 2px 8px; cursor: pointer; }
+.gl-sub-chip-btn:hover { background: rgba(51,122,183,0.16); }
+.gl-sub-chip-x { border: none; border-left: 1px solid rgba(128,128,128,0.28); background: transparent; color: #d9534f; padding: 2px 6px; cursor: pointer; font-weight: 700; }
+.gl-sub-chip-x:hover { background: #d9534f; color: #fff; }
 .gl-histo-box { padding: 10px 12px; border: 1px solid rgba(128,128,128,0.25); border-radius: 4px; margin-bottom: 12px; }
 .gl-row { cursor: pointer; }
 .gl-fields-row { background: rgba(128,128,128,0.06); }
@@ -23,6 +29,9 @@
 .gl-sev-warn { background: #f0ad4e; }
 .gl-sev-info { background: #5bc0de; }
 .gl-sev-debug { background: #777; }
+.gl-sub-badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px; border: 1px solid rgba(128,128,128,0.35); font-family: monospace; white-space: nowrap; }
+.gl-cnt-badge { display: inline-block; min-width: 30px; text-align: center; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 10px; background: #337ab7; color: #fff; }
+.gl-group-list { margin: 6px 0 0 0; padding-left: 18px; font-family: monospace; font-size: 11px; max-height: 200px; overflow-y: auto; }
 </style>
 
 <div class="gl-wrap" id="gl-device-app"
@@ -57,6 +66,11 @@
                 @endforeach
             </div>
 
+            <div class="btn-group btn-group-xs" id="gl-view-group" role="group" aria-label="View mode">
+                <button type="button" class="btn btn-primary gl-view-btn" data-view="raw" title="Chronological log stream">Raw</button>
+                <button type="button" class="btn btn-default gl-view-btn" data-view="grouped" title="Collapse repeated log patterns with occurrence counts">Grouped</button>
+            </div>
+
             <div style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
                 <select id="gl-autorefresh" class="form-control input-sm" style="width: auto;" title="Auto-refresh">
                     <option value="0">Auto-refresh: Off</option>
@@ -86,9 +100,10 @@
                 <div class="input-group input-group-sm">
                     <span class="input-group-addon"><i class="fa fa-search" aria-hidden="true"></i></span>
                     <input type="text" id="gl-query" class="form-control"
-                           placeholder="Lucene query (e.g. action:deny AND dstport:443, NOT healthcheck)">
+                           placeholder="Lucene query (e.g. NOT &quot;flashManager&quot;, action:deny AND dstport:443)">
                     <span class="input-group-btn">
                         <button type="submit" class="btn btn-primary">Search</button>
+                        <button type="button" id="gl-clear-btn" class="btn btn-default" title="Clear query &amp; filters">&times;</button>
                     </span>
                 </div>
             </div>
@@ -134,18 +149,24 @@
                     {{ $qf['label'] }}
                 </button>
             @endforeach
-            <span class="text-muted" style="font-size: 11px; margin-left: auto; align-self: center;">
+            <span class="text-muted" style="font-size: 11px; margin-left: auto;">
                 Matched {{ $sourceField }}: <code>{{ implode(', ', array_slice($candidates, 0, 5)) }}{{ count($candidates) > 5 ? '…' : '' }}</code>
             </span>
         </div>
+
+        {{-- Dynamic Subsystem Facet Chips (Click to focus, × to exclude) --}}
+        <div class="gl-sub-bar" id="gl-sub-bar" style="display: none;"></div>
 
         <div id="gl-error-box" class="alert alert-danger" style="display: none;"></div>
 
         {{-- Severity-Stacked Volume Histogram --}}
         <div class="gl-histo-box">
-            <div style="display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 6px;">
-                <span><strong>Log Volume by Severity</strong> <span id="gl-summary-count" class="text-muted"></span></span>
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; font-size: 11px; margin-bottom: 6px; gap: 6px;">
                 <span>
+                    <strong>Log Volume by Severity</strong>
+                    <span id="gl-summary-count" class="text-muted"></span>
+                </span>
+                <span id="gl-window-totals">
                     <span style="color:#d9534f;">&#9632; Error (&le;3)</span> &nbsp;
                     <span style="color:#f0ad4e;">&#9632; Warning (4)</span> &nbsp;
                     <span style="color:#5bc0de;">&#9632; Info/Debug (5-7)</span>
@@ -162,9 +183,9 @@
                         <tr>
                             <th style="width: 155px;">Timestamp (UTC)</th>
                             <th style="width: 92px;">Severity</th>
-                            <th style="width: 150px;">Source</th>
-                            <th style="width: 110px;">Facility</th>
-                            <th>Message <span class="text-muted" style="font-weight: normal; font-size: 11px;">(click row to inspect structured fields)</span></th>
+                            <th style="width: 145px;">Subsystem</th>
+                            <th style="width: 105px;">Facility</th>
+                            <th id="gl-msg-col-head">Message <span class="text-muted" style="font-weight: normal; font-size: 11px;">(click row to inspect structured fields)</span></th>
                         </tr>
                     </thead>
                     <tbody id="gl-tbody">
@@ -231,13 +252,17 @@
         q: '',
         stream: '',
         level: '',
+        viewMode: 'raw',
+        lastRows: [],
         timer: null
     };
 
     var tbody = document.getElementById('gl-tbody');
     var errBox = document.getElementById('gl-error-box');
     var histoEl = document.getElementById('gl-histogram');
+    var subBar = document.getElementById('gl-sub-bar');
     var summaryEl = document.getElementById('gl-summary-count');
+    var winTotalsEl = document.getElementById('gl-window-totals');
     var pageInfoEl = document.getElementById('gl-page-info');
     var prevBtn = document.getElementById('gl-prev-btn');
     var nextBtn = document.getElementById('gl-next-btn');
@@ -285,6 +310,65 @@
         jsonLink.href = exportUrl + '?' + pJson.toString();
     }
 
+    function appendQueryTerm(term) {
+        state.q = state.q ? ('(' + state.q + ') AND ' + term) : term;
+        queryInput.value = state.q;
+        state.page = 1;
+        loadLogs();
+    }
+
+    function appendFieldFilter(field, value, exclude) {
+        var escapedVal = String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        var term = (exclude ? 'NOT ' : '') + field + ':"' + escapedVal + '"';
+        appendQueryTerm(term);
+    }
+
+    function renderSubsystemChips(subsystems) {
+        if (!subBar) return;
+        if (!subsystems || !subsystems.length) {
+            subBar.style.display = 'none';
+            subBar.innerHTML = '';
+            return;
+        }
+        subBar.style.display = 'flex';
+        subBar.innerHTML = '';
+
+        var lbl = document.createElement('span');
+        lbl.className = 'text-muted';
+        lbl.style.fontSize = '11px';
+        lbl.textContent = 'Subsystems (click to filter, × to hide):';
+        subBar.appendChild(lbl);
+
+        subsystems.forEach(function (sub) {
+            var token = String(sub.name || '').split('/')[0];
+            var escapedTok = token.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            var chip = document.createElement('span');
+            chip.className = 'gl-sub-chip';
+
+            var incBtn = document.createElement('button');
+            incBtn.type = 'button';
+            incBtn.className = 'gl-sub-chip-btn';
+            incBtn.title = 'Filter to ' + sub.name;
+            incBtn.textContent = sub.name + ' (' + sub.count + ')';
+            incBtn.addEventListener('click', function () {
+                appendQueryTerm('"' + escapedTok + '"');
+            });
+
+            var excBtn = document.createElement('button');
+            excBtn.type = 'button';
+            excBtn.className = 'gl-sub-chip-x';
+            excBtn.title = 'Exclude ' + token + ' from results';
+            excBtn.textContent = '×';
+            excBtn.addEventListener('click', function () {
+                appendQueryTerm('NOT "' + escapedTok + '"');
+            });
+
+            chip.appendChild(incBtn);
+            chip.appendChild(excBtn);
+            subBar.appendChild(chip);
+        });
+    }
+
     function renderHistogram(buckets) {
         if (!buckets || !buckets.length) {
             histoEl.innerHTML = '<div class="text-muted text-center" style="padding-top:28px;font-size:12px;">No messages in selected window</div>';
@@ -293,12 +377,12 @@
         var maxVal = 1;
         buckets.forEach(function (b) { if (b.total > maxVal) maxVal = b.total; });
         var w = 1000, h = 80, padB = 18, plotH = h - padB;
-        var barW = Math.max(4, Math.floor((w - 10) / buckets.length) - 2);
         var step = (w - 10) / buckets.length;
+        var barW = Math.max(4, Math.min(48, Math.floor(step) - 2));
         var svg = ['<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" style="width:100%;height:80px;display:block;">'];
 
         buckets.forEach(function (b, idx) {
-            var x = 5 + idx * step;
+            var x = 5 + idx * step + Math.max(0, (step - barW) / 2);
             var hInfo = (b.info / maxVal) * plotH;
             var hWarn = (b.warning / maxVal) * plotH;
             var hErr = (b.error / maxVal) * plotH;
@@ -324,16 +408,144 @@
         histoEl.innerHTML = svg.join('');
     }
 
-    function appendFieldFilter(field, value, exclude) {
-        var escapedVal = String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        var term = (exclude ? 'NOT ' : '') + field + ':"' + escapedVal + '"';
-        state.q = state.q ? (state.q + ' AND ' + term) : term;
-        queryInput.value = state.q;
-        state.page = 1;
-        loadLogs();
+    function buildFieldsGrid(row) {
+        var grid = document.createElement('div');
+        grid.className = 'gl-fields-grid';
+        var allFields = Object.assign({
+            source: row.source,
+            gl2_remote_ip: row.gl2_remote_ip,
+            facility: row.facility,
+            level: row.level
+        }, row.fields || {});
+
+        Object.keys(allFields).forEach(function (k) {
+            var v = allFields[k];
+            if (v === null || v === undefined || v === '' || v === '-') return;
+            var valStr = (typeof v === 'object') ? JSON.stringify(v) : String(v);
+            var item = document.createElement('div');
+            item.className = 'gl-field-item';
+
+            var keyEl = document.createElement('span');
+            keyEl.className = 'gl-field-key';
+            keyEl.textContent = k + ':';
+
+            var valEl = document.createElement('span');
+            valEl.textContent = valStr;
+
+            var acts = document.createElement('span');
+            acts.className = 'gl-field-actions';
+
+            var plusBtn = document.createElement('button');
+            plusBtn.type = 'button';
+            plusBtn.className = 'gl-field-btn text-success';
+            plusBtn.textContent = '+Filter';
+            plusBtn.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                appendFieldFilter(k, valStr, false);
+            });
+
+            var minusBtn = document.createElement('button');
+            minusBtn.type = 'button';
+            minusBtn.className = 'gl-field-btn text-danger';
+            minusBtn.textContent = '-Exclude';
+            minusBtn.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                appendFieldFilter(k, valStr, true);
+            });
+
+            acts.appendChild(plusBtn);
+            acts.appendChild(minusBtn);
+            item.appendChild(keyEl);
+            item.appendChild(valEl);
+            item.appendChild(acts);
+            grid.appendChild(item);
+        });
+        return grid;
     }
 
-    function renderRows(rows) {
+    function normalizePattern(msg) {
+        return String(msg || '')
+            .replace(/\[\d+\]/g, '[*]')
+            .replace(/msg_id\(-?\d+\)/g, 'msg_id(*)')
+            .replace(/repeated \d+ times/g, 'repeated * times')
+            .replace(/(\.cfg)[A-Za-z0-9]{6}\b/g, '$1*')
+            .replace(/\bport \d+\b/g, 'port *');
+    }
+
+    function renderGroupedRows(rows) {
+        if (!rows || !rows.length) {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">No messages matched this query.</td></tr>';
+            return;
+        }
+        var groups = {};
+        var order = [];
+        rows.forEach(function (row) {
+            var key = (row.level != null ? row.level : 'x') + '|' + (row.subsystem || '') + '|' + normalizePattern(row.message);
+            if (!groups[key]) {
+                groups[key] = { sample: row, items: [], firstTs: row.timestamp, lastTs: row.timestamp };
+                order.push(key);
+            }
+            groups[key].items.push(row);
+            groups[key].firstTs = row.timestamp;
+        });
+
+        order.sort(function (a, b) { return groups[b].items.length - groups[a].items.length; });
+        tbody.innerHTML = '';
+
+        order.forEach(function (key) {
+            var g = groups[key];
+            var row = g.sample;
+            var cnt = g.items.length;
+            var tsHtml = esc(g.lastTs);
+            if (cnt > 1 && g.firstTs !== g.lastTs) {
+                tsHtml += '<div class="text-muted" style="font-size:10px;">since ' + esc(g.firstTs) + '</div>';
+            }
+
+            var tr = document.createElement('tr');
+            tr.className = 'gl-row';
+            tr.innerHTML =
+                '<td style="white-space:nowrap;font-size:12px;">' + tsHtml + '</td>' +
+                '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
+                '<td>' + (row.subsystem ? '<span class="gl-sub-badge">' + esc(row.subsystem) + '</span>' : '<span class="text-muted">—</span>') + '</td>' +
+                '<td style="font-size:12px;"><span class="gl-cnt-badge">&times;' + cnt + '</span></td>' +
+                '<td class="gl-msg-cell">' + esc(row.message) + '</td>';
+
+            var detailTr = document.createElement('tr');
+            detailTr.className = 'gl-fields-row';
+            detailTr.style.display = 'none';
+            var td = document.createElement('td');
+            td.colSpan = 5;
+
+            if (cnt > 1) {
+                var heading = document.createElement('div');
+                heading.style.fontSize = '11px';
+                heading.style.fontWeight = '600';
+                heading.textContent = cnt + ' occurrences in this page:';
+                td.appendChild(heading);
+
+                var ul = document.createElement('ul');
+                ul.className = 'gl-group-list';
+                g.items.slice(0, 25).forEach(function (it) {
+                    var li = document.createElement('li');
+                    li.textContent = '[' + it.timestamp + '] ' + it.message;
+                    ul.appendChild(li);
+                });
+                td.appendChild(ul);
+            }
+
+            td.appendChild(buildFieldsGrid(row));
+            detailTr.appendChild(td);
+
+            tr.addEventListener('click', function () {
+                detailTr.style.display = detailTr.style.display === 'none' ? '' : 'none';
+            });
+
+            tbody.appendChild(tr);
+            tbody.appendChild(detailTr);
+        });
+    }
+
+    function renderRawRows(rows) {
         if (!rows || !rows.length) {
             tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">No messages matched this query.</td></tr>';
             return;
@@ -345,7 +557,7 @@
             tr.innerHTML =
                 '<td style="white-space:nowrap;font-size:12px;">' + esc(row.timestamp) + '</td>' +
                 '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
-                '<td><code>' + esc(row.source || row.gl2_remote_ip) + '</code></td>' +
+                '<td>' + (row.subsystem ? '<span class="gl-sub-badge">' + esc(row.subsystem) + '</span>' : '<code>' + esc(row.source || row.gl2_remote_ip) + '</code>') + '</td>' +
                 '<td style="font-size:12px;">' + esc(row.facility) + '</td>' +
                 '<td class="gl-msg-cell">' + esc(row.message) + '</td>';
 
@@ -354,60 +566,7 @@
             detailTr.style.display = 'none';
             var td = document.createElement('td');
             td.colSpan = 5;
-
-            var grid = document.createElement('div');
-            grid.className = 'gl-fields-grid';
-            var allFields = Object.assign({
-                source: row.source,
-                gl2_remote_ip: row.gl2_remote_ip,
-                facility: row.facility,
-                level: row.level
-            }, row.fields || {});
-
-            Object.keys(allFields).forEach(function (k) {
-                var v = allFields[k];
-                if (v === null || v === undefined || v === '') return;
-                var valStr = (typeof v === 'object') ? JSON.stringify(v) : String(v);
-                var item = document.createElement('div');
-                item.className = 'gl-field-item';
-
-                var keyEl = document.createElement('span');
-                keyEl.className = 'gl-field-key';
-                keyEl.textContent = k + ':';
-
-                var valEl = document.createElement('span');
-                valEl.textContent = valStr;
-
-                var acts = document.createElement('span');
-                acts.className = 'gl-field-actions';
-
-                var plusBtn = document.createElement('button');
-                plusBtn.type = 'button';
-                plusBtn.className = 'gl-field-btn text-success';
-                plusBtn.textContent = '+Filter';
-                plusBtn.addEventListener('click', function (ev) {
-                    ev.stopPropagation();
-                    appendFieldFilter(k, valStr, false);
-                });
-
-                var minusBtn = document.createElement('button');
-                minusBtn.type = 'button';
-                minusBtn.className = 'gl-field-btn text-danger';
-                minusBtn.textContent = '-Exclude';
-                minusBtn.addEventListener('click', function (ev) {
-                    ev.stopPropagation();
-                    appendFieldFilter(k, valStr, true);
-                });
-
-                acts.appendChild(plusBtn);
-                acts.appendChild(minusBtn);
-                item.appendChild(keyEl);
-                item.appendChild(valEl);
-                item.appendChild(acts);
-                grid.appendChild(item);
-            });
-
-            td.appendChild(grid);
+            td.appendChild(buildFieldsGrid(row));
             detailTr.appendChild(td);
 
             tr.addEventListener('click', function () {
@@ -417,6 +576,14 @@
             tbody.appendChild(tr);
             tbody.appendChild(detailTr);
         });
+    }
+
+    function renderTable() {
+        if (state.viewMode === 'grouped') {
+            renderGroupedRows(state.lastRows);
+        } else {
+            renderRawRows(state.lastRows);
+        }
     }
 
     function loadLogs() {
@@ -431,12 +598,23 @@
                     errBox.style.display = 'block';
                     errBox.textContent = data.error;
                 }
+                state.lastRows = data.rows || [];
+                renderSubsystemChips(data.subsystems || []);
                 renderHistogram(data.histogram || []);
-                renderRows(data.rows || []);
-                summaryEl.textContent = '(' + (data.rows ? data.rows.length : 0) + ' shown / ' + (data.total || 0) + ' total)';
-                pageInfoEl.textContent = 'Page ' + state.page + ' — showing ' + (data.rows ? data.rows.length : 0) + ' of ' + (data.total || 0);
+                renderTable();
+
+                var st = data.severity_totals;
+                if (st && winTotalsEl) {
+                    winTotalsEl.innerHTML =
+                        '<span style="color:#d9534f;">&#9632; Error (&le;3): <strong>' + Number(st.error || 0).toLocaleString() + '</strong></span> &nbsp; ' +
+                        '<span style="color:#f0ad4e;">&#9632; Warning (4): <strong>' + Number(st.warning || 0).toLocaleString() + '</strong></span> &nbsp; ' +
+                        '<span style="color:#5bc0de;">&#9632; Info/Debug (5-7): <strong>' + Number(st.info || 0).toLocaleString() + '</strong></span>';
+                }
+
+                summaryEl.textContent = '(' + state.lastRows.length + ' shown / ' + Number(data.total || 0).toLocaleString() + ' in window)';
+                pageInfoEl.textContent = 'Page ' + state.page + ' — showing ' + state.lastRows.length + ' of ' + Number(data.total || 0).toLocaleString();
                 prevBtn.disabled = state.page <= 1;
-                nextBtn.disabled = !data.rows || data.rows.length < state.limit;
+                nextBtn.disabled = state.lastRows.length < state.limit;
                 if (data.deep_link && deepLink) {
                     deepLink.href = data.deep_link;
                     deepLink.style.display = '';
@@ -459,6 +637,20 @@
         loadLogs();
     });
 
+    document.getElementById('gl-clear-btn').addEventListener('click', function () {
+        state.q = '';
+        state.level = '';
+        state.stream = '';
+        state.page = 1;
+        queryInput.value = '';
+        levelSelect.value = '';
+        streamSelect.value = '';
+        document.querySelectorAll('#gl-quick-pills .gl-pill').forEach(function (p, i) {
+            p.classList.toggle('active', i === 0);
+        });
+        loadLogs();
+    });
+
     [streamSelect, levelSelect, limitSelect].forEach(function (el) {
         el.addEventListener('change', function () {
             state.stream = streamSelect.value;
@@ -478,6 +670,17 @@
             state.range = parseInt(btn.getAttribute('data-range'), 10);
             state.page = 1;
             loadLogs();
+        });
+    });
+
+    document.querySelectorAll('.gl-view-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            document.querySelectorAll('.gl-view-btn').forEach(function (b) {
+                b.className = 'btn btn-default gl-view-btn';
+            });
+            btn.className = 'btn btn-primary gl-view-btn';
+            state.viewMode = btn.getAttribute('data-view') || 'raw';
+            renderTable();
         });
     });
 

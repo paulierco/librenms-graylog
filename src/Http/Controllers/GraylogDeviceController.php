@@ -66,7 +66,7 @@ final class GraylogDeviceController extends Controller
             if ($out === false) {
                 return;
             }
-            fputcsv($out, ['timestamp', 'source', 'gl2_remote_ip', 'level', 'level_name', 'facility', 'message', 'fields_json']);
+            fputcsv($out, ['timestamp', 'source', 'gl2_remote_ip', 'level', 'level_name', 'subsystem', 'facility', 'message', 'fields_json']);
             foreach ($rows as $row) {
                 fputcsv($out, [
                     (string) ($row['timestamp'] ?? ''),
@@ -74,6 +74,7 @@ final class GraylogDeviceController extends Controller
                     (string) ($row['gl2_remote_ip'] ?? ''),
                     $row['level'] ?? '',
                     (string) ($row['level_name'] ?? ''),
+                    (string) ($row['subsystem'] ?? ''),
                     (string) ($row['facility'] ?? ''),
                     (string) ($row['message'] ?? ''),
                     json_encode($row['fields'] ?? [], JSON_UNESCAPED_SLASHES) ?: '{}',

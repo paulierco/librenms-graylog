@@ -587,6 +587,7 @@ final class GraylogClient
 
     /**
      * Normalize a single Graylog message dictionary into standard + structured fields.
+     * Filters out Graylog 7's "-" placeholder values for unset index fields.
      *
      * @param array<string, mixed> $raw
      * @return array<string, mixed>
@@ -596,7 +597,7 @@ final class GraylogClient
         $coreKeys = ['timestamp', 'source', 'message', 'level', 'facility', 'gl2_remote_ip', 'gl2_message_id', '_id', 'streams'];
         $extra = [];
         foreach ($raw as $k => $v) {
-            if (in_array($k, $coreKeys, true) || $v === null || $v === '') {
+            if (in_array($k, $coreKeys, true) || $v === null || $v === '' || $v === '-') {
                 continue;
             }
             $extra[(string) $k] = $v;
@@ -606,18 +607,73 @@ final class GraylogClient
         $levelRaw = $raw['level'] ?? null;
         $level = is_numeric($levelRaw) ? (int) $levelRaw : null;
 
+        $cleanCore = static fn (mixed $val): string => ($val === null || $val === '-') ? '' : (string) $val;
+        $message = $cleanCore($raw['message'] ?? '');
+        $facility = $cleanCore($raw['facility'] ?? '');
+
         return [
-            'id' => (string) ($raw['_id'] ?? $raw['gl2_message_id'] ?? ''),
-            'timestamp' => (string) ($raw['timestamp'] ?? ''),
-            'source' => (string) ($raw['source'] ?? ''),
-            'gl2_remote_ip' => (string) ($raw['gl2_remote_ip'] ?? ''),
+            'id' => $cleanCore($raw['_id'] ?? $raw['gl2_message_id'] ?? ''),
+            'timestamp' => $cleanCore($raw['timestamp'] ?? ''),
+            'source' => $cleanCore($raw['source'] ?? ''),
+            'gl2_remote_ip' => $cleanCore($raw['gl2_remote_ip'] ?? ''),
             'level' => $level,
             'level_name' => self::severityName($level),
-            'facility' => (string) ($raw['facility'] ?? ''),
-            'message' => (string) ($raw['message'] ?? ''),
+            'facility' => $facility,
+            'subsystem' => self::extractSubsystem($message, $extra),
+            'message' => $message,
             'streams' => is_array($raw['streams'] ?? null) ? $raw['streams'] : [],
             'fields' => $extra,
         ];
+    }
+
+    /**
+     * Extract a clean daemon / subsystem tag from structured fields or syslog message text
+     * (OmniSwitch swlogd, FortiGate subtype, Cisco/EOS mnemonics, Linux daemons).
+     *
+     * @param array<string, mixed> $fields
+     */
+    public static function extractSubsystem(string $message, array $fields = []): string
+    {
+        // 1. Structured firewall/vendor fields (e.g. FortiGate type/subtype)
+        if (! empty($fields['subtype']) && is_string($fields['subtype']) && $fields['subtype'] !== '-') {
+            $type = (! empty($fields['type']) && is_string($fields['type']) && $fields['type'] !== '-') ? $fields['type'].'/' : '';
+
+            return $type.$fields['subtype'];
+        }
+        if (! empty($fields['application_name']) && is_string($fields['application_name']) && $fields['application_name'] !== '-') {
+            return $fields['application_name'];
+        }
+
+        // 2. Alcatel-Lucent OmniSwitch: "<host> swlogd <app> <subapp> <SEV>: ..."
+        if (preg_match('/\bswlogd\s+([A-Za-z0-9_.-]+)(?:\s+([A-Za-z0-9_.-]+))?\s+(?:INFO|WARN|WARNING|ERR|ERROR|EVENT|ALERT|CRIT|DEBUG):/i', $message, $m)) {
+            $app = $m[1];
+            $sub = $m[2] ?? '';
+            if ($sub !== '' && strcasecmp($sub, $app) !== 0 && ! in_array(strtolower($sub), ['main', 'pkg', 'mipgwd', 'lanni', 'lancmmmip'], true)) {
+                return $app.'/'.$sub;
+            }
+
+            return $app;
+        }
+        if (str_contains($message, 'swlogd ^^ repeated')) {
+            return 'swlogd/repeated';
+        }
+
+        // 3. Cisco / NX-OS / Arista EOS mnemonic: %BGP-5-ADJCHANGE:
+        if (preg_match('/%([A-Z0-9_]+)-\d+-[A-Z0-9_]+:/', $message, $m)) {
+            return $m[1];
+        }
+
+        // 4. Standard syslog daemon with PID: "<host> sshd-session[31460] ..."
+        if (preg_match('/^(?:\S+\s+)?([A-Za-z0-9_.-]+)\[\d+\]/', $message, $m)) {
+            return $m[1];
+        }
+
+        // 5. Simple prefix like "validate_sig ..."
+        if (preg_match('/^(validate_sig|kernel|systemd|cron|sudo)\b/i', $message, $m)) {
+            return strtolower($m[1]);
+        }
+
+        return '';
     }
 
     public static function severityName(?int $level): string

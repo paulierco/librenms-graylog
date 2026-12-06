@@ -124,16 +124,27 @@ final class GraylogDataService
 
         $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
         $histogram = self::buildHistogramFromRows($result['rows'], $range);
+        $subsystems = self::summarizeSubsystems($result['rows']);
+
+        $severityTotals = null;
+        if (($timerange['type'] ?? '') === 'relative' && $result['error'] === null) {
+            $lvlAgg = $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
+            if ($lvlAgg['error'] === null && ! empty($lvlAgg['rows'])) {
+                $severityTotals = self::summarizeSeverityAggregate($lvlAgg['rows']);
+            }
+        }
 
         return [
             'ok' => $result['error'] === null,
             'error' => $result['error'],
             'rows' => $result['rows'],
-            'total' => $result['total'],
+            'total' => $severityTotals['total'] ?? $result['total'],
             'page' => $page,
             'limit' => $limit,
             'effective_timerange' => $result['effective_timerange'],
             'histogram' => $histogram,
+            'subsystems' => $subsystems,
+            'severity_totals' => $severityTotals,
             'query' => $composedQuery,
             'deep_link' => self::buildDeepLink($this->publicBaseUrl(), $composedQuery, $timerange, $streams),
         ];
@@ -342,7 +353,9 @@ final class GraylogDataService
     }
 
     /**
-     * Bucket retrieved messages into a severity-stacked histogram (Emergency/Alert/Crit/Error, Warning, Info/Notice/Debug).
+     * Bucket retrieved messages into a severity-stacked histogram (Emergency..Error, Warning, Info..Debug).
+     * Automatically adapts bucket width to the actual timestamp span of the messages so high-volume
+     * bursts render as multiple readable bars instead of a single flat block.
      *
      * @param array<int, array<string, mixed>> $rows
      * @return array<int, array{bucket: string, error: int, warning: int, info: int, total: int}>
@@ -353,22 +366,44 @@ final class GraylogDataService
             return [];
         }
 
+        $timestamps = [];
+        foreach ($rows as $idx => $row) {
+            $ts = strtotime((string) ($row['timestamp'] ?? ''));
+            if ($ts !== false) {
+                $timestamps[$idx] = $ts;
+            }
+        }
+
+        if ($timestamps === []) {
+            return [];
+        }
+
+        $minTs = min($timestamps);
+        $maxTs = max($timestamps);
+        $span = max(1, $maxTs - $minTs);
+
         $bucketSeconds = match (true) {
-            $rangeSeconds <= 900 => 60,
-            $rangeSeconds <= 3600 => 300,
-            $rangeSeconds <= 21600 => 900,
-            $rangeSeconds <= 86400 => 3600,
+            $span <= 60 => 5,
+            $span <= 180 => 10,
+            $span <= 600 => 30,
+            $span <= 1800 => 60,
+            $span <= 7200 => 300,
+            $span <= 21600 => 900,
+            $span <= 86400 => 3600,
             default => 21600,
         };
 
+        $dateFmt = match (true) {
+            $bucketSeconds < 60 => 'H:i:s',
+            $span > 86400 => 'm-d H:i',
+            default => 'H:i',
+        };
+
         $buckets = [];
-        foreach ($rows as $row) {
-            $ts = strtotime((string) ($row['timestamp'] ?? ''));
-            if ($ts === false) {
-                continue;
-            }
+        foreach ($timestamps as $idx => $ts) {
+            $row = $rows[$idx];
             $slot = (int) (floor($ts / $bucketSeconds) * $bucketSeconds);
-            $label = gmdate($rangeSeconds > 86400 ? 'm-d H:i' : 'H:i', $slot);
+            $label = gmdate($dateFmt, $slot);
 
             if (! isset($buckets[$slot])) {
                 $buckets[$slot] = ['bucket' => $label, 'error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0];
@@ -388,6 +423,64 @@ final class GraylogDataService
         ksort($buckets);
 
         return array_values($buckets);
+    }
+
+    /**
+     * Summarize extracted subsystems across returned rows for clickable filter/exclude chips.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @return array<int, array{name: string, count: int, errors: int, warnings: int}>
+     */
+    public static function summarizeSubsystems(array $rows): array
+    {
+        $counts = [];
+        foreach ($rows as $row) {
+            $name = trim((string) ($row['subsystem'] ?? ''));
+            if ($name === '') {
+                continue;
+            }
+            if (! isset($counts[$name])) {
+                $counts[$name] = ['name' => $name, 'count' => 0, 'errors' => 0, 'warnings' => 0];
+            }
+            $counts[$name]['count']++;
+            $lvl = $row['level'] ?? null;
+            if (is_int($lvl) && $lvl <= 3) {
+                $counts[$name]['errors']++;
+            } elseif (is_int($lvl) && $lvl === 4) {
+                $counts[$name]['warnings']++;
+            }
+        }
+
+        usort($counts, static fn (array $a, array $b): int => $b['count'] <=> $a['count']);
+
+        return array_slice($counts, 0, 14);
+    }
+
+    /**
+     * Aggregate Graylog `groups=level` rows into Error/Warning/Info/Total window counts.
+     *
+     * @param array<int, array<string, mixed>> $aggRows
+     * @return array{error: int, warning: int, info: int, total: int}
+     */
+    public static function summarizeSeverityAggregate(array $aggRows): array
+    {
+        $out = ['error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0];
+        foreach ($aggRows as $row) {
+            $cnt = (int) ($row['count'] ?? 0);
+            $lvlRaw = $row['level'] ?? null;
+            $lvl = is_numeric($lvlRaw) ? (int) $lvlRaw : 6;
+
+            if ($lvl <= 3) {
+                $out['error'] += $cnt;
+            } elseif ($lvl === 4) {
+                $out['warning'] += $cnt;
+            } else {
+                $out['info'] += $cnt;
+            }
+            $out['total'] += $cnt;
+        }
+
+        return $out;
     }
 
     /**

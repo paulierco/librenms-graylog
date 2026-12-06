@@ -224,8 +224,15 @@ final class DeviceMatcher
         ];
 
         $firewallOses = ['fortigate', 'fortios', 'panos', 'pfsense', 'opnsense', 'asa', 'ftd', 'sophos', 'checkpoint'];
-        $routingOses = ['ios', 'iosxe', 'iosxr', 'nxos', 'junos', 'eos', 'routeros', 'aos', 'vyos', 'frr', 'fortigate', 'fortios', 'comware', 'vrp'];
+        $routingOses = ['ios', 'iosxe', 'iosxr', 'nxos', 'junos', 'eos', 'routeros', 'aos', 'aos6', 'aos7', 'aos8', 'vyos', 'frr', 'fortigate', 'fortios', 'comware', 'vrp'];
+        $aosOses = ['aos', 'aos6', 'aos7', 'aos8'];
         $linuxOses = ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'rocky', 'almalinux', 'freebsd', 'proxmox'];
+
+        if (in_array($osLower, $aosOses, true)) {
+            $filters[] = ['id' => 'aos_no_noise', 'label' => 'Hide Flash/MIP Noise', 'query' => 'NOT "flashManager" AND NOT "MIP_GATEWAY"', 'level' => null];
+            $filters[] = ['id' => 'aos_dos', 'label' => 'DoS Alerts', 'query' => '(dos OR "Denial of Service")', 'level' => null];
+            $filters[] = ['id' => 'aos_arp', 'label' => 'ARP Changes', 'query' => '(arp OR overwritten)', 'level' => null];
+        }
 
         if (in_array($osLower, $firewallOses, true)) {
             $filters[] = ['id' => 'fw_deny', 'label' => 'Firewall Denies', 'query' => '(action:(deny OR drop OR block OR close) OR "utmaction:blocked")', 'level' => null];

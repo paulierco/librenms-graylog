@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 - 2026-12-06
+
+- **Subsystem Auto-Detection & Clickable Filter/Exclude Chips:** Automatically extracts daemon/subsystem tags (OmniSwitch `swlogd`, FortiGate `type/subtype`, Cisco/EOS mnemonics, Linux daemons) and displays clickable chips above the device log table to filter or one-click exclude (`×`) noisy subsystems.
+- **Grouped / Deduplicated View (`Raw` vs `Grouped`):** Collapses repetitive log patterns with `×N` occurrence counts, first/last seen timestamps, and expandable occurrences.
+- **Strip Graylog `"-"` Placeholder Fields:** Removes empty `"-"` sentinel fields returned by Graylog 7's tabular schema from the Structured Field Inspector and CSV/JSON exports.
+- **Adaptive Burst Histogram & Full-Window Severity Totals:** Adapts histogram bucket widths to the actual message time span and displays full-window Error/Warning/Info totals via `/api/search/aggregate`.
+- **OmniSwitch (`aos6`/`aos7`/`aos8`) Quick Filters:** Adds *Hide Flash/MIP Noise*, *DoS Alerts*, and *ARP Changes* pills.
+
 ## 0.1.3 - 2026-12-06
 
 - Fix Device `Graylog` tab redirecting to LibreNMS's built-in `Logs → Graylog` subtab by using a dedicated `graylog7` tab slug and `device.graylog7` route (`/device/{device}/graylog7`) wrapped in `<x-device.page>`.
