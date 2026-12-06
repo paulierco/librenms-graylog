@@ -20,7 +20,15 @@ A native LibreNMS plugin for **Graylog 7.x** log investigation, structured field
   - **Silent Devices Audit:** Identifies active LibreNMS devices sending `0` logs in the selected window.
   - **Shadow Sources:** Identifies active Graylog sources that do not match any LibreNMS device.
   - **Streams, Inputs & Recent Graylog Events / Alerts** views.
-- **In-Browser Settings UI (`/plugin/graylog/settings`):** Configure URL, public URL, encrypted API token, access mode (`read_only` / `read_write`), device map overrides, and run a live **Test Connection** check.
+- **In-Browser Settings UI (`/plugin/graylog/settings`):** Configure URL, public URL, encrypted API token, access mode (`read_only` / `read_write`), custom quick filter pills, device map overrides, and run a live **Test Connection** check.
+
+## Screenshots
+
+### Native Device `Graylog` Tab
+![Device Graylog Tab](docs/screenshots/device-tab.jpg)
+
+### Plugin Settings & Custom Quick Filters
+![Graylog 7 Plugin Settings](docs/screenshots/settings.jpg)
 
 ## Installation
 
