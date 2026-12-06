@@ -175,6 +175,83 @@
             </div>
         </div>
 
+        <div class="panel panel-default">
+            <div class="panel-heading" style="display: flex; justify-content: space-between; align-items: center;">
+                <strong>Custom Quick Filter Pills</strong>
+                <button type="button" class="btn btn-success btn-xs" id="gl-add-filter-btn">
+                    <i class="fa fa-plus" aria-hidden="true"></i> Add Filter
+                </button>
+            </div>
+            <div class="panel-body">
+                <div class="checkbox" style="margin-top: 0; margin-bottom: 12px;">
+                    <label>
+                        <input type="checkbox" name="show_builtin_filters" value="1"
+                               {{ old('show_builtin_filters', $settings['show_builtin_filters'] ?? true) ? 'checked' : '' }}>
+                        Show built-in OS-aware quick filters alongside custom filters
+                    </label>
+                </div>
+
+                @php
+                    $customFilters = old('custom_filters', $settings['custom_filters'] ?? []);
+                    if (! is_array($customFilters)) {
+                        $customFilters = [];
+                    }
+                @endphp
+
+                <div class="table-responsive">
+                    <table class="table table-condensed" id="gl-custom-filters-table" style="margin-bottom: 6px;">
+                        <thead>
+                            <tr>
+                                <th style="width: 180px;">Label</th>
+                                <th>Lucene Query</th>
+                                <th style="width: 135px;">Max Severity</th>
+                                <th style="width: 150px;">OS Scope</th>
+                                <th style="width: 40px;"></th>
+                            </tr>
+                        </thead>
+                        <tbody id="gl-custom-filters-body">
+                            @foreach ($customFilters as $i => $cf)
+                                <tr>
+                                    <td>
+                                        <input type="text" class="form-control input-sm" name="custom_filters[{{ $i }}][label]"
+                                               value="{{ $cf['label'] ?? '' }}" placeholder="e.g. No Flash Noise" maxlength="60">
+                                    </td>
+                                    <td>
+                                        <input type="text" class="form-control input-sm" name="custom_filters[{{ $i }}][query]"
+                                               value="{{ $cf['query'] ?? '' }}" placeholder='e.g. NOT "flashManager"' style="font-family: monospace;">
+                                    </td>
+                                    <td>
+                                        @php
+                                            $cfLvl = isset($cf['level']) && $cf['level'] !== '' ? (string) $cf['level'] : '';
+                                        @endphp
+                                        <select class="form-control input-sm" name="custom_filters[{{ $i }}][level]">
+                                            <option value="" {{ $cfLvl === '' ? 'selected' : '' }}>Any</option>
+                                            <option value="2" {{ $cfLvl === '2' ? 'selected' : '' }}>&le; 2 Critical</option>
+                                            <option value="3" {{ $cfLvl === '3' ? 'selected' : '' }}>&le; 3 Error</option>
+                                            <option value="4" {{ $cfLvl === '4' ? 'selected' : '' }}>&le; 4 Warning</option>
+                                            <option value="5" {{ $cfLvl === '5' ? 'selected' : '' }}>&le; 5 Event/Notice</option>
+                                            <option value="6" {{ $cfLvl === '6' ? 'selected' : '' }}>&le; 6 Info</option>
+                                            <option value="7" {{ $cfLvl === '7' ? 'selected' : '' }}>&le; 7 Debug</option>
+                                        </select>
+                                    </td>
+                                    <td>
+                                        <input type="text" class="form-control input-sm" name="custom_filters[{{ $i }}][os]"
+                                               value="{{ $cf['os'] ?? '' }}" placeholder="* or aos7,aos8">
+                                    </td>
+                                    <td class="text-center">
+                                        <button type="button" class="btn btn-danger btn-xs gl-rm-filter-btn" title="Remove">&times;</button>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+                <p class="help-block" style="margin-bottom: 0;">
+                    Leave <strong>OS Scope</strong> blank or <code>*</code> to show on all devices, or enter comma-separated LibreNMS OS names (e.g. <code>aos7,aos8</code>, <code>fortigate</code>, <code>routeros</code>). Saved in LibreNMS DB and preserved across plugin upgrades.
+                </p>
+            </div>
+        </div>
+
         <div style="margin-bottom: 24px;">
             <button type="submit" class="btn btn-primary">
                 <i class="fa fa-save" aria-hidden="true"></i> Save Settings
@@ -188,6 +265,41 @@
 
 <script>
 (function () {
+    var addFilterBtn = document.getElementById('gl-add-filter-btn');
+    var filtersBody = document.getElementById('gl-custom-filters-body');
+    var nextFilterIdx = filtersBody ? filtersBody.querySelectorAll('tr').length : 0;
+
+    if (filtersBody) {
+        filtersBody.addEventListener('click', function (ev) {
+            if (ev.target && ev.target.classList.contains('gl-rm-filter-btn')) {
+                var tr = ev.target.closest('tr');
+                if (tr) tr.remove();
+            }
+        });
+    }
+
+    if (addFilterBtn && filtersBody) {
+        addFilterBtn.addEventListener('click', function () {
+            var i = nextFilterIdx++;
+            var tr = document.createElement('tr');
+            tr.innerHTML =
+                '<td><input type="text" class="form-control input-sm" name="custom_filters[' + i + '][label]" placeholder="e.g. No Flash Noise" maxlength="60"></td>' +
+                '<td><input type="text" class="form-control input-sm" name="custom_filters[' + i + '][query]" placeholder="e.g. NOT &quot;flashManager&quot;" style="font-family: monospace;"></td>' +
+                '<td><select class="form-control input-sm" name="custom_filters[' + i + '][level]">' +
+                    '<option value="">Any</option>' +
+                    '<option value="2">&le; 2 Critical</option>' +
+                    '<option value="3">&le; 3 Error</option>' +
+                    '<option value="4">&le; 4 Warning</option>' +
+                    '<option value="5">&le; 5 Event/Notice</option>' +
+                    '<option value="6">&le; 6 Info</option>' +
+                    '<option value="7">&le; 7 Debug</option>' +
+                '</select></td>' +
+                '<td><input type="text" class="form-control input-sm" name="custom_filters[' + i + '][os]" placeholder="* or aos7,aos8"></td>' +
+                '<td class="text-center"><button type="button" class="btn btn-danger btn-xs gl-rm-filter-btn" title="Remove">&times;</button></td>';
+            filtersBody.appendChild(tr);
+        });
+    }
+
     var btn = document.getElementById('gl-test-btn');
     var box = document.getElementById('gl-test-result');
     if (!btn || !box) return;

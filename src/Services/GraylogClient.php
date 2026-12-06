@@ -644,11 +644,21 @@ final class GraylogClient
             return $fields['application_name'];
         }
 
-        // 2. Alcatel-Lucent OmniSwitch: "<host> swlogd <app> <subapp> <SEV>: ..."
+        // 2. Alcatel-Lucent OmniSwitch RFC3164: "<host> swlogd <app> <subapp> <SEV>: ..."
         if (preg_match('/\bswlogd\s+([A-Za-z0-9_.-]+)(?:\s+([A-Za-z0-9_.-]+))?\s+(?:INFO|WARN|WARNING|ERR|ERROR|EVENT|ALERT|CRIT|DEBUG):/i', $message, $m)) {
             $app = $m[1];
             $sub = $m[2] ?? '';
             if ($sub !== '' && strcasecmp($sub, $app) !== 0 && ! in_array(strtolower($sub), ['main', 'pkg', 'mipgwd', 'lanni', 'lancmmmip'], true)) {
+                return $app.'/'.$sub;
+            }
+
+            return $app;
+        }
+        // 2b. Alcatel-Lucent OmniSwitch RFC5424 (`swlog advanced enable`): "swlog - - - <app> <subapp> <sev>(<n>) ..."
+        if (preg_match('/\bswlog\s+-\s+-\s+-\s+([A-Za-z0-9_.-]+)(?:\s+([A-Za-z0-9_.-]+))?\s+[a-z0-9]+\(\d+\)/i', $message, $m)) {
+            $app = $m[1];
+            $sub = $m[2] ?? '';
+            if ($sub !== '' && strcasecmp($sub, $app) !== 0 && ! in_array(strtolower($sub), ['main', 'pkg', 'mipgwd'], true)) {
                 return $app.'/'.$sub;
             }
 

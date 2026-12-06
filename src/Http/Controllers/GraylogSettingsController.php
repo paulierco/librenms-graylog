@@ -47,6 +47,11 @@ final class GraylogSettingsController extends Controller
             'source_field' => ['required', 'string', 'regex:/^[A-Za-z0-9_.-]{1,64}$/'],
             'default_streams' => ['nullable', 'string', 'max:1000'],
             'device_map' => ['nullable', 'string', 'max:20000'],
+            'custom_filters' => ['nullable', 'array', 'max:30'],
+            'custom_filters.*.label' => ['nullable', 'string', 'max:60'],
+            'custom_filters.*.query' => ['nullable', 'string', 'max:500'],
+            'custom_filters.*.level' => ['nullable', 'integer', 'min:0', 'max:7'],
+            'custom_filters.*.os' => ['nullable', 'string', 'max:120'],
         ]);
 
         $rawMap = trim((string) ($validated['device_map'] ?? '{}')) ?: '{}';
@@ -69,6 +74,8 @@ final class GraylogSettingsController extends Controller
             'source_field' => (string) $validated['source_field'],
             'default_streams' => (string) ($validated['default_streams'] ?? ''),
             'device_map' => $rawMap,
+            'show_builtin_filters' => $request->boolean('show_builtin_filters'),
+            'custom_filters' => (array) ($validated['custom_filters'] ?? []),
         ]);
 
         Cache::forget('graylog_plugin:streams');

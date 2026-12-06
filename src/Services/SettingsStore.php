@@ -47,6 +47,8 @@ final class SettingsStore
             'match_any_address' => (bool) self::cfg($cfgKey.'.match_any_address', true),
             'default_streams' => trim((string) self::cfg($cfgKey.'.default_streams', '')),
             'device_map' => (string) self::cfg($cfgKey.'.device_map', '{}'),
+            'show_builtin_filters' => (bool) self::cfg($cfgKey.'.show_builtin_filters', true),
+            'custom_filters' => [],
             'has_db_token' => false,
         ];
 
@@ -71,7 +73,7 @@ final class SettingsStore
         if (isset($stored['access_mode']) && is_string($stored['access_mode'])) {
             $defaults['access_mode'] = self::normalizeAccessMode($stored['access_mode']);
         }
-        foreach (['verify_ssl', 'match_any_address'] as $boolKey) {
+        foreach (['verify_ssl', 'match_any_address', 'show_builtin_filters'] as $boolKey) {
             if (array_key_exists($boolKey, $stored)) {
                 $defaults[$boolKey] = (bool) $stored[$boolKey];
             }
@@ -96,6 +98,9 @@ final class SettingsStore
         }
         if (isset($stored['device_map']) && is_string($stored['device_map'])) {
             $defaults['device_map'] = $stored['device_map'];
+        }
+        if (isset($stored['custom_filters']) && is_array($stored['custom_filters'])) {
+            $defaults['custom_filters'] = self::sanitizeCustomFilters($stored['custom_filters']);
         }
 
         return self::$memo = $defaults;
@@ -143,6 +148,10 @@ final class SettingsStore
             $next['source_field'] = self::sanitizeField((string) ($input['source_field'] ?? 'source'));
             $next['default_streams'] = trim((string) ($input['default_streams'] ?? ''));
             $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
+            $next['show_builtin_filters'] = ! array_key_exists('show_builtin_filters', $input) || ! empty($input['show_builtin_filters']);
+            if (array_key_exists('custom_filters', $input) && is_array($input['custom_filters'])) {
+                $next['custom_filters'] = self::sanitizeCustomFilters($input['custom_filters']);
+            }
 
             if (! empty($input['clear_token'])) {
                 unset($next['token_encrypted']);
@@ -177,6 +186,47 @@ final class SettingsStore
         $clean = trim($field);
         if ($clean === '' || ! preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $clean)) {
             return 'source';
+        }
+
+        return $clean;
+    }
+
+    /**
+     * Sanitize user-defined custom quick filters from the Settings UI.
+     *
+     * @param array<int|string, mixed> $rawFilters
+     * @return array<int, array{id: string, label: string, query: string, level: int|null, os: string}>
+     */
+    public static function sanitizeCustomFilters(array $rawFilters): array
+    {
+        $clean = [];
+        $idx = 0;
+        foreach ($rawFilters as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $label = trim((string) ($item['label'] ?? ''));
+            $query = trim((string) ($item['query'] ?? ''));
+            $lvlRaw = $item['level'] ?? '';
+            $level = ($lvlRaw !== '' && $lvlRaw !== null && is_numeric($lvlRaw))
+                ? max(0, min(7, (int) $lvlRaw))
+                : null;
+            $os = trim((string) ($item['os'] ?? ''));
+
+            if ($label === '' || ($query === '' && $level === null)) {
+                continue;
+            }
+
+            $clean[] = [
+                'id' => 'custom_'.(++$idx),
+                'label' => substr($label, 0, 60),
+                'query' => substr($query, 0, 500),
+                'level' => $level,
+                'os' => substr($os, 0, 120),
+            ];
+            if (count($clean) >= 30) {
+                break;
+            }
         }
 
         return $clean;

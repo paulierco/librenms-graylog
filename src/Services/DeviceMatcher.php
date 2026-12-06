@@ -207,45 +207,68 @@ final class DeviceMatcher
     }
 
     /**
-     * Return OS-aware quick filter presets for the device Graylog tab.
+     * Return OS-aware quick filter presets merged with any user-defined custom filters.
      *
-     * @return array<int, array{id: string, label: string, query: string, level: int|null}>
+     * @param array<int, array{id?: string, label: string, query: string, level: int|null, os?: string}> $customFilters
+     * @return array<int, array{id: string, label: string, query: string, level: int|null, custom?: bool}>
      */
-    public static function quickFiltersForOs(?string $os): array
+    public static function quickFiltersForOs(?string $os, array $customFilters = [], bool $includeBuiltIn = true): array
     {
         $osLower = strtolower(trim((string) $os));
+        $filters = [];
 
-        $filters = [
-            ['id' => 'errors', 'label' => 'Errors & Critical', 'query' => '', 'level' => 3],
-            ['id' => 'warnings', 'label' => 'Warnings+', 'query' => '', 'level' => 4],
-            ['id' => 'link', 'label' => 'Link Up/Down', 'query' => '(link OR interface OR up/down OR LINK-3-UPDOWN OR LINEPROTO)', 'level' => null],
-            ['id' => 'auth', 'label' => 'Auth / Login', 'query' => '(auth OR login OR failed OR authentication OR radius OR tacacs)', 'level' => null],
-            ['id' => 'config', 'label' => 'Config Changes', 'query' => '(config OR commit OR SYS-5-CONFIG_I OR "configuration changed")', 'level' => null],
-        ];
+        if ($includeBuiltIn) {
+            $filters = [
+                ['id' => 'errors', 'label' => 'Errors & Critical', 'query' => '', 'level' => 3],
+                ['id' => 'warnings', 'label' => 'Warnings+', 'query' => '', 'level' => 4],
+                ['id' => 'link', 'label' => 'Link Up/Down', 'query' => '(link OR interface OR up/down OR LINK-3-UPDOWN OR LINEPROTO)', 'level' => null],
+                ['id' => 'auth', 'label' => 'Auth / Login', 'query' => '(auth OR login OR failed OR authentication OR radius OR tacacs)', 'level' => null],
+                ['id' => 'config', 'label' => 'Config Changes', 'query' => '(config OR commit OR SYS-5-CONFIG_I OR "configuration changed")', 'level' => null],
+            ];
 
-        $firewallOses = ['fortigate', 'fortios', 'panos', 'pfsense', 'opnsense', 'asa', 'ftd', 'sophos', 'checkpoint'];
-        $routingOses = ['ios', 'iosxe', 'iosxr', 'nxos', 'junos', 'eos', 'routeros', 'aos', 'aos6', 'aos7', 'aos8', 'vyos', 'frr', 'fortigate', 'fortios', 'comware', 'vrp'];
-        $aosOses = ['aos', 'aos6', 'aos7', 'aos8'];
-        $linuxOses = ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'rocky', 'almalinux', 'freebsd', 'proxmox'];
+            $firewallOses = ['fortigate', 'fortios', 'panos', 'pfsense', 'opnsense', 'asa', 'ftd', 'sophos', 'checkpoint'];
+            $routingOses = ['ios', 'iosxe', 'iosxr', 'nxos', 'junos', 'eos', 'routeros', 'aos', 'aos6', 'aos7', 'aos8', 'vyos', 'frr', 'fortigate', 'fortios', 'comware', 'vrp'];
+            $aosOses = ['aos', 'aos6', 'aos7', 'aos8'];
+            $linuxOses = ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'rocky', 'almalinux', 'freebsd', 'proxmox'];
 
-        if (in_array($osLower, $aosOses, true)) {
-            $filters[] = ['id' => 'aos_no_noise', 'label' => 'Hide Flash/MIP Noise', 'query' => 'NOT "flashManager" AND NOT "MIP_GATEWAY"', 'level' => null];
-            $filters[] = ['id' => 'aos_dos', 'label' => 'DoS Alerts', 'query' => '(dos OR "Denial of Service")', 'level' => null];
-            $filters[] = ['id' => 'aos_arp', 'label' => 'ARP Changes', 'query' => '(arp OR overwritten)', 'level' => null];
+            if (in_array($osLower, $aosOses, true)) {
+                $filters[] = ['id' => 'aos_custlog', 'label' => 'Customer Events (CUSTLOG)', 'query' => '"CUSTLOG"', 'level' => null];
+                $filters[] = ['id' => 'aos_no_noise', 'label' => 'Hide Flash/MIP Noise', 'query' => 'NOT "flashManager" AND NOT "MIP_GATEWAY"', 'level' => null];
+                $filters[] = ['id' => 'aos_dos', 'label' => 'DoS Alerts', 'query' => '(dos OR "Denial of Service")', 'level' => null];
+                $filters[] = ['id' => 'aos_arp', 'label' => 'ARP Changes', 'query' => '(arp OR overwritten)', 'level' => null];
+            }
+
+            if (in_array($osLower, $firewallOses, true)) {
+                $filters[] = ['id' => 'fw_deny', 'label' => 'Firewall Denies', 'query' => '(action:(deny OR drop OR block OR close) OR "utmaction:blocked")', 'level' => null];
+                $filters[] = ['id' => 'vpn', 'label' => 'VPN / IPsec', 'query' => '(vpn OR ipsec OR tunnel OR ike)', 'level' => null];
+            }
+
+            if (in_array($osLower, $routingOses, true)) {
+                $filters[] = ['id' => 'routing', 'label' => 'BGP / OSPF', 'query' => '(bgp OR ospf OR isis OR neighbor OR adjacency)', 'level' => null];
+            }
+
+            if (in_array($osLower, $linuxOses, true)) {
+                $filters[] = ['id' => 'ssh_sudo', 'label' => 'SSH / Sudo', 'query' => '(sshd OR sudo OR pam_unix)', 'level' => null];
+                $filters[] = ['id' => 'kernel', 'label' => 'Kernel / OOM', 'query' => '(kernel OR "Out of memory" OR segfault OR systemd)', 'level' => null];
+            }
         }
 
-        if (in_array($osLower, $firewallOses, true)) {
-            $filters[] = ['id' => 'fw_deny', 'label' => 'Firewall Denies', 'query' => '(action:(deny OR drop OR block OR close) OR "utmaction:blocked")', 'level' => null];
-            $filters[] = ['id' => 'vpn', 'label' => 'VPN / IPsec', 'query' => '(vpn OR ipsec OR tunnel OR ike)', 'level' => null];
-        }
+        foreach ($customFilters as $idx => $cf) {
+            $scope = trim((string) ($cf['os'] ?? ''));
+            if ($scope !== '' && $scope !== '*') {
+                $allowed = array_map(static fn (string $s): string => strtolower(trim($s)), explode(',', $scope));
+                if ($osLower === '' || ! in_array($osLower, $allowed, true)) {
+                    continue;
+                }
+            }
 
-        if (in_array($osLower, $routingOses, true)) {
-            $filters[] = ['id' => 'routing', 'label' => 'BGP / OSPF', 'query' => '(bgp OR ospf OR isis OR neighbor OR adjacency)', 'level' => null];
-        }
-
-        if (in_array($osLower, $linuxOses, true)) {
-            $filters[] = ['id' => 'ssh_sudo', 'label' => 'SSH / Sudo', 'query' => '(sshd OR sudo OR pam_unix)', 'level' => null];
-            $filters[] = ['id' => 'kernel', 'label' => 'Kernel / OOM', 'query' => '(kernel OR "Out of memory" OR segfault OR systemd)', 'level' => null];
+            $filters[] = [
+                'id' => (string) ($cf['id'] ?? 'custom_'.$idx),
+                'label' => (string) $cf['label'],
+                'query' => (string) ($cf['query'] ?? ''),
+                'level' => $cf['level'] ?? null,
+                'custom' => true,
+            ];
         }
 
         return $filters;

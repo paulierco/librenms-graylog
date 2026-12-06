@@ -66,7 +66,11 @@ final class GraylogDataService
             'defaultRange' => max(300, min(2592000, $defaultRange)),
             'defaultLimit' => max(10, min(250, $defaultLimit)),
             'defaultStreams' => self::parseStreamList((string) ($settings['default_streams'] ?? '')),
-            'quickFilters' => DeviceMatcher::quickFiltersForOs($device->os ?? null),
+            'quickFilters' => DeviceMatcher::quickFiltersForOs(
+                $device->os ?? null,
+                (array) ($settings['custom_filters'] ?? []),
+                (bool) ($settings['show_builtin_filters'] ?? true)
+            ),
             'publicUrl' => $this->publicBaseUrl(),
         ];
     }

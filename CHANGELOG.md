@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 - 2026-12-06
+
+- **Custom Quick Filter Pills UI (`/plugin/graylog/settings`):** Add, edit, and remove custom filter pills (Label, Lucene Query, optional Max Severity, and optional OS Scope like `*`, `aos7,aos8`, `fortigate`) persisted in `plugins.settings` across upgrades, plus an option to show/hide built-in OS quick filters.
+- **OmniSwitch AOS8 Manual Enhancements:**
+  - Added **Customer Events (`CUSTLOG`)** quick filter pill for `aos`/`aos6`/`aos7`/`aos8` devices to isolate clean customer-readable switch events from internal daemon `INFO` chatter.
+  - Added RFC5424 subsystem extraction (`swlog - - - <app> <subapp> <sev>(<n>)`) for OmniSwitch switches with `swlog advanced enable`.
+
 ## 0.2.1 - 2026-12-06
 
 - Fix expanded Structured Field Inspector wrapping long field values into a 1-character vertical column by using a 2-row card layout (field name + `+Filter`/`-Exclude` header above full-width value).

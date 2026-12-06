@@ -153,7 +153,26 @@ check(GraylogClient::extractSubsystem('fw log', ['type' => 'traffic', 'subtype' 
 
 $aosFilters = DeviceMatcher::quickFiltersForOs('aos7');
 $aosIds = array_column($aosFilters, 'id');
-check(in_array('aos_no_noise', $aosIds, true) && in_array('aos_dos', $aosIds, true) && in_array('aos_arp', $aosIds, true), 'AOS7 gets OmniSwitch quick filters');
+check(in_array('aos_custlog', $aosIds, true) && in_array('aos_no_noise', $aosIds, true) && in_array('aos_dos', $aosIds, true) && in_array('aos_arp', $aosIds, true), 'AOS7 gets CUSTLOG + OmniSwitch quick filters');
+
+// 8. v0.3.0 OmniSwitch RFC5424 + Custom Quick Filters
+check(
+    GraylogClient::extractSubsystem('2016-10-11T13:21:00+09:30 6900 swlog - - - AAA Switch-Access debug1(6) In aaaSnapshot:3540') === 'AAA/Switch-Access',
+    'extracts OmniSwitch RFC5424 swlog subsystem'
+);
+
+$sanitizedCustom = SettingsStore::sanitizeCustomFilters([
+    ['label' => 'My BGP', 'query' => 'bgp', 'level' => '', 'os' => 'aos7, routeros'],
+    ['label' => 'Only Errors', 'query' => '', 'level' => '3', 'os' => '*'],
+    ['label' => '', 'query' => 'ignored', 'level' => '', 'os' => ''],
+]);
+check(count($sanitizedCustom) === 2, 'sanitizeCustomFilters keeps valid filters and drops empty label');
+
+$mergedAos = DeviceMatcher::quickFiltersForOs('aos7', $sanitizedCustom, false);
+check(count($mergedAos) === 2 && $mergedAos[0]['label'] === 'My BGP' && $mergedAos[1]['label'] === 'Only Errors', 'applies OS-scoped and wildcard custom filters when built-ins disabled');
+
+$mergedLinux = DeviceMatcher::quickFiltersForOs('linux', $sanitizedCustom, false);
+check(count($mergedLinux) === 1 && $mergedLinux[0]['label'] === 'Only Errors', 'excludes custom filters not matching device OS');
 
 $subSummary = GraylogDataService::summarizeSubsystems([
     ['subsystem' => 'flashManager', 'level' => 6],
