@@ -95,6 +95,12 @@ final class GraylogOverviewController extends Controller
         if ($user === null) {
             return false;
         }
+        if (method_exists($user, 'hasRole') && $user->hasRole('admin')) {
+            return true;
+        }
+        if (method_exists($user, 'can') && $user->can('global-admin')) {
+            return true;
+        }
         if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
             return true;
         }

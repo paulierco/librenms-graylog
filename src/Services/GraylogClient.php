@@ -333,12 +333,11 @@ final class GraylogClient
                 'filter' => (object) [],
                 'page' => 1,
                 'per_page' => max(1, min(100, $perPage)),
-                'sort_by' => [
-                    ['field' => 'timestamp', 'direction' => 'DESC'],
-                ],
+                'sort_by' => 'timestamp',
+                'sort_direction' => 'desc',
                 'timerange' => [
                     'type' => 'relative',
-                    'range' => max(60, $relativeSeconds),
+                    'from' => max(60, $relativeSeconds),
                 ],
             ]);
 
