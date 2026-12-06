@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 - 2026-12-06
+
+- Fix `No hint path defined for [graylog]` error in LibreNMS's menu layout by registering the `graylog` view namespace required by `MenuEntryHook`.
+
 ## 0.1.0 - 2026-12-06
 
 - Initial release for Graylog 7.x Search Scripting API (`/api/search/messages`, `/api/search/aggregate`), Events API (`/api/events/search`), Streams, and Inputs.

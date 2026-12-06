@@ -23,6 +23,7 @@ final class GraylogServiceProvider extends ServiceProvider
 
     public function boot(PluginManagerInterface $plugins): void
     {
+        $this->loadViewsFrom(__DIR__.'/../resources/views', self::NAME);
         $this->loadViewsFrom(__DIR__.'/../resources/views', self::CONFIG_KEY);
         // LibreNMS resolves device.tabs.{slug} un-namespaced.
         $this->app['view']->addLocation(__DIR__.'/../resources/views');
