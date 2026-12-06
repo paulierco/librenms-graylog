@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 - 2026-12-06
+
+- Fix expanded Structured Field Inspector wrapping long field values into a 1-character vertical column by using a 2-row card layout (field name + `+Filter`/`-Exclude` header above full-width value).
+- Dynamically switch the 4th table column header between `Facility` (`Raw` view) and `Count` (`Grouped` view).
+
 ## 0.2.0 - 2026-12-06
 
 - **Subsystem Auto-Detection & Clickable Filter/Exclude Chips:** Automatically extracts daemon/subsystem tags (OmniSwitch `swlogd`, FortiGate `type/subtype`, Cisco/EOS mnemonics, Linux daemons) and displays clickable chips above the device log table to filter or one-click exclude (`×`) noisy subsystems.

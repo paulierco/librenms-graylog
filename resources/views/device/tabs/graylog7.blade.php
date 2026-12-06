@@ -17,11 +17,13 @@
 .gl-histo-box { padding: 10px 12px; border: 1px solid rgba(128,128,128,0.25); border-radius: 4px; margin-bottom: 12px; }
 .gl-row { cursor: pointer; }
 .gl-fields-row { background: rgba(128,128,128,0.06); }
-.gl-fields-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 14px; padding: 8px 4px; font-size: 12px; }
-.gl-field-item { display: flex; align-items: baseline; gap: 6px; border-bottom: 1px dotted rgba(128,128,128,0.22); padding-bottom: 3px; word-break: break-all; }
-.gl-field-key { font-weight: 600; white-space: nowrap; }
-.gl-field-actions { margin-left: auto; white-space: nowrap; }
-.gl-field-btn { border: none; background: transparent; cursor: pointer; padding: 0 3px; font-size: 11px; opacity: 0.75; }
+.gl-fields-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px 16px; padding: 10px 8px; font-size: 12px; }
+.gl-field-item { display: flex; flex-direction: column; gap: 2px; border: 1px solid rgba(128,128,128,0.2); border-radius: 4px; padding: 5px 8px; background: rgba(128,128,128,0.03); min-width: 0; }
+.gl-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.gl-field-key { font-weight: 600; font-size: 11px; opacity: 0.85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-field-val { font-family: monospace; font-size: 12px; overflow-wrap: anywhere; word-break: normal; }
+.gl-field-actions { display: inline-flex; gap: 4px; flex-shrink: 0; white-space: nowrap; }
+.gl-field-btn { border: none; background: transparent; cursor: pointer; padding: 0 3px; font-size: 11px; opacity: 0.8; }
 .gl-field-btn:hover { opacity: 1; text-decoration: underline; }
 .gl-msg-cell { font-family: monospace; font-size: 12px; word-break: break-word; }
 .gl-sev-badge { display: inline-block; min-width: 68px; text-align: center; font-size: 11px; padding: 2px 6px; border-radius: 3px; color: #fff; }
@@ -184,7 +186,7 @@
                             <th style="width: 155px;">Timestamp (UTC)</th>
                             <th style="width: 92px;">Severity</th>
                             <th style="width: 145px;">Subsystem</th>
-                            <th style="width: 105px;">Facility</th>
+                            <th id="gl-col4-head" style="width: 105px;">Facility</th>
                             <th id="gl-msg-col-head">Message <span class="text-muted" style="font-weight: normal; font-size: 11px;">(click row to inspect structured fields)</span></th>
                         </tr>
                     </thead>
@@ -425,12 +427,13 @@
             var item = document.createElement('div');
             item.className = 'gl-field-item';
 
+            var head = document.createElement('div');
+            head.className = 'gl-field-head';
+
             var keyEl = document.createElement('span');
             keyEl.className = 'gl-field-key';
-            keyEl.textContent = k + ':';
-
-            var valEl = document.createElement('span');
-            valEl.textContent = valStr;
+            keyEl.title = k;
+            keyEl.textContent = k;
 
             var acts = document.createElement('span');
             acts.className = 'gl-field-actions';
@@ -455,9 +458,15 @@
 
             acts.appendChild(plusBtn);
             acts.appendChild(minusBtn);
-            item.appendChild(keyEl);
+            head.appendChild(keyEl);
+            head.appendChild(acts);
+
+            var valEl = document.createElement('div');
+            valEl.className = 'gl-field-val';
+            valEl.textContent = valStr;
+
+            item.appendChild(head);
             item.appendChild(valEl);
-            item.appendChild(acts);
             grid.appendChild(item);
         });
         return grid;
@@ -579,6 +588,10 @@
     }
 
     function renderTable() {
+        var col4 = document.getElementById('gl-col4-head');
+        if (col4) {
+            col4.textContent = state.viewMode === 'grouped' ? 'Count' : 'Facility';
+        }
         if (state.viewMode === 'grouped') {
             renderGroupedRows(state.lastRows);
         } else {
