@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.1.0 - 2026-12-06
+
+- Initial release for Graylog 7.x Search Scripting API (`/api/search/messages`, `/api/search/aggregate`), Events API (`/api/events/search`), Streams, and Inputs.
+- Configurable **Read-Only / Read-Write** access mode in plugin settings (default `read_only`).
+- Native LibreNMS Device `Graylog` tab with severity-stacked SVG histogram, OS-aware quick filters, expandable structured field inspector (`+Filter` / `-Exclude`), auto-refresh, CSV/JSON export, and Graylog deep links.
+- Fleet Overview (`Overview → Plugins → Graylog — Overview`) with Top Noisy Devices, Silent Devices Audit, Shadow Sources, Streams, Inputs, and Recent Events.
+- In-browser admin Settings UI (`/plugin/graylog/settings`) with encrypted API token storage and live Test Connection.

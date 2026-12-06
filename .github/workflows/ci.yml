@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  php-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - name: Lint PHP files
+        run: find src config routes tests -name '*.php' -exec php -l {} +
+      - name: Run PHP unit tests
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/unit.php
+      - name: Run Blade static checks
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php

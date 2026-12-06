@@ -1,0 +1,438 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\Graylog\Services;
+
+use App\Models\Device;
+use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Throwable;
+
+/**
+ * High-level orchestration for the Device Graylog Tab, Fleet Overview,
+ * Silent-Logger Audit, Deep Links, and CSV/JSON exports.
+ */
+final class GraylogDataService
+{
+    public function __construct(private readonly ?GraylogClient $client = null)
+    {
+    }
+
+    private function api(): GraylogClient
+    {
+        return $this->client ?? new GraylogClient();
+    }
+
+    /**
+     * Initial view payload for the native LibreNMS Device `Graylog` tab.
+     *
+     * @return array<string, mixed>
+     */
+    public function deviceTabPayload(Device $device, Request $request): array
+    {
+        $settings = SettingsStore::all();
+        $api = $this->api();
+        $candidates = DeviceMatcher::candidatesForDevice($device);
+        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $deviceClause = DeviceMatcher::buildDeviceQuery($candidates, $sourceField, $matchAny);
+
+        $streams = [];
+        $streamsError = null;
+        if ($api->isConfigured()) {
+            $cacheTtl = (int) ($settings['cache_ttl'] ?? 30);
+            $streamResult = $cacheTtl > 0
+                ? Cache::remember('graylog_plugin:streams', $cacheTtl, static fn (): array => $api->listStreams())
+                : $api->listStreams();
+            $streams = $streamResult['streams'] ?? [];
+            $streamsError = $streamResult['error'] ?? null;
+        }
+
+        $defaultRange = (int) $request->query('range', (int) ($settings['default_range'] ?? 3600));
+        $defaultLimit = (int) ($settings['default_limit'] ?? 50);
+
+        return [
+            'device' => $device,
+            'configured' => $api->isConfigured(),
+            'accessMode' => (string) ($settings['access_mode'] ?? SettingsStore::MODE_READ_ONLY),
+            'isReadWrite' => $api->isReadWrite(),
+            'candidates' => $candidates,
+            'deviceClause' => $deviceClause,
+            'sourceField' => $sourceField,
+            'streams' => $streams,
+            'streamsError' => $streamsError,
+            'defaultRange' => max(300, min(2592000, $defaultRange)),
+            'defaultLimit' => max(10, min(250, $defaultLimit)),
+            'defaultStreams' => self::parseStreamList((string) ($settings['default_streams'] ?? '')),
+            'quickFilters' => DeviceMatcher::quickFiltersForOs($device->os ?? null),
+            'publicUrl' => $this->publicBaseUrl(),
+        ];
+    }
+
+    /**
+     * Execute a device-scoped Graylog 7 search + severity histogram.
+     *
+     * @return array<string, mixed>
+     */
+    public function searchForDevice(Device $device, Request $request): array
+    {
+        $api = $this->api();
+        if (! $api->isConfigured()) {
+            return [
+                'ok' => false,
+                'error' => 'Graylog 7 plugin is not configured yet. Configure it under Plugins → Graylog → Settings.',
+                'rows' => [],
+                'total' => 0,
+                'histogram' => [],
+                'query' => '',
+                'deep_link' => '',
+            ];
+        }
+
+        $settings = SettingsStore::all();
+        $candidates = DeviceMatcher::candidatesForDevice($device);
+        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $deviceClause = DeviceMatcher::buildDeviceQuery($candidates, $sourceField, $matchAny);
+
+        $userQuery = trim((string) $request->query('q', ''));
+        $levelRaw = $request->query('level', '');
+        $maxLevel = ($levelRaw !== '' && is_numeric($levelRaw)) ? max(0, min(7, (int) $levelRaw)) : null;
+
+        $composedQuery = DeviceMatcher::composeQuery($deviceClause, $userQuery, $maxLevel);
+
+        $fromIso = trim((string) $request->query('from', ''));
+        $toIso = trim((string) $request->query('to', ''));
+        $range = max(300, min(2592000, (int) $request->query('range', (int) ($settings['default_range'] ?? 3600))));
+
+        if ($fromIso !== '' && $toIso !== '') {
+            $timerange = ['type' => 'absolute', 'from' => $fromIso, 'to' => $toIso];
+        } else {
+            $timerange = ['type' => 'relative', 'from' => $range];
+        }
+
+        $limit = max(10, min(250, (int) $request->query('limit', (int) ($settings['default_limit'] ?? 50))));
+        $page = max(1, (int) $request->query('page', 1));
+        $offset = ($page - 1) * $limit;
+
+        $streamParam = trim((string) $request->query('stream', ''));
+        $streams = $streamParam !== ''
+            ? [$streamParam]
+            : self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+
+        $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
+        $histogram = self::buildHistogramFromRows($result['rows'], $range);
+
+        return [
+            'ok' => $result['error'] === null,
+            'error' => $result['error'],
+            'rows' => $result['rows'],
+            'total' => $result['total'],
+            'page' => $page,
+            'limit' => $limit,
+            'effective_timerange' => $result['effective_timerange'],
+            'histogram' => $histogram,
+            'query' => $composedQuery,
+            'deep_link' => self::buildDeepLink($this->publicBaseUrl(), $composedQuery, $timerange, $streams),
+        ];
+    }
+
+    /**
+     * Build the Fleet Overview payload (Top Noisy Devices, Silent-Logger Audit,
+     * Shadow Sources, Streams, Inputs, and Recent Events), strictly scoped to
+     * the viewer's authorized LibreNMS devices.
+     *
+     * @return array<string, mixed>
+     */
+    public function fleetOverview(?User $user, int $rangeSeconds = 3600, bool $refresh = false): array
+    {
+        $api = $this->api();
+        $settings = SettingsStore::all();
+        $range = max(300, min(604800, $rangeSeconds));
+
+        $base = [
+            'configured' => $api->isConfigured(),
+            'accessMode' => (string) ($settings['access_mode'] ?? SettingsStore::MODE_READ_ONLY),
+            'isReadWrite' => $api->isReadWrite(),
+            'range' => $range,
+            'publicUrl' => $this->publicBaseUrl(),
+            'topDevices' => [],
+            'silentDevices' => [],
+            'shadowSources' => [],
+            'streams' => [],
+            'inputs' => [],
+            'events' => [],
+            'totals' => [
+                'authorized_devices' => 0,
+                'active_logging_devices' => 0,
+                'silent_devices' => 0,
+                'shadow_sources' => 0,
+                'total_messages' => 0,
+                'total_errors' => 0,
+            ],
+            'errors' => [],
+        ];
+
+        if (! $api->isConfigured()) {
+            return $base;
+        }
+
+        $cacheTtl = $refresh ? 0 : (int) ($settings['cache_ttl'] ?? 30);
+        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $streamsFilter = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+
+        $fetch = static function (string $key, callable $fn) use ($cacheTtl): mixed {
+            if ($cacheTtl <= 0) {
+                return $fn();
+            }
+
+            return Cache::remember($key, $cacheTtl, $fn);
+        };
+
+        $sourcesAgg = $fetch("graylog_plugin:agg:sources:{$range}:{$sourceField}", static fn (): array => $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, 500));
+        $errorsAgg = $fetch("graylog_plugin:agg:errors:{$range}:{$sourceField}", static fn (): array => $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, 500));
+        $streamsRes = $fetch('graylog_plugin:streams', static fn (): array => $api->listStreams());
+        $inputsRes = $fetch('graylog_plugin:inputs', static fn (): array => $api->listInputs());
+        $eventsRes = $fetch("graylog_plugin:events:{$range}", static fn (): array => $api->searchEvents($range, 20));
+
+        foreach (['sources' => $sourcesAgg, 'errors' => $errorsAgg, 'streams' => $streamsRes, 'inputs' => $inputsRes, 'events' => $eventsRes] as $label => $res) {
+            if (! empty($res['error'])) {
+                $base['errors'][] = ucfirst($label).': '.$res['error'];
+            }
+        }
+
+        $base['streams'] = $streamsRes['streams'] ?? [];
+        $base['inputs'] = $inputsRes['inputs'] ?? [];
+        $base['events'] = $eventsRes['events'] ?? [];
+
+        // Index Graylog counts by lowercase source key.
+        $sourceCounts = [];
+        foreach ($sourcesAgg['rows'] ?? [] as $row) {
+            $src = trim((string) ($row[$sourceField] ?? ''));
+            if ($src === '') {
+                continue;
+            }
+            $cnt = (int) ($row['count'] ?? 0);
+            $sourceCounts[strtolower($src)] = ['source' => $src, 'count' => $cnt];
+        }
+
+        $errorCounts = [];
+        foreach ($errorsAgg['rows'] ?? [] as $row) {
+            $src = trim((string) ($row[$sourceField] ?? ''));
+            if ($src === '') {
+                continue;
+            }
+            $errorCounts[strtolower($src)] = (int) ($row['count'] ?? 0);
+        }
+
+        // Load authorized LibreNMS devices and correlate with Graylog sources.
+        $devices = $this->authorizedDevices($user);
+        $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
+        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+
+        $matchedSourceKeys = [];
+        $topDevices = [];
+        $silentDevices = [];
+        $totalMessages = 0;
+        $totalErrors = 0;
+
+        foreach ($devices as $device) {
+            $candidates = DeviceMatcher::candidatesFromArray([
+                'device_id' => $device->device_id,
+                'hostname' => (string) $device->hostname,
+                'sysName' => (string) ($device->sysName ?? ''),
+                'ip' => (string) ($device->ip ?? ''),
+            ], $deviceMap, $matchAny);
+
+            $devMessages = 0;
+            $devErrors = 0;
+            $matchedSources = [];
+
+            foreach ($candidates as $cand) {
+                $k = strtolower($cand);
+                if (isset($sourceCounts[$k])) {
+                    $devMessages += $sourceCounts[$k]['count'];
+                    $devErrors += $errorCounts[$k] ?? 0;
+                    $matchedSources[] = $sourceCounts[$k]['source'];
+                    $matchedSourceKeys[$k] = true;
+                }
+            }
+
+            if ($devMessages > 0) {
+                $totalMessages += $devMessages;
+                $totalErrors += $devErrors;
+                $topDevices[] = [
+                    'device' => $device,
+                    'messages' => $devMessages,
+                    'errors' => $devErrors,
+                    'matched_sources' => array_values(array_unique($matchedSources)),
+                ];
+            } else {
+                $silentDevices[] = [
+                    'device' => $device,
+                    'candidates' => $candidates,
+                ];
+            }
+        }
+
+        usort($topDevices, static fn (array $a, array $b): int => $b['messages'] <=> $a['messages']);
+
+        // Shadow sources: active in Graylog, not matched to any authorized LibreNMS device.
+        $shadowSources = [];
+        foreach ($sourceCounts as $k => $info) {
+            if (! isset($matchedSourceKeys[$k])) {
+                $shadowSources[] = [
+                    'source' => $info['source'],
+                    'messages' => $info['count'],
+                    'errors' => $errorCounts[$k] ?? 0,
+                ];
+            }
+        }
+        usort($shadowSources, static fn (array $a, array $b): int => $b['messages'] <=> $a['messages']);
+
+        $base['topDevices'] = $topDevices;
+        $base['silentDevices'] = $silentDevices;
+        $base['shadowSources'] = $shadowSources;
+        $base['totals'] = [
+            'authorized_devices' => count($devices),
+            'active_logging_devices' => count($topDevices),
+            'silent_devices' => count($silentDevices),
+            'shadow_sources' => count($shadowSources),
+            'total_messages' => $totalMessages,
+            'total_errors' => $totalErrors,
+        ];
+
+        return $base;
+    }
+
+    /**
+     * Build a Graylog 7 web UI deep link preserving query, timerange, and stream.
+     *
+     * @param array<string, mixed> $timerange
+     * @param array<int, string> $streams
+     */
+    public static function buildDeepLink(string $publicBaseUrl, string $query, array $timerange, array $streams = []): string
+    {
+        $base = GraylogClient::normalizeBaseUrl($publicBaseUrl);
+        if ($base === '') {
+            return '';
+        }
+
+        $params = [
+            'q' => trim($query) !== '' ? trim($query) : '*',
+        ];
+
+        if (($timerange['type'] ?? '') === 'absolute' && ! empty($timerange['from']) && ! empty($timerange['to'])) {
+            $params['rangetype'] = 'absolute';
+            $params['from'] = (string) $timerange['from'];
+            $params['to'] = (string) $timerange['to'];
+        } else {
+            $params['rangetype'] = 'relative';
+            $params['relative'] = (string) ($timerange['from'] ?? 3600);
+        }
+
+        $cleanStreams = array_values(array_filter(array_map('trim', $streams), static fn (string $s): bool => $s !== ''));
+        if ($cleanStreams !== []) {
+            $params['streams'] = implode(',', $cleanStreams);
+        }
+
+        return $base.'/search?'.http_build_query($params);
+    }
+
+    /**
+     * Bucket retrieved messages into a severity-stacked histogram (Emergency/Alert/Crit/Error, Warning, Info/Notice/Debug).
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @return array<int, array{bucket: string, error: int, warning: int, info: int, total: int}>
+     */
+    public static function buildHistogramFromRows(array $rows, int $rangeSeconds = 3600): array
+    {
+        if ($rows === []) {
+            return [];
+        }
+
+        $bucketSeconds = match (true) {
+            $rangeSeconds <= 900 => 60,
+            $rangeSeconds <= 3600 => 300,
+            $rangeSeconds <= 21600 => 900,
+            $rangeSeconds <= 86400 => 3600,
+            default => 21600,
+        };
+
+        $buckets = [];
+        foreach ($rows as $row) {
+            $ts = strtotime((string) ($row['timestamp'] ?? ''));
+            if ($ts === false) {
+                continue;
+            }
+            $slot = (int) (floor($ts / $bucketSeconds) * $bucketSeconds);
+            $label = gmdate($rangeSeconds > 86400 ? 'm-d H:i' : 'H:i', $slot);
+
+            if (! isset($buckets[$slot])) {
+                $buckets[$slot] = ['bucket' => $label, 'error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0];
+            }
+
+            $lvl = $row['level'] ?? 6;
+            if (is_int($lvl) && $lvl <= 3) {
+                $buckets[$slot]['error']++;
+            } elseif (is_int($lvl) && $lvl === 4) {
+                $buckets[$slot]['warning']++;
+            } else {
+                $buckets[$slot]['info']++;
+            }
+            $buckets[$slot]['total']++;
+        }
+
+        ksort($buckets);
+
+        return array_values($buckets);
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public static function parseStreamList(string $csv): array
+    {
+        if (trim($csv) === '') {
+            return [];
+        }
+
+        return array_values(array_filter(array_map('trim', explode(',', $csv)), static fn (string $s): bool => $s !== ''));
+    }
+
+    private function publicBaseUrl(): string
+    {
+        $public = trim((string) SettingsStore::get('public_url', ''));
+        if ($public !== '') {
+            return GraylogClient::normalizeBaseUrl($public);
+        }
+
+        return GraylogClient::normalizeBaseUrl((string) SettingsStore::get('url', ''));
+    }
+
+    /**
+     * @return array<int, Device>
+     */
+    private function authorizedDevices(?User $user): array
+    {
+        if (! class_exists(Device::class)) {
+            return [];
+        }
+
+        try {
+            $query = Device::query()
+                ->where('disabled', 0)
+                ->select(['device_id', 'hostname', 'sysName', 'ip', 'os', 'status', 'disabled']);
+
+            if ($user !== null && method_exists($query, 'hasAccess')) {
+                $query->hasAccess($user);
+            }
+
+            return $query->orderBy('hostname')->get()->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+}

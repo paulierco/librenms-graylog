@@ -1,0 +1,22 @@
+{
+    "name": "community/librenms-graylog",
+    "description": "Native LibreNMS plugin for Graylog 7.x log investigation, structured field inspection, severity histograms, fleet silent-logger audits, and configurable read-only/read-write controls.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2"
+    },
+    "autoload": {
+        "psr-4": {
+            "LibreNMS\\Plugins\\Graylog\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "LibreNMS\\Plugins\\Graylog\\GraylogServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable"
+}

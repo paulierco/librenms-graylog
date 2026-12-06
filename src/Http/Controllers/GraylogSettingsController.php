@@ -1,0 +1,126 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\Graylog\Http\Controllers;
+
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\View\View;
+use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
+use LibreNMS\Plugins\Graylog\Services\GraylogClient;
+use LibreNMS\Plugins\Graylog\Services\SettingsStore;
+
+final class GraylogSettingsController extends Controller
+{
+    public function show(Request $request): View
+    {
+        abort_unless(GraylogServiceProvider::isEnabled(), 404);
+        abort_unless(self::isAdmin($request), 403, 'Admin privileges required.');
+
+        $settings = SettingsStore::all(true);
+
+        return view(GraylogServiceProvider::CONFIG_KEY.'::settings.index', [
+            'settings' => $settings,
+            'hasToken' => ($settings['token'] ?? '') !== '',
+            'hasDbToken' => (bool) ($settings['has_db_token'] ?? false),
+        ]);
+    }
+
+    public function save(Request $request): RedirectResponse
+    {
+        abort_unless(GraylogServiceProvider::isEnabled(), 404);
+        abort_unless(self::isAdmin($request), 403, 'Admin privileges required.');
+
+        $validated = $request->validate([
+            'url' => ['nullable', 'url', 'max:512'],
+            'public_url' => ['nullable', 'url', 'max:512'],
+            'token' => ['nullable', 'string', 'max:512'],
+            'access_mode' => ['required', 'in:read_only,read_write'],
+            'timeout' => ['required', 'integer', 'min:2', 'max:30'],
+            'cache_ttl' => ['required', 'integer', 'min:0', 'max:3600'],
+            'default_range' => ['required', 'integer', 'min:300', 'max:2592000'],
+            'default_limit' => ['required', 'integer', 'min:10', 'max:250'],
+            'source_field' => ['required', 'string', 'regex:/^[A-Za-z0-9_.-]{1,64}$/'],
+            'default_streams' => ['nullable', 'string', 'max:1000'],
+            'device_map' => ['nullable', 'string', 'max:20000'],
+        ]);
+
+        $rawMap = trim((string) ($validated['device_map'] ?? '{}')) ?: '{}';
+        if (json_decode($rawMap, true) === null && $rawMap !== 'null') {
+            return back()->withInput()->withErrors(['device_map' => 'Device map must be valid JSON (e.g. {"42":"core-sw01"}).']);
+        }
+
+        $saved = SettingsStore::save([
+            'url' => (string) ($validated['url'] ?? ''),
+            'public_url' => (string) ($validated['public_url'] ?? ''),
+            'token' => (string) ($validated['token'] ?? ''),
+            'clear_token' => $request->boolean('clear_token'),
+            'access_mode' => (string) $validated['access_mode'],
+            'verify_ssl' => $request->boolean('verify_ssl'),
+            'match_any_address' => $request->boolean('match_any_address'),
+            'timeout' => (int) $validated['timeout'],
+            'cache_ttl' => (int) $validated['cache_ttl'],
+            'default_range' => (int) $validated['default_range'],
+            'default_limit' => (int) $validated['default_limit'],
+            'source_field' => (string) $validated['source_field'],
+            'default_streams' => (string) ($validated['default_streams'] ?? ''),
+            'device_map' => $rawMap,
+        ]);
+
+        Cache::forget('graylog_plugin:streams');
+        Cache::forget('graylog_plugin:inputs');
+
+        if (! $saved) {
+            return back()->withInput()->withErrors(['general' => 'Failed to save plugin settings. Ensure the graylog plugin is registered in LibreNMS.']);
+        }
+
+        return redirect()
+            ->route('graylog_plugin.settings')
+            ->with('status', 'Graylog 7 plugin settings saved (mode: '.$validated['access_mode'].').');
+    }
+
+    public function testConnection(Request $request): JsonResponse
+    {
+        abort_unless(GraylogServiceProvider::isEnabled(), 404);
+        abort_unless(self::isAdmin($request), 403, 'Admin privileges required.');
+
+        $saved = SettingsStore::all(true);
+        $url = trim((string) $request->input('url', $saved['url'] ?? ''));
+        $token = trim((string) $request->input('token', ''));
+        if ($token === '') {
+            $token = (string) ($saved['token'] ?? '');
+        }
+
+        $client = new GraylogClient([
+            'url' => $url,
+            'token' => $token,
+            'access_mode' => (string) $request->input('access_mode', $saved['access_mode'] ?? SettingsStore::MODE_READ_ONLY),
+            'verify_ssl' => $request->has('verify_ssl') ? $request->boolean('verify_ssl') : (bool) ($saved['verify_ssl'] ?? true),
+            'timeout' => (int) $request->input('timeout', $saved['timeout'] ?? 10),
+        ]);
+
+        $result = $client->testConnection();
+
+        return response()->json($result, $result['ok'] ? 200 : 422);
+    }
+
+    private static function isAdmin(Request $request): bool
+    {
+        $user = $request->user();
+        if ($user === null) {
+            return false;
+        }
+        if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
+            return true;
+        }
+        if (method_exists($user, 'hasGlobalAdmin') && $user->hasGlobalAdmin()) {
+            return true;
+        }
+
+        return (int) ($user->level ?? 0) >= 10;
+    }
+}
