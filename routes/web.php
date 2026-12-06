@@ -7,6 +7,13 @@ use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogSettingsController;
 
+Route::middleware(['web', 'auth'])->group(function (): void {
+    // Native Device Tab route (distinct from LibreNMS built-in device.graylog under Logs)
+    Route::get('/device/{device}/graylog7', [GraylogDeviceController::class, 'show'])
+        ->whereNumber('device')
+        ->name('device.graylog7');
+});
+
 Route::middleware(['web', 'auth'])->prefix('plugin/graylog')->name('graylog_plugin.')->group(function (): void {
     // Fleet overview (Top noisy devices, Silent-logger audit, Streams & Events)
     Route::get('/', [GraylogOverviewController::class, 'index'])

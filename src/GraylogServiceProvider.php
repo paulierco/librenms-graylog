@@ -45,20 +45,20 @@ final class GraylogServiceProvider extends ServiceProvider
             return;
         }
         $tabs = PageTabs::$tabsClasses;
-        if (isset($tabs['graylog'])) {
+        if (isset($tabs['graylog7'])) {
             return;
         }
         $updated = [];
         $inserted = false;
         foreach ($tabs as $slug => $controller) {
             if ($slug === 'notes') {
-                $updated['graylog'] = GraylogTab::class;
+                $updated['graylog7'] = GraylogTab::class;
                 $inserted = true;
             }
             $updated[$slug] = $controller;
         }
         if (! $inserted) {
-            $updated['graylog'] = GraylogTab::class;
+            $updated['graylog7'] = GraylogTab::class;
         }
         PageTabs::$tabsClasses = $updated;
     }

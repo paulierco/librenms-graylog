@@ -135,7 +135,7 @@
                                     @endphp
                                     <tr>
                                         <td>
-                                            <a href="{{ url('device/device='.$dev->device_id.'/tab=graylog/') }}">
+                                            <a href="{{ route('device.graylog7', ['device' => $dev->device_id]) }}">
                                                 {{ $dev->hostname }}
                                             </a>
                                         </td>
@@ -182,7 +182,7 @@
                                     @endphp
                                     <tr>
                                         <td>
-                                            <a href="{{ url('device/device='.$sDev->device_id.'/tab=graylog/') }}">{{ $sDev->hostname }}</a>
+                                            <a href="{{ route('device.graylog7', ['device' => $sDev->device_id]) }}">{{ $sDev->hostname }}</a>
                                         </td>
                                         <td>{{ $sDev->os ?? '' }}</td>
                                         <td><code>{{ $sDev->ip ?? '' }}</code></td>

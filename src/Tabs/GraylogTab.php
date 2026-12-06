@@ -22,7 +22,7 @@ final class GraylogTab implements DeviceTab
 
     public function slug(): string
     {
-        return 'graylog';
+        return 'graylog7';
     }
 
     public function icon(): string

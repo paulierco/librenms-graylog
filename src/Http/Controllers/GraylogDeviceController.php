@@ -10,16 +10,27 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\View\View;
 use LibreNMS\Enum\Severity;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
+use LibreNMS\Plugins\Graylog\Tabs\GraylogTab;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 
 final class GraylogDeviceController extends Controller
 {
+    public function show(Device $device, Request $request, GraylogTab $tab): View
+    {
+        abort_unless(GraylogServiceProvider::isEnabled(), 404);
+        Gate::authorize('view', $device);
+        abort_unless($tab->visible($device), 403);
+
+        return view('device.tabs.graylog7', $tab->data($device, $request));
+    }
+
     public function search(Device $device, Request $request, GraylogDataService $service): JsonResponse
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);

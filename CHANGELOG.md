@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 - 2026-12-06
+
+- Fix Device `Graylog` tab redirecting to LibreNMS's built-in `Logs → Graylog` subtab by using a dedicated `graylog7` tab slug and `device.graylog7` route (`/device/{device}/graylog7`) wrapped in `<x-device.page>`.
+
 ## 0.1.2 - 2026-12-06
 
 - Fix Graylog 7 `POST /api/events/search` payload (`sort_by` string + `sort_direction: "desc"` + `timerange.from`).

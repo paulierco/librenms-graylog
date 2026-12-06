@@ -1,3 +1,7 @@
+@extends('layouts.librenmsv1')
+
+@section('content')
+<x-device.page :device="$device">
 <style>
 .gl-wrap { margin-top: 10px; }
 .gl-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
@@ -533,3 +537,5 @@
 })();
 </script>
 @endif
+</x-device.page>
+@endsection
