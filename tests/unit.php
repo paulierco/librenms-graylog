@@ -6,11 +6,13 @@ require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/EventNormalizer.php';
 require_once __DIR__.'/../src/Services/EventIngestionService.php';
+require_once __DIR__.'/../src/Services/AiEvidenceService.php';
 require_once __DIR__.'/../src/Services/PatternAnalyzer.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
 require_once __DIR__.'/../src/Services/SourceInventoryStore.php';
 require_once __DIR__.'/../src/Services/GraylogDataService.php';
 
+use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\EventIngestionService;
 use LibreNMS\Plugins\Graylog\Services\EventNormalizer;
@@ -441,5 +443,44 @@ $second = $ingester->ingestSingleEvent([
 ], [], $tmpDedup);
 check($first['status'] === 'ingested' && $second['status'] === 'duplicate_skipped', 'EventIngestionService deduplicates Graylog events idempotently by event ID');
 @unlink($tmpDedup);
+
+// 18. v0.9.0 Read-only AI Evidence Redaction & Deterministic Synthesizer
+$redacted = AiEvidenceService::redactSensitiveText('login failed password=SuperSecret123 Authorization: Bearer eyJhbGciOi token="xyz987" snmp-server community myPrivateRO');
+check(
+    ! str_contains($redacted, 'SuperSecret123')
+        && ! str_contains($redacted, 'eyJhbGciOi')
+        && ! str_contains($redacted, 'xyz987')
+        && ! str_contains($redacted, 'myPrivateRO'),
+    'redactSensitiveText strips passwords, Bearer tokens, and SNMP communities'
+);
+
+$redactedFields = AiEvidenceService::redactFields(['srcip' => '10.0.0.1', 'api_key' => 'secret123', 'user_password' => 'p@ss']);
+check(
+    $redactedFields['srcip'] === '10.0.0.1'
+        && $redactedFields['api_key'] === '[REDACTED]'
+        && $redactedFields['user_password'] === '[REDACTED]',
+    'redactFields redacts sensitive structured keys while keeping benign fields'
+);
+
+$synth = AiEvidenceService::synthesizeDeterministically([
+    'device' => ['device_id' => 10, 'hostname' => 'RO-CORE-01', 'os' => 'aos8', 'reachable' => true],
+    'severity_totals' => ['error' => 3, 'warning' => 5, 'info' => 20, 'unknown' => 0, 'total' => 28],
+    'sample_logs' => [],
+    'anomalies' => [],
+    'timeline' => [
+        ['timestamp' => '2026-12-08T14:31:02Z', 'source_label' => 'Graylog', 'title' => 'Config Changed', 'badge' => 'system.config.changed', 'actor' => ['user' => 'network-admin']],
+        ['timestamp' => '2026-12-08T14:31:15Z', 'source_label' => 'Graylog', 'title' => 'Interface Down', 'badge' => 'interface.down', 'interface' => '1/1/48'],
+        ['timestamp' => '2026-12-08T14:31:19Z', 'source_label' => 'Graylog', 'title' => 'OSPF Adjacency Down', 'badge' => 'routing.ospf.down'],
+    ],
+]);
+check(
+    $synth['read_only'] === true
+        && $synth['mode'] === 'deterministic'
+        && str_contains($synth['likely_cause'], 'configuration change')
+        && count($synth['evidence']) === 3
+        && count($synth['hypotheses']) >= 1
+        && count($synth['recommended_checks']) >= 1,
+    'synthesizeDeterministically separates timestamped evidence, hypotheses, and read-only checks'
+);
 
 echo "\nAll {$passed} unit assertions passed.\n";

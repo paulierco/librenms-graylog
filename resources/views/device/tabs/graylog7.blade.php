@@ -44,6 +44,7 @@
 <div class="gl-wrap" id="gl-device-app"
      data-search-url="{{ route('graylog_plugin.device.search', ['device' => $device->device_id]) }}"
      data-timeline-url="{{ route('graylog_plugin.device.timeline', ['device' => $device->device_id]) }}"
+     data-investigate-url="{{ route('graylog_plugin.device.investigate', ['device' => $device->device_id]) }}"
      data-export-url="{{ route('graylog_plugin.device.export', ['device' => $device->device_id]) }}"
      data-rule-url="{{ route('graylog_plugin.device.stream_rule', ['device' => $device->device_id]) }}"
      data-default-range="{{ $defaultRange }}"
@@ -81,6 +82,10 @@
                 <button type="button" class="btn btn-default gl-view-btn" data-view="grouped" title="Collapse repeated log patterns with occurrence counts">Grouped</button>
                 <button type="button" class="btn btn-default gl-view-btn" data-view="timeline" title="Unified Incident Timeline: Graylog + LibreNMS Alerts + Eventlog">Timeline</button>
             </div>
+
+            <button type="button" id="gl-ai-btn" class="btn btn-default btn-xs" title="Read-only local AI / deterministic log investigation">
+                <i class="fa fa-magic" aria-hidden="true"></i> Investigate with AI
+            </button>
 
             <div style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
                 <select id="gl-autorefresh" class="form-control input-sm" style="width: auto;" title="Auto-refresh">
@@ -206,6 +211,29 @@
 
         <div id="gl-error-box" class="alert alert-danger" style="display: none;"></div>
 
+        {{-- Read-Only AI Investigation Card (hidden until clicked) --}}
+        <div id="gl-ai-panel" class="panel panel-info" style="display: none;">
+            <div class="panel-heading" style="display: flex; justify-content: space-between; align-items: center;">
+                <span>
+                    <strong><i class="fa fa-magic" aria-hidden="true"></i> AI Investigation</strong>
+                    <span class="label label-success" style="margin-left: 4px;">Read-Only</span>
+                    <span id="gl-ai-mode-badge" class="label label-default" style="margin-left: 4px;"></span>
+                    <span id="gl-ai-conf-badge" class="label label-warning" style="margin-left: 4px;"></span>
+                </span>
+                <button type="button" id="gl-ai-close" class="btn btn-default btn-xs">&times;</button>
+            </div>
+            <div class="panel-body" style="padding: 10px 14px;">
+                <form id="gl-ai-form" class="input-group input-group-sm" style="margin-bottom: 10px;">
+                    <input type="text" id="gl-ai-question" class="form-control"
+                           placeholder="Ask a read-only question (e.g. Why did this switch lose connectivity?)">
+                    <span class="input-group-btn">
+                        <button type="submit" class="btn btn-info">Analyze Evidence</button>
+                    </span>
+                </form>
+                <div id="gl-ai-output" class="text-muted" style="font-size: 12px;">Click Analyze Evidence to inspect bounded, redacted logs &amp; timeline.</div>
+            </div>
+        </div>
+
         {{-- Severity-Stacked Volume Histogram --}}
         <div class="gl-histo-box">
             <div style="display: flex; flex-wrap: wrap; justify-content: space-between; font-size: 11px; margin-bottom: 6px; gap: 6px;">
@@ -300,6 +328,7 @@
 
     var searchUrl = root.getAttribute('data-search-url');
     var timelineUrl = root.getAttribute('data-timeline-url');
+    var investigateUrl = root.getAttribute('data-investigate-url');
     var exportUrl = root.getAttribute('data-export-url');
     var ruleUrl = root.getAttribute('data-rule-url');
     var csrf = root.getAttribute('data-csrf');
@@ -854,6 +883,69 @@
     });
 
     document.getElementById('gl-refresh-btn').addEventListener('click', loadLogs);
+
+    var aiBtn = document.getElementById('gl-ai-btn');
+    var aiPanel = document.getElementById('gl-ai-panel');
+    var aiClose = document.getElementById('gl-ai-close');
+    var aiForm = document.getElementById('gl-ai-form');
+    var aiQ = document.getElementById('gl-ai-question');
+    var aiOut = document.getElementById('gl-ai-output');
+    var aiModeBadge = document.getElementById('gl-ai-mode-badge');
+    var aiConfBadge = document.getElementById('gl-ai-conf-badge');
+
+    function runAiInvestigation() {
+        if (!investigateUrl || !aiOut) return;
+        aiOut.innerHTML = '<div class="text-muted">Analyzing bounded, redacted evidence…</div>';
+        var body = new URLSearchParams();
+        body.append('_token', csrf);
+        body.append('range', String(state.range));
+        if (aiQ && aiQ.value.trim()) body.append('question', aiQ.value.trim());
+
+        fetch(investigateUrl, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString()
+        })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            if (aiModeBadge) aiModeBadge.textContent = d.mode === 'local_llm' ? 'Local LLM' : 'Deterministic';
+            if (aiConfBadge) aiConfBadge.textContent = 'Confidence: ' + (d.confidence || 'medium');
+            var parts = [];
+            parts.push('<div style="margin-bottom:8px;"><strong>Likely cause:</strong> ' + esc(d.likely_cause || '') + '</div>');
+            if (d.evidence && d.evidence.length) {
+                parts.push('<div style="margin-bottom:8px;"><strong>Evidence (timestamped):</strong><ul style="margin:4px 0 0 0;padding-left:18px;">' +
+                    d.evidence.map(function (e) { return '<li style="font-family:monospace;font-size:11px;">' + esc(e) + '</li>'; }).join('') + '</ul></div>');
+            }
+            if (d.hypotheses && d.hypotheses.length) {
+                parts.push('<div style="margin-bottom:8px;"><strong>Hypotheses:</strong><ul style="margin:4px 0 0 0;padding-left:18px;">' +
+                    d.hypotheses.map(function (h) { return '<li>' + esc(h) + '</li>'; }).join('') + '</ul></div>');
+            }
+            if (d.recommended_checks && d.recommended_checks.length) {
+                parts.push('<div><strong>Recommended read-only checks:</strong><ul style="margin:4px 0 0 0;padding-left:18px;">' +
+                    d.recommended_checks.map(function (c) { return '<li>' + esc(c) + '</li>'; }).join('') + '</ul></div>');
+            }
+            aiOut.innerHTML = parts.join('');
+        })
+        .catch(function (e) {
+            aiOut.innerHTML = '<div class="text-danger">Investigation failed: ' + esc(e.message) + '</div>';
+        });
+    }
+
+    if (aiBtn && aiPanel) {
+        aiBtn.addEventListener('click', function () {
+            aiPanel.style.display = '';
+            runAiInvestigation();
+        });
+    }
+    if (aiClose && aiPanel) {
+        aiClose.addEventListener('click', function () { aiPanel.style.display = 'none'; });
+    }
+    if (aiForm) {
+        aiForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            runAiInvestigation();
+        });
+    }
     prevBtn.addEventListener('click', function () { if (state.page > 1) { state.page--; loadLogs(); } });
     nextBtn.addEventListener('click', function () { state.page++; loadLogs(); });
 

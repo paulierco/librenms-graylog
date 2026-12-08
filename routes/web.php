@@ -7,6 +7,7 @@ use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogExplorerController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogHealthController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogIdentityController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogMcpController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogSettingsController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogWebhookController;
@@ -61,6 +62,17 @@ Route::middleware(['web', 'auth'])->prefix('plugin/graylog')->name('graylog_plug
     Route::get('/device/{device}/timeline', [GraylogDeviceController::class, 'timeline'])
         ->whereNumber('device')
         ->name('device.timeline');
+
+    Route::post('/device/{device}/investigate', [GraylogMcpController::class, 'investigateDevice'])
+        ->whereNumber('device')
+        ->name('device.investigate');
+
+    // Read-only MCP / Internal Tool API (complements librenms-mcp)
+    Route::get('/mcp/tools', [GraylogMcpController::class, 'tools'])
+        ->name('mcp.tools');
+
+    Route::match(['get', 'post'], '/mcp/call', [GraylogMcpController::class, 'call'])
+        ->name('mcp.call');
 
     Route::get('/device/{device}/export', [GraylogDeviceController::class, 'export'])
         ->whereNumber('device')

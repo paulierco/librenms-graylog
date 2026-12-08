@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 - 2026-12-08
+
+- **Read-Only AI-Powered Log Investigation (`AiEvidenceService` + Device Tab "Investigate with AI"):**
+  - Builds bounded, secret-redacted evidence bundles (stripping passwords, tokens, Bearer headers, SNMP communities, private keys, and sensitive structured fields) and marks all log content as untrusted data.
+  - Supports 100% local execution with zero internet dependency: optional local Ollama / OpenAI-compatible LLM (`GRAYLOG_PLUGIN_AI_URL` / `GRAYLOG_PLUGIN_AI_MODEL` / `GRAYLOG_PLUGIN_AI_KEY`), plus a built-in deterministic evidence synthesizer that separates timestamped **Evidence**, **Hypotheses**, and **Recommended Read-Only Checks**.
+- **Read-Only MCP / Internal Tool API (`/plugin/graylog/mcp/tools` & `/plugin/graylog/mcp/call`):**
+  - Exposes 8 strictly RBAC-enforced, bounded, secret-redacted read-only tools complementing `librenms-mcp`: `search_device_logs`, `search_site_logs`, `get_log_patterns`, `get_device_last_seen`, `get_log_anomalies`, `get_graylog_health`, `get_related_network_events`, and `get_incident_timeline`.
+
 ## 0.8.0 - 2026-12-08
 
 - **Device Identity Management UI (`/plugin/graylog/identity`):** Dedicated admin UI replacing manual JSON edits for `device_map`, featuring match status audit (`Explicit`, `Exact`, `IP Match`, `Ambiguous`, `Unmatched`), inline alias editor, live Graylog **Test** button, and bulk **CSV Import/Export**.
