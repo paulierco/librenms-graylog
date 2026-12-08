@@ -12,25 +12,21 @@ A native LibreNMS plugin for **Graylog 7.x** log investigation, structured field
 - **Zero Route Conflicts:** Uses a dedicated device tab route (`/device/{device}/graylog7`, labeled **Graylog**) so it coexists cleanly with LibreNMS's built-in `Logs → Graylog` subtab.
 
 ### Native Device `Graylog` Tab
-- **Search, Time Windows & Live Refresh:** Quick time-range preset pills (`15m`, `1h`, `6h`, `24h`, `7d`), stream & severity selectors, full Lucene query bar with one-click clear (`×`), pagination, and opt-in auto-refresh (`15s` / `30s` / `60s`).
-- **`Raw` vs `Grouped` (Deduplicated) View:** Instantly toggle between chronological logs and a grouped summary that collapses repetitive log patterns (normalizing temp suffixes, PIDs, `msg_id`, and repeat counts) into single rows with **`×N`** occurrence badges, first/last seen spans, and expandable occurrences.
-- **Subsystem Auto-Detection & Clickable Filter/Exclude Chips:** Automatically extracts daemon/subsystem tags from live messages — supporting Alcatel-Lucent OmniSwitch RFC3164 (`swlogd <app> <subapp>`) and RFC5424 (`swlog - - - <app> <subapp>`), FortiGate (`type/subtype`), Cisco/NX-OS/EOS mnemonics, and Linux daemons — and renders clickable chips above the table to **focus** on a subsystem or one-click **hide (`×`)** noisy subsystems (`NOT "<subsystem>"`).
-- **OS-Aware Built-In & Custom Quick Filter Pills:**
-  - Universal presets (*Errors & Critical*, *Warnings+*, *Link Up/Down*, *Auth / Login*, *Config Changes*).
-  - **OmniSwitch (`aos6`/`aos7`/`aos8`)** presets: *Customer Events (`CUSTLOG`)*, *Hide Flash/MIP Noise*, *DoS Alerts*, *ARP Changes*, *BGP / OSPF*.
-  - **Firewall** (*Firewall Denies*, *VPN / IPsec*), **Routing** (*BGP / OSPF*), and **Linux** (*SSH / Sudo*, *Kernel / OOM*) presets.
-  - **Custom Quick Filter Pills:** Create your own filter pills in `/plugin/graylog/settings` with Label, Lucene Query, optional Max Severity, and optional OS Scope (`*` or comma-separated OS names), plus an option to show/hide built-in pills.
-- **Full-Window Server-Side Severity Histogram & Totals:** Inline SVG chart (zero external CDNs) built from Graylog's server-side `timestamp × level` time-bucket aggregation across the entire selected window (independent of pagination, with empty buckets for quiet periods), guaranteeing 100% consistency with the **Error (`≤3`) / Warning (`4`) / Info (`5–7`)** totals.
-- **Clean Structured Field Inspector:** Click any message row to inspect all populated Graylog fields in a clean 2-row card layout (automatically stripping Graylog 7's empty `"-"` placeholder fields) with one-click **`+Filter`** and **`-Exclude`** drill-downs.
-- **Exports & Deep Links:** Download filtered results as **CSV** (including extracted `subsystem` and cleaned `fields_json`) or **JSON**, or jump directly into Graylog 7 via **Open in Graylog ↗** preserving the exact query, stream, and time window.
+- **Search, Time Windows, Absolute Range & Live Refresh:** Preset pills (`15m`, `1h`, `6h`, `24h`, `7d`), custom **Absolute Date/Time** selector, **Histogram Click-to-Zoom**, **UTC / Local TZ** toggle, **Shareable Investigation URLs**, **Saved Search Bookmarks**, **Search Term Highlighting**, stream/severity/port selectors, and auto-refresh (`15s` / `30s` / `60s`).
+- **`Raw` vs `Grouped` vs `Timeline` Views:** Toggle between chronological logs, deduplicated patterns with `×N` badges, and a **Unified Incident Timeline** correlating Graylog syslog, LibreNMS Alerts, LibreNMS Eventlog (interface changes, reboots, Oxidized config changes), and post-change alert correlation.
+- **Port-Level Filtering & Neighbor Logs:** Filter logs to any LibreNMS port using vendor-smart interface variants (`GigabitEthernet1/0/48`/`Gi1/0/48`/`1/0/48`, `Ethernet1/48`, OmniSwitch/Aruba `1/1/48`, Fortinet `port12`, Juniper `ge-0/0/1`), and jump directly to authorized LLDP/CDP **Neighbor Logs** or sibling plugins (**Oxidized**, **Akvorado**, **Semaphore**, **WebSSH**, **Nautobot**, **MTR**, **AI**).
+- **Read-Only AI Investigation:** Built-in **Investigate with AI** panel producing bounded, secret-redacted evidence bundles with timestamped **Evidence**, **Hypotheses**, and **Recommended Read-Only Checks** (supports local Ollama/OpenAI-compatible LLMs or deterministic offline mode).
+- **Vendor Event Normalization & Subsystem Chips:** Classifies multi-vendor logs into canonical events (`interface.down`, `routing.bgp.down`, `security.mac.flap`, `security.loop.detected`, `vpn.tunnel.down`, `system.config.changed`, etc.) with clickable filter/exclude subsystem chips and optional Graylog 7 pipeline rules (`docs/graylog-pipeline-rules.txt`).
+- **Full-Window Server-Side Severity Histogram & Totals:** Inline SVG chart (zero external CDNs) built from Graylog's server-side `timestamp × level` time-bucket aggregation across the entire selected window (independent of pagination, with empty buckets for quiet periods and separate `unknown` severity).
+- **Clean Structured Field Inspector, Exports & Deep Links:** 2-row field inspector stripping Graylog `"-"` placeholders with `+Filter`/`-Exclude`, CSV/JSON exports, and **Open in Graylog ↗** deep links.
 
-### Fleet Overview (`Overview → Plugins → Graylog — Overview`)
-- **Strict RBAC & Fail-Closed Scoping:** Strictly scoped to the viewer's authorized LibreNMS devices via `Device::hasAccess($user)`. Restricted users only query their authorized devices (never global `*` aggregations) and cannot see global Shadow Sources, Streams, Inputs, or unauthorized device Events.
-- **Large-Fleet Scalability (1,000–10,000+ Devices):** Supports batched device-scoped aggregation and a local cached source inventory (`php artisan graylog:sync-inventory`) so devices outside Graylog's top-N bucket cap are never falsely marked silent.
-- **KPI Strip & Top Noisy Devices:** Authorized devices, actively logging count, silent devices, shadow sources (admin / `global-read` only), matched message totals, and error (`level <= 3`) leaderboard linking directly to each device's **Graylog** tab.
-- **Silent Devices Audit:** Identifies active LibreNMS devices sending `0` logs in the selected window.
-- **Shadow Sources (Admin / Global-Read):** Identifies active Graylog sources that do not match any LibreNMS device.
-- **Streams, Inputs & Recent Events / Alerts:** Live status of Graylog streams, inputs (with admin Pause/Resume and Start/Stop controls in `read_write` mode), and recent Graylog 7 Events/Alerts.
+### Fleet Overview, Explorer, Identity, Health & MCP API
+- **Fleet Overview (`/plugin/graylog`):** Strict fail-closed RBAC (`Device::hasAccess($user)`), **Fleet Logging Compliance** progress bar, **Logging Coverage by Location**, **Detected Log Anomalies** (`PatternAnalyzer`), outage-safe explicit audit states, vendor syslog remediation hints, and large-fleet cached inventory (`php artisan graylog:sync-inventory`).
+- **Global Network Log Explorer (`/plugin/graylog/explorer`):** Cross-device search across authorized devices filtered by **Location**, **Vendor/OS**, **Device Group**, **Normalized Event**, **Severity**, and validated **Lucene Query**.
+- **Device Identity Management UI (`/plugin/graylog/identity`):** Searchable source mapping audit (`Explicit`, `Exact`, `IP Match`, `Ambiguous`, `Unmatched`), inline alias editor, live Graylog **Test**, and **CSV Import/Export**.
+- **Graylog Infrastructure Health (`/plugin/graylog/health` & `/plugin/graylog/health/metrics`):** Cluster nodes, msg/s throughput, journal & buffer utilization, OpenSearch/Elasticsearch status, and indexing failures.
+- **Event Ingestion & Webhook:** Idempotent `php artisan graylog:ingest-events` and fail-closed `POST /plugin/graylog/webhook/events` (`GRAYLOG_PLUGIN_WEBHOOK_SECRET`).
+- **Read-Only MCP / Internal Tool API (`/plugin/graylog/mcp/tools` & `/plugin/graylog/mcp/call`):** 8 RBAC-enforced, secret-redacted read-only tools complementing `librenms-mcp`.
 
 ### In-Browser Settings UI (`/plugin/graylog/settings`)
 - Configure Graylog 7 server URL, optional public browser URL, encrypted API token, **Read-Only / Read-Write** access mode, TLS verification, timeout, cache TTL, default window/page size, source field, `match_any_address` (`gl2_remote_ip` + discovered device IPs), default stream IDs, JSON `device_map` overrides, and **Custom Quick Filter Pills** — with a live **Test Connection** button.
@@ -49,7 +45,7 @@ Requires LibreNMS 26.x+ with Composer plugins and PHP 8.2+. Run as the `librenms
 
 ```bash
 composer config --global repositories.librenms-graylog '{"type":"vcs","url":"https://github.com/paulierco/librenms-graylog.git","no-api":true}'
-./lnms plugin:add community/librenms-graylog 0.9.0
+./lnms plugin:add community/librenms-graylog 1.0.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 

@@ -50,6 +50,11 @@
      data-default-range="{{ $defaultRange }}"
      data-default-limit="{{ $defaultLimit }}"
      data-initial-q="{{ $initialQuery ?? '' }}"
+     data-initial-from="{{ $initialFrom ?? '' }}"
+     data-initial-to="{{ $initialTo ?? '' }}"
+     data-initial-level="{{ $initialLevel ?? '' }}"
+     data-initial-stream="{{ $initialStream ?? '' }}"
+     data-initial-view="{{ $initialView ?? 'raw' }}"
      data-initial-port="{{ (int) ($selectedPortId ?? 0) }}"
      data-csrf="{{ csrf_token() }}">
 
@@ -73,8 +78,9 @@
 
             <div class="btn-group btn-group-xs" id="gl-range-group" role="group" aria-label="Time range">
                 @foreach ([900 => '15m', 3600 => '1h', 21600 => '6h', 86400 => '24h', 604800 => '7d'] as $sec => $label)
-                    <button type="button" class="btn {{ $defaultRange === $sec ? 'btn-primary' : 'btn-default' }} gl-range-btn" data-range="{{ $sec }}">{{ $label }}</button>
+                    <button type="button" class="btn {{ $defaultRange === $sec && empty($initialFrom) ? 'btn-primary' : 'btn-default' }} gl-range-btn" data-range="{{ $sec }}">{{ $label }}</button>
                 @endforeach
+                <button type="button" id="gl-abs-toggle" class="btn {{ ! empty($initialFrom) ? 'btn-primary' : 'btn-default' }}" title="Custom absolute date/time range">Custom</button>
             </div>
 
             <div class="btn-group btn-group-xs" id="gl-view-group" role="group" aria-label="View mode">
@@ -88,6 +94,13 @@
             </button>
 
             <div style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+                <button type="button" id="gl-tz-btn" class="btn btn-default btn-sm" title="Toggle UTC vs Local browser timezone">UTC</button>
+                <button type="button" id="gl-copy-link-btn" class="btn btn-default btn-sm" title="Copy shareable investigation URL">
+                    <i class="fa fa-link" aria-hidden="true"></i> Share
+                </button>
+                <button type="button" id="gl-bookmark-btn" class="btn btn-default btn-sm" title="Bookmark current search">
+                    <i class="fa fa-bookmark-o" aria-hidden="true"></i> Save
+                </button>
                 <select id="gl-autorefresh" class="form-control input-sm" style="width: auto;" title="Auto-refresh">
                     <option value="0">Auto-refresh: Off</option>
                     <option value="15">Every 15s</option>
@@ -109,6 +122,20 @@
                 </a>
             </div>
         </div>
+
+        {{-- Custom Absolute Date/Time Range Bar --}}
+        <div id="gl-abs-bar" class="well well-sm" style="display: {{ ! empty($initialFrom) ? 'flex' : 'none' }}; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; padding: 6px 10px;">
+            <strong style="font-size: 11px;">Absolute Window (UTC):</strong>
+            <input type="datetime-local" id="gl-abs-from" class="form-control input-sm" style="width: auto; display: inline-block;">
+            <span class="text-muted">&rarr;</span>
+            <input type="datetime-local" id="gl-abs-to" class="form-control input-sm" style="width: auto; display: inline-block;">
+            <button type="button" id="gl-abs-apply" class="btn btn-primary btn-xs">Apply</button>
+            <button type="button" id="gl-abs-reset" class="btn btn-default btn-xs">Reset to Relative</button>
+            <span id="gl-zoom-hint" class="text-muted" style="font-size: 11px; margin-left: auto;">Tip: Click any histogram bar to zoom into that bucket</span>
+        </div>
+
+        {{-- Saved Bookmarks Bar (persisted in localStorage) --}}
+        <div id="gl-bookmarks-bar" style="display: none; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 11px;"></div>
 
         {{-- Search & Filter Bar --}}
         <form id="gl-search-form" class="row" style="margin-bottom: 10px;">
@@ -198,14 +225,25 @@
         {{-- Dynamic Subsystem Facet Chips (Click to focus, × to exclude) --}}
         <div class="gl-sub-bar" id="gl-sub-bar" style="display: none;"></div>
 
-        @if (! empty($pluginLinks))
+        @if (! empty($pluginLinks) || ! empty($neighbors))
             <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 11px;">
-                <span class="text-muted"><i class="fa fa-plug" aria-hidden="true"></i> Investigate in:</span>
-                @foreach ($pluginLinks as $pl)
-                    <a href="{{ $pl['url'] }}" class="btn btn-default btn-xs" title="{{ $pl['description'] }}">
-                        <i class="fa {{ $pl['icon'] }}" aria-hidden="true"></i> {{ $pl['label'] }}
-                    </a>
-                @endforeach
+                @if (! empty($pluginLinks))
+                    <span class="text-muted"><i class="fa fa-plug" aria-hidden="true"></i> Investigate in:</span>
+                    @foreach ($pluginLinks as $pl)
+                        <a href="{{ $pl['url'] }}" class="btn btn-default btn-xs" title="{{ $pl['description'] }}">
+                            <i class="fa {{ $pl['icon'] }}" aria-hidden="true"></i> {{ $pl['label'] }}
+                        </a>
+                    @endforeach
+                @endif
+                @if (! empty($neighbors))
+                    <span class="text-muted" style="margin-left: 6px;"><i class="fa fa-sitemap" aria-hidden="true"></i> Neighbor Logs:</span>
+                    @foreach (array_slice($neighbors, 0, 8) as $nb)
+                        <a href="{{ route('device.graylog7', ['device' => $nb['device_id'], 'range' => $defaultRange]) }}"
+                           class="btn btn-default btn-xs" title="Inspect Graylog logs on LLDP/CDP neighbor {{ $nb['hostname'] }}">
+                            {{ $nb['hostname'] }}
+                        </a>
+                    @endforeach
+                @endif
             </div>
         @endif
 
@@ -335,13 +373,16 @@
 
     var state = {
         range: parseInt(root.getAttribute('data-default-range') || '3600', 10),
+        from: root.getAttribute('data-initial-from') || '',
+        to: root.getAttribute('data-initial-to') || '',
         limit: parseInt(root.getAttribute('data-default-limit') || '50', 10),
         page: 1,
         q: root.getAttribute('data-initial-q') || '',
         portId: root.getAttribute('data-initial-port') || '',
-        stream: '',
-        level: '',
-        viewMode: 'raw',
+        stream: root.getAttribute('data-initial-stream') || '',
+        level: root.getAttribute('data-initial-level') || '',
+        viewMode: root.getAttribute('data-initial-view') || 'raw',
+        tzMode: 'utc',
         lastRows: [],
         timer: null
     };
@@ -384,9 +425,46 @@
         return '<span class="gl-sev-badge ' + cls + '">' + esc(label) + '</span>';
     }
 
+    function formatTs(iso) {
+        if (!iso) return '';
+        if (state.tzMode !== 'local') return String(iso);
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        return d.getFullYear() + '-' +
+            String(d.getMonth() + 1).padStart(2, '0') + '-' +
+            String(d.getDate()).padStart(2, '0') + ' ' +
+            String(d.getHours()).padStart(2, '0') + ':' +
+            String(d.getMinutes()).padStart(2, '0') + ':' +
+            String(d.getSeconds()).padStart(2, '0');
+    }
+
+    function highlightMsg(text, query) {
+        var escaped = esc(text);
+        if (!query || !query.trim()) return escaped;
+        var tokens = [];
+        var re = /"([^"]{2,40})"|\b([A-Za-z0-9._\/-]{3,32})\b/g;
+        var m;
+        while ((m = re.exec(query)) !== null && tokens.length < 6) {
+            var tok = (m[1] || m[2] || '').trim();
+            if (!tok || /^(AND|OR|NOT|level|source|action|gl2_remote_ip)$/i.test(tok)) continue;
+            tokens.push(tok);
+        }
+        if (!tokens.length) return escaped;
+        tokens.forEach(function (tok) {
+            var safeTok = esc(tok).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            escaped = escaped.replace(new RegExp('(' + safeTok + ')', 'gi'), '<mark style="padding:0 2px;background:#fff3cd;color:#000;">$1</mark>');
+        });
+        return escaped;
+    }
+
     function buildParams() {
         var p = new URLSearchParams();
-        p.set('range', String(state.range));
+        if (state.from && state.to) {
+            p.set('from', state.from);
+            p.set('to', state.to);
+        } else {
+            p.set('range', String(state.range));
+        }
         p.set('limit', String(state.limit));
         p.set('page', String(state.page));
         if (state.q) p.set('q', state.q);
@@ -394,6 +472,16 @@
         if (state.stream) p.set('stream', state.stream);
         if (state.level !== '') p.set('level', state.level);
         return p;
+    }
+
+    function syncShareUrl() {
+        if (!window.history || !window.history.replaceState) return;
+        var p = buildParams();
+        p.delete('limit');
+        p.delete('page');
+        if (state.viewMode !== 'raw') p.set('view', state.viewMode);
+        var qs = p.toString();
+        window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
     }
 
     function updateExportLinks() {
@@ -509,12 +597,35 @@
                 y -= hErr;
                 svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hErr.toFixed(1) + '" fill="#d9534f"><title>' + esc(b.bucket) + ': ' + b.error + ' error</title></rect>');
             }
+            if (b.start_iso && b.end_iso) {
+                svg.push('<rect class="gl-histo-zoom" data-start-iso="' + esc(b.start_iso) + '" data-end-iso="' + esc(b.end_iso) + '" x="' + x.toFixed(1) + '" y="0" width="' + barW + '" height="' + plotH + '" fill="transparent" style="cursor:pointer;"><title>' + esc(b.bucket) + ': ' + b.total + ' total (click to zoom)</title></rect>');
+            }
             if (idx === 0 || idx === buckets.length - 1 || idx % Math.max(1, Math.floor(buckets.length / 6)) === 0) {
                 svg.push('<text x="' + x.toFixed(1) + '" y="' + (h - 3) + '" font-size="11" fill="currentColor" opacity="0.65">' + esc(b.bucket) + '</text>');
             }
         });
         svg.push('</svg>');
         histoEl.innerHTML = svg.join('');
+        histoEl.querySelectorAll('.gl-histo-zoom').forEach(function (rect) {
+            rect.addEventListener('click', function () {
+                var sIso = rect.getAttribute('data-start-iso');
+                var eIso = rect.getAttribute('data-end-iso');
+                if (!sIso || !eIso) return;
+                state.from = sIso;
+                state.to = eIso;
+                state.page = 1;
+                var absBar = document.getElementById('gl-abs-bar');
+                if (absBar) absBar.style.display = 'flex';
+                var absFrom = document.getElementById('gl-abs-from');
+                var absTo = document.getElementById('gl-abs-to');
+                if (absFrom) absFrom.value = sIso.slice(0, 16);
+                if (absTo) absTo.value = eIso.slice(0, 16);
+                document.querySelectorAll('.gl-range-btn').forEach(function (b) { b.className = 'btn btn-default gl-range-btn'; });
+                var absTgl = document.getElementById('gl-abs-toggle');
+                if (absTgl) absTgl.className = 'btn btn-primary';
+                loadLogs();
+            });
+        });
     }
 
     function buildFieldsGrid(row) {
@@ -675,11 +786,11 @@
                 subHtml += '<div><span class="gl-ev-tag">' + esc(row.normalized_event) + '</span></div>';
             }
             tr.innerHTML =
-                '<td style="white-space:nowrap;font-size:12px;">' + esc(row.timestamp) + '</td>' +
+                '<td style="white-space:nowrap;font-size:12px;">' + esc(formatTs(row.timestamp)) + '</td>' +
                 '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
                 '<td>' + subHtml + '</td>' +
                 '<td style="font-size:12px;">' + esc(row.facility) + '</td>' +
-                '<td class="gl-msg-cell">' + esc(row.message) + '</td>';
+                '<td class="gl-msg-cell">' + highlightMsg(row.message, state.q) + '</td>';
 
             var detailTr = document.createElement('tr');
             detailTr.className = 'gl-fields-row';
@@ -764,6 +875,7 @@
     }
 
     function loadLogs() {
+        syncShareUrl();
         updateExportLinks();
         errBox.style.display = 'none';
         tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">Querying Graylog 7…</td></tr>';
@@ -852,11 +964,132 @@
                 b.className = 'btn btn-default gl-range-btn';
             });
             btn.className = 'btn btn-primary gl-range-btn';
+            var absTgl = document.getElementById('gl-abs-toggle');
+            if (absTgl) absTgl.className = 'btn btn-default';
+            var absBar = document.getElementById('gl-abs-bar');
+            if (absBar) absBar.style.display = 'none';
+            state.from = '';
+            state.to = '';
             state.range = parseInt(btn.getAttribute('data-range'), 10);
             state.page = 1;
             loadLogs();
         });
     });
+
+    // Absolute date/time range controls
+    var absToggle = document.getElementById('gl-abs-toggle');
+    var absBarEl = document.getElementById('gl-abs-bar');
+    var absFromEl = document.getElementById('gl-abs-from');
+    var absToEl = document.getElementById('gl-abs-to');
+    if (absToggle && absBarEl) {
+        absToggle.addEventListener('click', function () {
+            absBarEl.style.display = absBarEl.style.display === 'none' ? 'flex' : 'none';
+        });
+    }
+    var absApply = document.getElementById('gl-abs-apply');
+    if (absApply && absFromEl && absToEl) {
+        absApply.addEventListener('click', function () {
+            if (!absFromEl.value || !absToEl.value) return;
+            state.from = absFromEl.value + ':00Z';
+            state.to = absToEl.value + ':00Z';
+            state.page = 1;
+            document.querySelectorAll('.gl-range-btn').forEach(function (b) { b.className = 'btn btn-default gl-range-btn'; });
+            if (absToggle) absToggle.className = 'btn btn-primary';
+            loadLogs();
+        });
+    }
+    var absReset = document.getElementById('gl-abs-reset');
+    if (absReset) {
+        absReset.addEventListener('click', function () {
+            state.from = '';
+            state.to = '';
+            if (absBarEl) absBarEl.style.display = 'none';
+            if (absToggle) absToggle.className = 'btn btn-default';
+            state.page = 1;
+            loadLogs();
+        });
+    }
+
+    // Timezone toggle (UTC vs Local)
+    var tzBtn = document.getElementById('gl-tz-btn');
+    if (tzBtn) {
+        tzBtn.addEventListener('click', function () {
+            state.tzMode = state.tzMode === 'utc' ? 'local' : 'utc';
+            tzBtn.textContent = state.tzMode === 'utc' ? 'UTC' : 'Local TZ';
+            renderTable();
+        });
+    }
+
+    // Shareable URL copy button
+    var copyLinkBtn = document.getElementById('gl-copy-link-btn');
+    if (copyLinkBtn) {
+        copyLinkBtn.addEventListener('click', function () {
+            syncShareUrl();
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(window.location.href).then(function () {
+                    copyLinkBtn.innerHTML = '<i class="fa fa-check"></i> Copied';
+                    setTimeout(function () { copyLinkBtn.innerHTML = '<i class="fa fa-link"></i> Share'; }, 1500);
+                });
+            }
+        });
+    }
+
+    // Saved Searches / Bookmarks (localStorage)
+    var bmKey = 'librenms_graylog_bookmarks_v1';
+    var bmBar = document.getElementById('gl-bookmarks-bar');
+    var bmBtn = document.getElementById('gl-bookmark-btn');
+    function loadBookmarks() {
+        try { return JSON.parse(localStorage.getItem(bmKey) || '[]') || []; } catch (e) { return []; }
+    }
+    function renderBookmarks() {
+        if (!bmBar) return;
+        var list = loadBookmarks();
+        if (!list.length) { bmBar.style.display = 'none'; bmBar.innerHTML = ''; return; }
+        bmBar.style.display = 'flex';
+        bmBar.innerHTML = '<span class="text-muted"><i class="fa fa-bookmark"></i> Saved:</span>';
+        list.forEach(function (bm, idx) {
+            var span = document.createElement('span');
+            span.className = 'gl-sub-chip';
+            var go = document.createElement('button');
+            go.type = 'button';
+            go.className = 'gl-sub-chip-btn';
+            go.textContent = bm.name;
+            go.addEventListener('click', function () {
+                state.q = bm.q || '';
+                state.level = bm.level || '';
+                state.stream = bm.stream || '';
+                queryInput.value = state.q;
+                levelSelect.value = state.level;
+                streamSelect.value = state.stream;
+                state.page = 1;
+                loadLogs();
+            });
+            var del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'gl-sub-chip-x';
+            del.textContent = '×';
+            del.addEventListener('click', function () {
+                var cur = loadBookmarks();
+                cur.splice(idx, 1);
+                try { localStorage.setItem(bmKey, JSON.stringify(cur)); } catch (e) {}
+                renderBookmarks();
+            });
+            span.appendChild(go);
+            span.appendChild(del);
+            bmBar.appendChild(span);
+        });
+    }
+    if (bmBtn) {
+        bmBtn.addEventListener('click', function () {
+            var name = window.prompt('Bookmark name for this search:', state.q || 'Custom filter');
+            if (!name || !name.trim()) return;
+            var cur = loadBookmarks();
+            cur.push({ name: name.trim().slice(0, 40), q: state.q, level: state.level, stream: state.stream });
+            try { localStorage.setItem(bmKey, JSON.stringify(cur.slice(-12))); } catch (e) {}
+            renderBookmarks();
+        });
+    }
+    renderBookmarks();
 
     document.querySelectorAll('.gl-view-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {

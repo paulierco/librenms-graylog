@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0 - 2026-12-08
+
+- **Absolute Date/Time Picker & Histogram Click-to-Zoom:** Added a custom `from` / `to` UTC date/time selector on the Device Graylog tab and made every histogram bar clickable to zoom directly into that bucket's exact `[start_iso, end_iso]` window.
+- **Timezone-Aware Logs (`UTC` / `Local TZ`):** Added a 1-click toggle to render timestamps in either UTC or the engineer's local browser timezone.
+- **Shareable Investigation URLs & Saved Bookmarks:** Automatically syncs active query/time/filter state into the browser URL (`history.replaceState`) with a **Share** copy-link button and per-user **Saved Search Bookmarks** (`localStorage`).
+- **Search Term Highlighting:** Highlights matched Lucene search tokens directly inside log messages.
+- **Neighbor-Device Log Correlation:** Discovers authorized LLDP/CDP neighboring LibreNMS devices (`links` table, strictly RBAC-filtered via `Device::hasAccess($user)`) and surfaces 1-click **Neighbor Logs** shortcuts on the Device Graylog tab.
+
 ## 0.9.0 - 2026-12-08
 
 - **Read-Only AI-Powered Log Investigation (`AiEvidenceService` + Device Tab "Investigate with AI"):**

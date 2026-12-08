@@ -109,9 +109,15 @@ final class GraylogDataService
             'streams' => $streams,
             'streamsError' => $streamsError,
             'devicePorts' => $devicePorts,
+            'neighbors' => $this->deviceNeighbors($device, $request->user()),
             'pluginLinks' => class_exists(PluginBridge::class) ? PluginBridge::deviceLinks($device) : [],
             'selectedPortId' => (int) $request->query('port_id', 0),
             'initialQuery' => trim((string) $request->query('q', '')),
+            'initialFrom' => trim((string) $request->query('from', '')),
+            'initialTo' => trim((string) $request->query('to', '')),
+            'initialLevel' => trim((string) $request->query('level', '')),
+            'initialStream' => trim((string) $request->query('stream', '')),
+            'initialView' => in_array((string) $request->query('view', 'raw'), ['raw', 'grouped', 'timeline'], true) ? (string) $request->query('view', 'raw') : 'raw',
             'defaultRange' => max(300, min(2592000, $defaultRange)),
             'defaultLimit' => max(10, min(250, $defaultLimit)),
             'defaultStreams' => self::parseStreamList((string) ($settings['default_streams'] ?? '')),
@@ -1279,6 +1285,8 @@ final class GraylogDataService
         for ($slot = $startSlot; $slot <= $endSlot; $slot += $bucketSeconds) {
             $buckets[$slot] = [
                 'bucket' => gmdate($dateFmt, $slot),
+                'start_iso' => gmdate('Y-m-d\TH:i:s\Z', $slot),
+                'end_iso' => gmdate('Y-m-d\TH:i:s\Z', $slot + $bucketSeconds),
                 'error' => 0,
                 'warning' => 0,
                 'info' => 0,
@@ -1294,6 +1302,8 @@ final class GraylogDataService
             if (! isset($buckets[$slot])) {
                 $buckets[$slot] = [
                     'bucket' => gmdate($dateFmt, $slot),
+                    'start_iso' => gmdate('Y-m-d\TH:i:s\Z', $slot),
+                    'end_iso' => gmdate('Y-m-d\TH:i:s\Z', $slot + $bucketSeconds),
                     'error' => 0,
                     'warning' => 0,
                     'info' => 0,
@@ -1973,5 +1983,54 @@ final class GraylogDataService
             'events' => array_slice($timeline, 0, 150),
             'counts' => $counts,
         ];
+    }
+
+    /**
+     * Return authorized LLDP/CDP neighboring LibreNMS devices for neighbor-device log correlation.
+     *
+     * @return array<int, array{device_id: int, hostname: string, os: string}>
+     */
+    public function deviceNeighbors(Device $device, ?User $user): array
+    {
+        if ($user === null || ! class_exists(DB::class) || ! class_exists(Device::class)) {
+            return [];
+        }
+
+        try {
+            $neighborIds = DB::table('links')
+                ->where('local_device_id', $device->device_id)
+                ->where('remote_device_id', '>', 0)
+                ->where('remote_device_id', '!=', $device->device_id)
+                ->distinct()
+                ->limit(25)
+                ->pluck('remote_device_id')
+                ->map(static fn (mixed $v): int => (int) $v)
+                ->all();
+
+            if ($neighborIds === []) {
+                return [];
+            }
+
+            // Enforce strict RBAC on discovered neighbor devices.
+            $allowed = Device::hasAccess($user)
+                ->whereIn('devices.device_id', $neighborIds)
+                ->where('devices.disabled', 0)
+                ->select(['devices.device_id', 'devices.hostname', 'devices.os'])
+                ->orderBy('devices.hostname')
+                ->get();
+
+            $out = [];
+            foreach ($allowed as $nd) {
+                $out[] = [
+                    'device_id' => (int) $nd->device_id,
+                    'hostname' => (string) $nd->hostname,
+                    'os' => (string) ($nd->os ?? ''),
+                ];
+            }
+
+            return $out;
+        } catch (Throwable) {
+            return [];
+        }
     }
 }
