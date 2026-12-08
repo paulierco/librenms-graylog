@@ -13,8 +13,10 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
 use LibreNMS\Enum\Severity;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
+use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Tabs\GraylogTab;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -51,23 +53,32 @@ final class GraylogDeviceController extends Controller
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
         Gate::authorize('view', $device);
+        abort_unless(PluginAuthorizer::canExportLogs($request->user()), 403, 'Log export permission required.');
 
         $format = strtolower((string) $request->query('format', 'csv'));
+        $maxRows = max(10, min(1000, (int) env('GRAYLOG_PLUGIN_MAX_EXPORT_ROWS', 250)));
         $payload = $service->searchForDevice($device, $request);
+        $rows = array_slice((array) ($payload['rows'] ?? []), 0, $maxRows);
 
         if ($format === 'json') {
+            $safeRows = array_map(static function (array $row): array {
+                $row['message'] = AiEvidenceService::redactSensitiveText((string) ($row['message'] ?? ''));
+                $row['fields'] = AiEvidenceService::redactFields(is_array($row['fields'] ?? null) ? $row['fields'] : []);
+
+                return $row;
+            }, $rows);
+
             return response()->json([
                 'device' => $device->hostname,
                 'query' => $payload['query'] ?? '',
                 'total' => $payload['total'] ?? 0,
-                'messages' => $payload['rows'] ?? [],
+                'messages' => $safeRows,
             ], 200, [
                 'Content-Disposition' => 'attachment; filename="graylog-'.preg_replace('/[^A-Za-z0-9_.-]/', '_', (string) $device->hostname).'.json"',
             ]);
         }
 
         $filename = 'graylog-'.preg_replace('/[^A-Za-z0-9_.-]/', '_', (string) $device->hostname).'.csv';
-        $rows = $payload['rows'] ?? [];
 
         return response()->streamDownload(static function () use ($rows): void {
             $out = fopen('php://output', 'w');
@@ -76,16 +87,18 @@ final class GraylogDeviceController extends Controller
             }
             fputcsv($out, ['timestamp', 'source', 'gl2_remote_ip', 'level', 'level_name', 'subsystem', 'facility', 'message', 'fields_json']);
             foreach ($rows as $row) {
+                $safeMsg = AiEvidenceService::redactSensitiveText((string) ($row['message'] ?? ''));
+                $safeFields = AiEvidenceService::redactFields(is_array($row['fields'] ?? null) ? $row['fields'] : []);
                 fputcsv($out, [
-                    (string) ($row['timestamp'] ?? ''),
-                    (string) ($row['source'] ?? ''),
-                    (string) ($row['gl2_remote_ip'] ?? ''),
-                    $row['level'] ?? '',
-                    (string) ($row['level_name'] ?? ''),
-                    (string) ($row['subsystem'] ?? ''),
-                    (string) ($row['facility'] ?? ''),
-                    (string) ($row['message'] ?? ''),
-                    json_encode($row['fields'] ?? [], JSON_UNESCAPED_SLASHES) ?: '{}',
+                    PluginAuthorizer::csvSafeCell($row['timestamp'] ?? ''),
+                    PluginAuthorizer::csvSafeCell($row['source'] ?? ''),
+                    PluginAuthorizer::csvSafeCell($row['gl2_remote_ip'] ?? ''),
+                    PluginAuthorizer::csvSafeCell($row['level'] ?? ''),
+                    PluginAuthorizer::csvSafeCell($row['level_name'] ?? ''),
+                    PluginAuthorizer::csvSafeCell($row['subsystem'] ?? ''),
+                    PluginAuthorizer::csvSafeCell($row['facility'] ?? ''),
+                    PluginAuthorizer::csvSafeCell($safeMsg),
+                    PluginAuthorizer::csvSafeCell(json_encode($safeFields, JSON_UNESCAPED_SLASHES) ?: '{}'),
                 ]);
             }
             fclose($out);

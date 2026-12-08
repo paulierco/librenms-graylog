@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 - 2026-12-08
+
+- **Granular RBAC Permission Matrix & Audit Logging (`PluginAuthorizer`):** Fail-closed permission checks for log export (`GRAYLOG_PLUGIN_ALLOW_NOC_EXPORT` / `graylog.export`), infrastructure health (`graylog.health`), identity mapping (`graylog.identity`), write operations, and settings, plus LibreNMS Eventlog audit records for both successful and failed admin actions.
+- **Separate Read & Write API Credentials (`GRAYLOG_PLUGIN_WRITE_TOKEN`):** Dedicated write token used exclusively for stream/input/rule mutations while read queries stay on the read-only token.
+- **TLS CA Bundle, Redirect Blocking & Strict URL Validation:** Added `GRAYLOG_PLUGIN_CA_BUNDLE` support for enterprise internal CAs, disabled HTTP redirects (`allow_redirects => false`) to prevent Basic Auth token leakage, and added `GraylogClient::validateApiUrl()` rejecting non-HTTP(S) schemes and embedded credentials.
+- **CSV Formula-Injection Protection, Export Caps & Secret Redaction:** Neutralizes leading `=`, `+`, `-`, `@`, `\t`, `\r` cells in CSV exports, caps exported rows (`GRAYLOG_PLUGIN_MAX_EXPORT_ROWS`), and redacts sensitive firewall/auth fields in CSV/JSON exports.
+- **Configurable Query Complexity Limits:** Enforces max parenthesis nesting depth (`6`) and max boolean operator count (`GRAYLOG_PLUGIN_MAX_QUERY_CLAUSES`, default `20`).
+
 ## 1.1.0 - 2026-12-08
 
 - **Redis-Aware Caching & Epoch Invalidation (`CacheManager`):** Added `CacheManager` supporting `GRAYLOG_PLUGIN_CACHE_STORE=redis`, epoch-based instant invalidation across all web/poller nodes on Settings or Identity saves, distributed locking (`withLock()`) for `graylog:sync-inventory` and `graylog:ingest-events`, and separate concurrency limits (`GRAYLOG_PLUGIN_MAX_INTERACTIVE_CONCURRENCY` / `GRAYLOG_PLUGIN_MAX_SCHEDULED_CONCURRENCY`).

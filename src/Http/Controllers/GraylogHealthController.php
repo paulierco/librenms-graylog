@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
-use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 
 /**
  * Graylog 7 Infrastructure Health Monitoring Dashboard & JSON Metrics endpoint.
@@ -24,7 +24,7 @@ final class GraylogHealthController extends Controller
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
         Gate::authorize('viewAny', Device::class);
-        abort_unless(GraylogDataService::canViewGlobalFleet($request->user()), 403, 'Global fleet read privileges required.');
+        abort_unless(PluginAuthorizer::canViewHealth($request->user()), 403, 'Infrastructure health read privileges required.');
 
         $health = $client->clusterHealth();
         $inputsRes = $client->isConfigured() ? $client->listInputs() : ['inputs' => [], 'error' => null];
@@ -40,7 +40,7 @@ final class GraylogHealthController extends Controller
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
         Gate::authorize('viewAny', Device::class);
-        abort_unless(GraylogDataService::canViewGlobalFleet($request->user()), 403, 'Global fleet read privileges required.');
+        abort_unless(PluginAuthorizer::canViewHealth($request->user()), 403, 'Infrastructure health read privileges required.');
 
         $health = $client->clusterHealth();
 

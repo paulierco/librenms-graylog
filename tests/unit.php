@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/CacheManager.php';
+require_once __DIR__.'/../src/Services/PluginAuthorizer.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/EventNormalizer.php';
 require_once __DIR__.'/../src/Services/EventIngestionService.php';
@@ -22,6 +23,7 @@ use LibreNMS\Plugins\Graylog\Services\EventNormalizer;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 use LibreNMS\Plugins\Graylog\Services\PatternAnalyzer;
+use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 use LibreNMS\Plugins\Graylog\Services\ServerRegistry;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Services\SourceInventoryStore;
@@ -501,5 +503,21 @@ $profs = ServerRegistry::profiles($srvJson ?: '');
 check(count($profs) === 2 && $profs[0]['url'] === 'https://gl-eu.local:9000' && $profs[1]['id'] === 'us', 'ServerRegistry parses valid multi-server profiles and skips incomplete ones');
 $foundUs = ServerRegistry::findById('us', $srvJson ?: '');
 check($foundUs !== null && $foundUs['location_ids'] === [3], 'ServerRegistry::findById locates regional server profile');
+
+// 20. v1.2.0 Enterprise Security Hardening (CSV formula guard, URL validation, query complexity, fail-closed RBAC)
+check(PluginAuthorizer::csvSafeCell('=CMD("calc")') === "'=CMD(\"calc\")", 'csvSafeCell neutralizes leading = formula');
+check(PluginAuthorizer::csvSafeCell('+1+1') === "'+1+1", 'csvSafeCell neutralizes leading + formula');
+check(PluginAuthorizer::csvSafeCell('@SUM(A1:A2)') === "'@SUM(A1:A2)", 'csvSafeCell neutralizes leading @ formula');
+check(PluginAuthorizer::csvSafeCell('normal syslog line') === 'normal syslog line', 'csvSafeCell preserves benign text');
+check(PluginAuthorizer::canExportLogs(null) === false && PluginAuthorizer::canViewHealth(null) === false && PluginAuthorizer::canManageWriteOps(null) === false, 'PluginAuthorizer fails closed for null user');
+
+check(GraylogClient::validateApiUrl('https://graylog.corp.local:9000/api/')['ok'] === true, 'validateApiUrl accepts clean https URL');
+check(GraylogClient::validateApiUrl('ftp://graylog.corp.local')['ok'] === false, 'validateApiUrl rejects non-http/https scheme');
+check(GraylogClient::validateApiUrl('https://user:pass@graylog.corp.local:9000')['ok'] === false, 'validateApiUrl rejects embedded credentials');
+
+$deepNested = '(((((((a)))))))';
+check(DeviceMatcher::validateUserQuery($deepNested)['ok'] === false, 'validateUserQuery rejects excessive parenthesis nesting (>6)');
+$tooManyOps = implode(' OR ', array_fill(0, 25, 'foo'));
+check(DeviceMatcher::validateUserQuery($tooManyOps)['ok'] === false, 'validateUserQuery rejects excessive boolean operator count (>20)');
 
 echo "\nAll {$passed} unit assertions passed.\n";

@@ -21,8 +21,10 @@ final class GraylogClient
 {
     private string $baseUrl;
     private string $token;
+    private string $writeToken;
     private string $accessMode;
     private bool $verifySsl;
+    private string $caBundle;
     private int $timeout;
 
     /**
@@ -33,9 +35,47 @@ final class GraylogClient
         $settings = array_merge(SettingsStore::all(), $overrides ?? []);
         $this->baseUrl = self::normalizeBaseUrl((string) ($settings['url'] ?? ''));
         $this->token = trim((string) ($settings['token'] ?? ''));
+        $envWrite = function_exists('env') ? trim((string) env('GRAYLOG_PLUGIN_WRITE_TOKEN', '')) : '';
+        $this->writeToken = trim((string) ($settings['write_token'] ?? $envWrite));
         $this->accessMode = SettingsStore::normalizeAccessMode((string) ($settings['access_mode'] ?? SettingsStore::MODE_READ_ONLY));
         $this->verifySsl = (bool) ($settings['verify_ssl'] ?? true);
+        $envCa = function_exists('env') ? trim((string) env('GRAYLOG_PLUGIN_CA_BUNDLE', '')) : '';
+        $this->caBundle = trim((string) ($settings['ca_bundle'] ?? $envCa));
         $this->timeout = max(2, min(30, (int) ($settings['timeout'] ?? 10)));
+    }
+
+    /**
+     * Strictly validate a Graylog API base URL (only http/https, valid host, no embedded credentials).
+     *
+     * @return array{ok: bool, url: string, error: string|null}
+     */
+    public static function validateApiUrl(string $url): array
+    {
+        $clean = self::normalizeBaseUrl($url);
+        if ($clean === '') {
+            return ['ok' => false, 'url' => '', 'error' => 'Graylog URL is required.'];
+        }
+
+        $parsed = parse_url($clean);
+        if (! is_array($parsed)) {
+            return ['ok' => false, 'url' => '', 'error' => 'Invalid Graylog URL syntax.'];
+        }
+
+        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            return ['ok' => false, 'url' => '', 'error' => 'Graylog URL must use http:// or https://.'];
+        }
+
+        if (! empty($parsed['user']) || ! empty($parsed['pass'])) {
+            return ['ok' => false, 'url' => '', 'error' => 'Graylog URL must not contain embedded credentials.'];
+        }
+
+        $host = trim((string) ($parsed['host'] ?? ''));
+        if ($host === '') {
+            return ['ok' => false, 'url' => '', 'error' => 'Graylog URL must include a valid hostname or IP.'];
+        }
+
+        return ['ok' => true, 'url' => $clean, 'error' => null];
     }
 
     public static function normalizeBaseUrl(string $url): string
@@ -632,7 +672,7 @@ final class GraylogClient
         $id = self::sanitizeId($streamId);
 
         try {
-            $res = $this->request()->post('/api/streams/'.rawurlencode($id).'/pause');
+            $res = $this->writeRequest()->post('/api/streams/'.rawurlencode($id).'/pause');
             if (! $res->successful()) {
                 return ['ok' => false, 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
             }
@@ -654,7 +694,7 @@ final class GraylogClient
         $id = self::sanitizeId($streamId);
 
         try {
-            $res = $this->request()->post('/api/streams/'.rawurlencode($id).'/resume');
+            $res = $this->writeRequest()->post('/api/streams/'.rawurlencode($id).'/resume');
             if (! $res->successful()) {
                 return ['ok' => false, 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
             }
@@ -676,7 +716,7 @@ final class GraylogClient
         $id = self::sanitizeId($inputId);
 
         try {
-            $res = $this->request()->post('/api/system/inputstates/'.rawurlencode($id));
+            $res = $this->writeRequest()->post('/api/system/inputstates/'.rawurlencode($id));
             if (! $res->successful()) {
                 return ['ok' => false, 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
             }
@@ -698,7 +738,7 @@ final class GraylogClient
         $id = self::sanitizeId($inputId);
 
         try {
-            $res = $this->request()->delete('/api/system/inputstates/'.rawurlencode($id));
+            $res = $this->writeRequest()->delete('/api/system/inputstates/'.rawurlencode($id));
             if (! $res->successful()) {
                 return ['ok' => false, 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
             }
@@ -720,7 +760,7 @@ final class GraylogClient
         $id = self::sanitizeId($streamId);
 
         try {
-            $res = $this->request()->post('/api/streams/'.rawurlencode($id).'/rules', [
+            $res = $this->writeRequest()->post('/api/streams/'.rawurlencode($id).'/rules', [
                 'field' => SettingsStore::sanitizeField($field),
                 'value' => $value,
                 'type' => max(1, min(7, $type)),
@@ -994,16 +1034,33 @@ final class GraylogClient
         }
     }
 
-    private function request(): PendingRequest
+    private function request(?string $overrideToken = null): PendingRequest
     {
+        $verifyOption = $this->verifySsl;
+        if ($this->verifySsl && $this->caBundle !== '' && is_file($this->caBundle) && is_readable($this->caBundle)) {
+            $verifyOption = $this->caBundle;
+        }
+
         return Http::baseUrl($this->baseUrl)
-            ->withBasicAuth($this->token, 'token')
+            ->withBasicAuth($overrideToken !== null && $overrideToken !== '' ? $overrideToken : $this->token, 'token')
             ->withHeaders([
                 'Accept' => 'application/json',
                 'X-Requested-By' => 'librenms-graylog',
             ])
             ->timeout($this->timeout)
-            ->withOptions(['verify' => $this->verifySsl]);
+            ->withOptions([
+                'verify' => $verifyOption,
+                'allow_redirects' => false,
+            ]);
+    }
+
+    /**
+     * Non-retrying HTTP client for write operations, using the dedicated write token
+     * (`GRAYLOG_PLUGIN_WRITE_TOKEN`) when configured.
+     */
+    private function writeRequest(): PendingRequest
+    {
+        return $this->request($this->writeToken !== '' ? $this->writeToken : $this->token);
     }
 
     /**

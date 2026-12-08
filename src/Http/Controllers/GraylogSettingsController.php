@@ -14,6 +14,7 @@ use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
+use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 
 final class GraylogSettingsController extends Controller
@@ -56,9 +57,21 @@ final class GraylogSettingsController extends Controller
             'custom_filters.*.os' => ['nullable', 'string', 'max:120'],
         ]);
 
+        $urlVal = trim((string) ($validated['url'] ?? ''));
+        if ($urlVal !== '') {
+            $urlCheck = GraylogClient::validateApiUrl($urlVal);
+            if (! $urlCheck['ok']) {
+                PluginAuthorizer::audit($request->user(), 'settings.save', false, (string) $urlCheck['error']);
+
+                return back()->withInput()->withErrors(['url' => (string) $urlCheck['error']]);
+            }
+        }
+
         $rawMap = trim((string) ($validated['device_map'] ?? '{}')) ?: '{}';
         $mapValidation = DeviceMatcher::validateDeviceMapJson($rawMap);
         if (! $mapValidation['ok']) {
+            PluginAuthorizer::audit($request->user(), 'settings.save', false, 'Invalid device_map JSON');
+
             return back()->withInput()->withErrors(['device_map' => (string) $mapValidation['error']]);
         }
 
@@ -86,8 +99,12 @@ final class GraylogSettingsController extends Controller
         Cache::forget('graylog_plugin:inputs');
 
         if (! $saved) {
+            PluginAuthorizer::audit($request->user(), 'settings.save', false, 'SettingsStore::save returned false');
+
             return back()->withInput()->withErrors(['general' => 'Failed to save plugin settings. Ensure the graylog plugin is registered in LibreNMS.']);
         }
+
+        PluginAuthorizer::audit($request->user(), 'settings.save', true, 'mode='.$validated['access_mode']);
 
         return redirect()
             ->route('graylog_plugin.settings')

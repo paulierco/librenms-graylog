@@ -15,6 +15,7 @@ use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
+use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -191,7 +192,12 @@ final class GraylogIdentityController extends Controller
             foreach ($devices as $d) {
                 $raw = $deviceMap[(string) $d->device_id] ?? ($deviceMap[(string) $d->hostname] ?? '');
                 $src = is_array($raw) ? implode('|', $raw) : (string) $raw;
-                fputcsv($out, [$d->device_id, $d->hostname, $d->ip ?? '', $src]);
+                fputcsv($out, [
+                    $d->device_id,
+                    PluginAuthorizer::csvSafeCell($d->hostname),
+                    PluginAuthorizer::csvSafeCell($d->ip ?? ''),
+                    PluginAuthorizer::csvSafeCell($src),
+                ]);
             }
             fclose($out);
         }, 'graylog-device-identities.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);

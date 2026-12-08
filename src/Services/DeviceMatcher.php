@@ -551,6 +551,9 @@ final class DeviceMatcher
 
             if ($ch === '(') {
                 $parenDepth++;
+                if ($parenDepth > 6) {
+                    return ['ok' => false, 'query' => '', 'error' => 'Search query exceeds maximum parenthesis nesting depth (6).'];
+                }
             } elseif ($ch === ')') {
                 $parenDepth--;
                 if ($parenDepth < 0) {
@@ -591,6 +594,12 @@ final class DeviceMatcher
             || preg_match('/(?:\s|^)(?:AND|OR|NOT|&&|\|\|)$/i', $q) === 1
         ) {
             return ['ok' => false, 'query' => '', 'error' => 'Invalid leading or trailing boolean operator in search query.'];
+        }
+
+        // Configurable query complexity limit on boolean operators.
+        $maxClauses = function_exists('env') ? max(5, min(100, (int) env('GRAYLOG_PLUGIN_MAX_QUERY_CLAUSES', 20))) : 20;
+        if (preg_match_all('/\b(?:AND|OR|NOT)\b|&&|\|\|/i', $q) > $maxClauses) {
+            return ['ok' => false, 'query' => '', 'error' => "Search query exceeds maximum boolean complexity limit ({$maxClauses} operators)."];
         }
 
         return ['ok' => true, 'query' => $q, 'error' => null];
