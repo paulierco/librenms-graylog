@@ -269,6 +269,87 @@ final class GraylogClient
     }
 
     /**
+     * Run a Graylog 7 aggregation via `POST /api/search/aggregate`, supporting both
+     * relative and absolute timeranges.
+     *
+     * @param array<string, mixed> $timerange
+     * @param array<int, string> $groups
+     * @param array<int, string> $metrics
+     * @param array<int, string> $streams
+     * @return array{columns: array<int, string>, rows: array<int, array<string, mixed>>, effective_timerange: array<string, mixed>, error: string|null}
+     */
+    public function aggregatePost(
+        string $query,
+        array $timerange,
+        array $groups,
+        array $metrics = ['count'],
+        array $streams = [],
+        int $limit = 2000
+    ): array {
+        if (! $this->isConfigured()) {
+            return ['columns' => [], 'rows' => [], 'effective_timerange' => [], 'error' => 'Graylog is not configured.'];
+        }
+
+        $groupBy = [];
+        $cappedLimit = max(1, min(10000, $limit));
+        foreach ($groups as $g) {
+            $clean = trim($g);
+            if ($clean === '') {
+                continue;
+            }
+            $entry = ['field' => $clean];
+            if ($clean !== 'timestamp') {
+                $entry['limit'] = $cappedLimit;
+            }
+            $groupBy[] = $entry;
+        }
+
+        $metricDefs = [];
+        foreach ($metrics as $m) {
+            $clean = trim($m);
+            if ($clean !== '') {
+                $metricDefs[] = ['function' => $clean];
+            }
+        }
+        if ($metricDefs === []) {
+            $metricDefs[] = ['function' => 'count'];
+        }
+
+        $payload = [
+            'query' => trim($query) !== '' ? trim($query) : '*',
+            'timerange' => $timerange,
+            'group_by' => $groupBy,
+            'metrics' => $metricDefs,
+        ];
+
+        $cleanStreams = array_values(array_filter(array_map('trim', $streams), static fn (string $s): bool => $s !== ''));
+        if ($cleanStreams !== []) {
+            $payload['streams'] = $cleanStreams;
+        }
+
+        try {
+            $res = $this->request()->post('/api/search/aggregate', $payload);
+            if (! $res->successful()) {
+                return [
+                    'columns' => [],
+                    'rows' => [],
+                    'effective_timerange' => [],
+                    'error' => 'Graylog aggregate failed (HTTP '.$res->status().'): '.self::extractErrorMessage($res->json(), $res->body()),
+                ];
+            }
+
+            return self::parseAggregateResponse($res->json() ?: []);
+        } catch (Throwable $e) {
+            return [
+                'columns' => [],
+                'rows' => [],
+                'effective_timerange' => [],
+                'error' => $e->getMessage(),
+            ];
+        }
+    }
+
+    /**
      * List Graylog streams (`GET /api/streams`).
      *
      * @return array{streams: array<int, array<string, mixed>>, error: string|null}

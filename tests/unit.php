@@ -223,4 +223,27 @@ check(SourceInventoryStore::read(86400, 900, $tmpInv) === null, 'SourceInventory
 check(SourceInventoryStore::read(3600, -1, $tmpInv) === null, 'SourceInventoryStore::read returns null when expired');
 @unlink($tmpInv);
 
+// 11. v0.4.1 Full-window server-side histogram with empty quiet-period buckets
+$aggHisto = GraylogDataService::buildHistogramFromAggregate(
+    [
+        ['timestamp' => '2026-12-08T00:00:00.000Z', 'level' => 3, 'count' => 120],
+        ['timestamp' => '2026-12-08T00:00:00.000Z', 'level' => 6, 'count' => 880],
+        ['timestamp' => '2026-12-08T12:00:00.000Z', 'level' => 4, 'count' => 5000],
+        ['timestamp' => '2026-12-08T23:30:00.000Z', 'level' => 6, 'count' => 44000],
+    ],
+    ['type' => 'absolute', 'from' => '2026-12-08T00:00:00.000Z', 'to' => '2026-12-08T23:59:59.000Z'],
+    86400
+);
+$bucketSum = array_sum(array_column($aggHisto['buckets'], 'total'));
+$emptyBuckets = count(array_filter($aggHisto['buckets'], static fn (array $b): bool => $b['total'] === 0));
+check(
+    $aggHisto['severity_totals']['total'] === 50000
+        && $aggHisto['severity_totals']['error'] === 120
+        && $aggHisto['severity_totals']['warning'] === 5000
+        && $aggHisto['severity_totals']['info'] === 44880,
+    'buildHistogramFromAggregate computes full-window severity totals accurately'
+);
+check($bucketSum === 50000, 'histogram bucket totals match full-window severity total');
+check(count($aggHisto['buckets']) === 48 && $emptyBuckets === 45, '24h histogram pre-populates empty buckets for quiet periods');
+
 echo "\nAll {$passed} unit assertions passed.\n";

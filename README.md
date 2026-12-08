@@ -20,7 +20,7 @@ A native LibreNMS plugin for **Graylog 7.x** log investigation, structured field
   - **OmniSwitch (`aos6`/`aos7`/`aos8`)** presets: *Customer Events (`CUSTLOG`)*, *Hide Flash/MIP Noise*, *DoS Alerts*, *ARP Changes*, *BGP / OSPF*.
   - **Firewall** (*Firewall Denies*, *VPN / IPsec*), **Routing** (*BGP / OSPF*), and **Linux** (*SSH / Sudo*, *Kernel / OOM*) presets.
   - **Custom Quick Filter Pills:** Create your own filter pills in `/plugin/graylog/settings` with Label, Lucene Query, optional Max Severity, and optional OS Scope (`*` or comma-separated OS names), plus an option to show/hide built-in pills.
-- **Adaptive Severity-Stacked Histogram & Full-Window Totals:** Inline SVG chart (zero external CDNs) that automatically adapts bucket widths to the message time span (so high-volume bursts remain readable), paired with full-window **Error (`≤3`) / Warning (`4`) / Info (`5–7`)** totals via `/api/search/aggregate`.
+- **Full-Window Server-Side Severity Histogram & Totals:** Inline SVG chart (zero external CDNs) built from Graylog's server-side `timestamp × level` time-bucket aggregation across the entire selected window (independent of pagination, with empty buckets for quiet periods), guaranteeing 100% consistency with the **Error (`≤3`) / Warning (`4`) / Info (`5–7`)** totals.
 - **Clean Structured Field Inspector:** Click any message row to inspect all populated Graylog fields in a clean 2-row card layout (automatically stripping Graylog 7's empty `"-"` placeholder fields) with one-click **`+Filter`** and **`-Exclude`** drill-downs.
 - **Exports & Deep Links:** Download filtered results as **CSV** (including extracted `subsystem` and cleaned `fields_json`) or **JSON**, or jump directly into Graylog 7 via **Open in Graylog ↗** preserving the exact query, stream, and time window.
 
@@ -49,7 +49,7 @@ Requires LibreNMS 26.x+ with Composer plugins and PHP 8.2+. Run as the `librenms
 
 ```bash
 composer config --global repositories.librenms-graylog '{"type":"vcs","url":"https://github.com/paulierco/librenms-graylog.git","no-api":true}'
-./lnms plugin:add community/librenms-graylog 0.4.0
+./lnms plugin:add community/librenms-graylog 0.4.1
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 

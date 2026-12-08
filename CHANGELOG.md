@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 - 2026-12-08
+
+- **Bug Fix (P1 — Full-Window Server-Side Histogram):**
+  - Replaced page-row histogram bucketing in `GraylogDataService::searchForDevice()` with a server-side Graylog 7 time-bucket aggregation (`groups=[timestamp, level]`, `metrics=[count]`) across the entire selected time window (relative or absolute via `POST /api/search/aggregate`), completely independent of pagination.
+  - Derived both the stacked severity histogram and the full-window severity totals from the same server-side aggregation so they always match 100%.
+  - Pre-populated empty time buckets (`total = 0`) across the full selected window so quiet periods are accurately represented on the chart timeline with hover tooltips.
+
 ## 0.4.0 - 2026-12-08
 
 - **Scalability (P1 — 1,000–10,000+ Device Fleets):**

@@ -376,12 +376,17 @@
             histoEl.innerHTML = '<div class="text-muted text-center" style="padding-top:28px;font-size:12px;">No messages in selected window</div>';
             return;
         }
-        var maxVal = 1;
+        var maxVal = 0;
         buckets.forEach(function (b) { if (b.total > maxVal) maxVal = b.total; });
+        if (maxVal === 0) {
+            histoEl.innerHTML = '<div class="text-muted text-center" style="padding-top:28px;font-size:12px;">No messages in selected window</div>';
+            return;
+        }
         var w = 1000, h = 80, padB = 18, plotH = h - padB;
         var step = (w - 10) / buckets.length;
         var barW = Math.max(4, Math.min(48, Math.floor(step) - 2));
         var svg = ['<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" style="width:100%;height:80px;display:block;">'];
+        svg.push('<line x1="5" y1="' + plotH + '" x2="' + (w - 5) + '" y2="' + plotH + '" stroke="currentColor" stroke-opacity="0.15" stroke-width="1" />');
 
         buckets.forEach(function (b, idx) {
             var x = 5 + idx * step + Math.max(0, (step - barW) / 2);
@@ -390,6 +395,9 @@
             var hErr = (b.error / maxVal) * plotH;
             var y = plotH;
 
+            if (b.total === 0) {
+                svg.push('<rect x="' + x.toFixed(1) + '" y="0" width="' + barW + '" height="' + plotH + '" fill="transparent"><title>' + esc(b.bucket) + ': 0 messages</title></rect>');
+            }
             if (hInfo > 0) {
                 y -= hInfo;
                 svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hInfo.toFixed(1) + '" fill="#5bc0de"><title>' + esc(b.bucket) + ': ' + b.total + ' total (' + b.error + ' err, ' + b.warning + ' warn, ' + b.info + ' info)</title></rect>');

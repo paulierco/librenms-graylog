@@ -132,14 +132,35 @@ final class GraylogDataService
             : self::parseStreamList((string) ($settings['default_streams'] ?? ''));
 
         $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
-        $histogram = self::buildHistogramFromRows($result['rows'], $range);
         $subsystems = self::summarizeSubsystems($result['rows']);
 
+        // Build full-window server-side histogram + severity totals independent of pagination.
+        $histogram = [];
         $severityTotals = null;
-        if (($timerange['type'] ?? '') === 'relative' && $result['error'] === null) {
-            $lvlAgg = $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
-            if ($lvlAgg['error'] === null && ! empty($lvlAgg['rows'])) {
-                $severityTotals = self::summarizeSeverityAggregate($lvlAgg['rows']);
+        $histogramSource = 'server';
+
+        if ($result['error'] === null) {
+            $tsAgg = ($timerange['type'] ?? '') === 'absolute'
+                ? $api->aggregatePost($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000)
+                : $api->aggregate($composedQuery, $range, ['timestamp', 'level'], ['count'], $streams, 2000);
+
+            if ($tsAgg['error'] === null) {
+                $effRange = ! empty($tsAgg['effective_timerange'])
+                    ? $tsAgg['effective_timerange']
+                    : $result['effective_timerange'];
+                $built = self::buildHistogramFromAggregate($tsAgg['rows'], $effRange, $range);
+                $histogram = $built['buckets'];
+                $severityTotals = $built['severity_totals'];
+            } else {
+                // Graceful fallback if server rejects 2-field timestamp+level aggregation.
+                $histogramSource = 'page_fallback';
+                $histogram = self::buildHistogramFromRows($result['rows'], $range);
+                if (($timerange['type'] ?? '') === 'relative') {
+                    $lvlAgg = $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
+                    if ($lvlAgg['error'] === null && ! empty($lvlAgg['rows'])) {
+                        $severityTotals = self::summarizeSeverityAggregate($lvlAgg['rows']);
+                    }
+                }
             }
         }
 
@@ -152,6 +173,7 @@ final class GraylogDataService
             'limit' => $limit,
             'effective_timerange' => $result['effective_timerange'],
             'histogram' => $histogram,
+            'histogram_source' => $histogramSource,
             'subsystems' => $subsystems,
             'severity_totals' => $severityTotals,
             'query' => $composedQuery,
@@ -707,9 +729,144 @@ final class GraylogDataService
     }
 
     /**
+     * Build a full-window severity-stacked histogram (including empty time buckets for quiet periods)
+     * and matching severity totals directly from Graylog's server-side `groups=[timestamp, level]`
+     * aggregation. Independent of pagination.
+     *
+     * @param array<int, array<string, mixed>> $aggRows
+     * @param array<string, mixed> $effectiveTimerange
+     * @return array{
+     *     buckets: array<int, array{bucket: string, error: int, warning: int, info: int, total: int}>,
+     *     severity_totals: array{error: int, warning: int, info: int, total: int},
+     *     bucket_seconds: int
+     * }
+     */
+    public static function buildHistogramFromAggregate(
+        array $aggRows,
+        array $effectiveTimerange = [],
+        int $rangeSeconds = 3600,
+        ?int $nowTs = null
+    ): array {
+        $now = $nowTs ?? time();
+        $fromTs = ! empty($effectiveTimerange['from']) ? strtotime((string) $effectiveTimerange['from']) : false;
+        $toTs = ! empty($effectiveTimerange['to']) ? strtotime((string) $effectiveTimerange['to']) : false;
+
+        if ($fromTs === false || $toTs === false || $toTs <= $fromTs) {
+            $toTs = $now;
+            $fromTs = $now - max(60, $rangeSeconds);
+        }
+
+        $windowSpan = max(60, $toTs - $fromTs);
+
+        // Parse aggregate timestamps and detect Graylog's native bucket interval when present.
+        $parsed = [];
+        $uniqueTs = [];
+        foreach ($aggRows as $row) {
+            $rawTs = $row['timestamp'] ?? null;
+            $ts = is_numeric($rawTs)
+                ? (int) $rawTs
+                : strtotime((string) $rawTs);
+            if ($ts === false || $ts <= 0) {
+                continue;
+            }
+            $cnt = max(0, (int) ($row['count'] ?? 0));
+            $lvlRaw = $row['level'] ?? null;
+            $lvl = is_numeric($lvlRaw) ? (int) $lvlRaw : 6;
+            $parsed[] = ['ts' => $ts, 'level' => $lvl, 'count' => $cnt];
+            $uniqueTs[$ts] = true;
+        }
+
+        $defaultBucket = match (true) {
+            $windowSpan <= 900 => 60,
+            $windowSpan <= 3600 => 120,
+            $windowSpan <= 21600 => 600,
+            $windowSpan <= 86400 => 1800,
+            $windowSpan <= 604800 => 14400,
+            default => 86400,
+        };
+
+        $bucketSeconds = $defaultBucket;
+        if (count($uniqueTs) >= 2) {
+            $sortedTs = array_keys($uniqueTs);
+            sort($sortedTs);
+            $minDelta = null;
+            for ($i = 1, $n = count($sortedTs); $i < $n; $i++) {
+                $delta = $sortedTs[$i] - $sortedTs[$i - 1];
+                if ($delta > 0 && ($minDelta === null || $delta < $minDelta)) {
+                    $minDelta = $delta;
+                }
+            }
+            if ($minDelta !== null && $minDelta >= 60 && $minDelta <= $defaultBucket) {
+                $estimatedBuckets = (int) ceil($windowSpan / $minDelta);
+                if ($estimatedBuckets >= 2 && $estimatedBuckets <= 72) {
+                    $bucketSeconds = $minDelta;
+                }
+            }
+        }
+
+        $dateFmt = match (true) {
+            $bucketSeconds < 60 => 'H:i:s',
+            $windowSpan > 86400 => 'm-d H:i',
+            default => 'H:i',
+        };
+
+        // Pre-populate every bucket across the full selected window so quiet periods appear as 0.
+        $startSlot = (int) (floor($fromTs / $bucketSeconds) * $bucketSeconds);
+        $endSlot = (int) (floor($toTs / $bucketSeconds) * $bucketSeconds);
+
+        $buckets = [];
+        for ($slot = $startSlot; $slot <= $endSlot; $slot += $bucketSeconds) {
+            $buckets[$slot] = [
+                'bucket' => gmdate($dateFmt, $slot),
+                'error' => 0,
+                'warning' => 0,
+                'info' => 0,
+                'total' => 0,
+            ];
+        }
+
+        $totals = ['error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0];
+
+        foreach ($parsed as $item) {
+            $slot = (int) (floor($item['ts'] / $bucketSeconds) * $bucketSeconds);
+            if (! isset($buckets[$slot])) {
+                $buckets[$slot] = [
+                    'bucket' => gmdate($dateFmt, $slot),
+                    'error' => 0,
+                    'warning' => 0,
+                    'info' => 0,
+                    'total' => 0,
+                ];
+            }
+
+            $cnt = $item['count'];
+            $lvl = $item['level'];
+            if ($lvl <= 3) {
+                $buckets[$slot]['error'] += $cnt;
+                $totals['error'] += $cnt;
+            } elseif ($lvl === 4) {
+                $buckets[$slot]['warning'] += $cnt;
+                $totals['warning'] += $cnt;
+            } else {
+                $buckets[$slot]['info'] += $cnt;
+                $totals['info'] += $cnt;
+            }
+            $buckets[$slot]['total'] += $cnt;
+            $totals['total'] += $cnt;
+        }
+
+        ksort($buckets);
+
+        return [
+            'buckets' => array_values($buckets),
+            'severity_totals' => $totals,
+            'bucket_seconds' => $bucketSeconds,
+        ];
+    }
+
+    /**
      * Bucket retrieved messages into a severity-stacked histogram (Emergency..Error, Warning, Info..Debug).
-     * Automatically adapts bucket width to the actual timestamp span of the messages so high-volume
-     * bursts render as multiple readable bars instead of a single flat block.
+     * Fallback helper when server-side time-bucket aggregation is unavailable.
      *
      * @param array<int, array<string, mixed>> $rows
      * @return array<int, array{bucket: string, error: int, warning: int, info: int, total: int}>
