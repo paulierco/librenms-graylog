@@ -16,6 +16,59 @@ use Throwable;
 final class DeviceMatcher
 {
     /**
+     * Validate raw device_map JSON strictly, returning a clear error for malformed JSON,
+     * non-object roots, or invalid entry values.
+     *
+     * @return array{ok: bool, map: array<string, string|array<int, string>>, error: string|null}
+     */
+    public static function validateDeviceMapJson(string $rawJson): array
+    {
+        $trimmed = trim($rawJson);
+        if ($trimmed === '' || $trimmed === '{}') {
+            return ['ok' => true, 'map' => [], 'error' => null];
+        }
+
+        $decoded = json_decode($trimmed, true);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            return ['ok' => false, 'map' => [], 'error' => 'Device map JSON syntax error: '.json_last_error_msg()];
+        }
+
+        if (! is_array($decoded) || array_is_list($decoded)) {
+            return ['ok' => false, 'map' => [], 'error' => 'Device map must be a JSON object mapping device_id or hostname to source string(s), e.g. {"42":"core-sw01"}.'];
+        }
+
+        $out = [];
+        foreach ($decoded as $key => $val) {
+            $k = trim((string) $key);
+            if ($k === '') {
+                return ['ok' => false, 'map' => [], 'error' => 'Device map keys must be non-empty device IDs or hostnames.'];
+            }
+            if (is_string($val)) {
+                if (trim($val) === '') {
+                    return ['ok' => false, 'map' => [], 'error' => "Device map entry for \"{$k}\" must not be empty."];
+                }
+                $out[$k] = trim($val);
+            } elseif (is_array($val) && array_is_list($val)) {
+                $items = [];
+                foreach ($val as $v) {
+                    if (! is_string($v) || trim($v) === '') {
+                        return ['ok' => false, 'map' => [], 'error' => "Device map array for \"{$k}\" must contain only non-empty strings."];
+                    }
+                    $items[] = trim($v);
+                }
+                if ($items === []) {
+                    return ['ok' => false, 'map' => [], 'error' => "Device map array for \"{$k}\" must not be empty."];
+                }
+                $out[$k] = array_values(array_unique($items));
+            } else {
+                return ['ok' => false, 'map' => [], 'error' => "Device map value for \"{$k}\" must be a string or list of strings."];
+            }
+        }
+
+        return ['ok' => true, 'map' => $out, 'error' => null];
+    }
+
+    /**
      * Parse the configured JSON device map (device_id or hostname => source string or string[]).
      *
      * @return array<string, string|array<int, string>>
@@ -613,7 +666,7 @@ final class DeviceMatcher
             }
 
             if (in_array($osLower, $firewallOses, true)) {
-                $filters[] = ['id' => 'fw_deny', 'label' => 'Firewall Denies', 'query' => '(action:(deny OR drop OR block OR close) OR "utmaction:blocked")', 'level' => null];
+                $filters[] = ['id' => 'fw_deny', 'label' => 'Firewall Denies', 'query' => '(action:(deny OR drop OR block) OR utmaction:blocked)', 'level' => null];
                 $filters[] = ['id' => 'vpn', 'label' => 'VPN / IPsec', 'query' => '(vpn OR ipsec OR tunnel OR ike)', 'level' => null];
             }
 

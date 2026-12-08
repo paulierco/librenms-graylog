@@ -405,6 +405,7 @@
 
         buckets.forEach(function (b, idx) {
             var x = 5 + idx * step + Math.max(0, (step - barW) / 2);
+            var hUnk = ((b.unknown || 0) / maxVal) * plotH;
             var hInfo = (b.info / maxVal) * plotH;
             var hWarn = (b.warning / maxVal) * plotH;
             var hErr = (b.error / maxVal) * plotH;
@@ -413,9 +414,13 @@
             if (b.total === 0) {
                 svg.push('<rect x="' + x.toFixed(1) + '" y="0" width="' + barW + '" height="' + plotH + '" fill="transparent"><title>' + esc(b.bucket) + ': 0 messages</title></rect>');
             }
+            if (hUnk > 0) {
+                y -= hUnk;
+                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hUnk.toFixed(1) + '" fill="#999999"><title>' + esc(b.bucket) + ': ' + (b.unknown || 0) + ' unknown severity</title></rect>');
+            }
             if (hInfo > 0) {
                 y -= hInfo;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hInfo.toFixed(1) + '" fill="#5bc0de"><title>' + esc(b.bucket) + ': ' + b.total + ' total (' + b.error + ' err, ' + b.warning + ' warn, ' + b.info + ' info)</title></rect>');
+                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hInfo.toFixed(1) + '" fill="#5bc0de"><title>' + esc(b.bucket) + ': ' + b.total + ' total (' + b.error + ' err, ' + b.warning + ' warn, ' + b.info + ' info' + ((b.unknown || 0) > 0 ? ', ' + b.unknown + ' unk' : '') + ')</title></rect>');
             }
             if (hWarn > 0) {
                 y -= hWarn;
@@ -641,10 +646,14 @@
 
                 var st = data.severity_totals;
                 if (st && winTotalsEl) {
+                    var unkHtml = Number(st.unknown || 0) > 0
+                        ? ' &nbsp; <span style="color:#999999;">&#9632; Unknown: <strong>' + Number(st.unknown).toLocaleString() + '</strong></span>'
+                        : '';
                     winTotalsEl.innerHTML =
                         '<span style="color:#d9534f;">&#9632; Error (&le;3): <strong>' + Number(st.error || 0).toLocaleString() + '</strong></span> &nbsp; ' +
                         '<span style="color:#f0ad4e;">&#9632; Warning (4): <strong>' + Number(st.warning || 0).toLocaleString() + '</strong></span> &nbsp; ' +
-                        '<span style="color:#5bc0de;">&#9632; Info/Debug (5-7): <strong>' + Number(st.info || 0).toLocaleString() + '</strong></span>';
+                        '<span style="color:#5bc0de;">&#9632; Info/Debug (5-7): <strong>' + Number(st.info || 0).toLocaleString() + '</strong></span>' +
+                        unkHtml;
                 }
 
                 summaryEl.textContent = '(' + state.lastRows.length + ' shown / ' + Number(data.total || 0).toLocaleString() + ' in window)';

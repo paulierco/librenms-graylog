@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Graylog\Services;
 
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Throwable;
@@ -108,6 +110,7 @@ final class GraylogClient
             }
 
             $searchApiOk = false;
+            $searchApiError = null;
             try {
                 $searchRes = $this->request()->post('/api/search/messages', [
                     'query' => '*',
@@ -115,20 +118,29 @@ final class GraylogClient
                     'size' => 1,
                     'from' => 0,
                 ]);
-                $searchApiOk = $searchRes->successful();
-            } catch (Throwable) {
+                $searchJson = $searchRes->json();
+                $searchApiOk = $searchRes->successful() && is_array($searchJson) && (is_array($searchJson['schema'] ?? null) || is_array($searchJson['messages'] ?? null));
+                if (! $searchApiOk) {
+                    $searchApiError = $searchRes->successful()
+                        ? 'Search Scripting API returned an unexpected response schema.'
+                        : 'Search Scripting API failed (HTTP '.$searchRes->status().'): '.self::extractErrorMessage($searchJson, $searchRes->body());
+                }
+            } catch (Throwable $e) {
                 $searchApiOk = false;
+                $searchApiError = 'Search Scripting API failed: '.$e->getMessage();
             }
 
             return [
-                'ok' => true,
+                'ok' => $searchApiOk,
+                'connected' => true,
+                'operational' => $searchApiOk,
                 'version' => (string) ($sys['version'] ?? 'unknown'),
                 'hostname' => (string) ($sys['hostname'] ?? ''),
                 'cluster_id' => (string) ($sys['cluster_id'] ?? ''),
                 'streams_count' => $streamsCount,
                 'search_api_ok' => $searchApiOk,
                 'access_mode' => $this->accessMode,
-                'error' => null,
+                'error' => $searchApiOk ? null : ('Connected to Graylog '.($sys['version'] ?? '').', but not operational: '.($searchApiError ?? 'Search API unavailable')),
             ];
         } catch (Throwable $e) {
             return [
@@ -183,7 +195,7 @@ final class GraylogClient
         }
 
         try {
-            $res = $this->request()->post('/api/search/messages', $payload);
+            $res = $this->readRequest()->post('/api/search/messages', $payload);
             if (! $res->successful()) {
                 return [
                     'rows' => [],
@@ -193,7 +205,17 @@ final class GraylogClient
                 ];
             }
 
-            return self::parseSearchMessagesResponse($res->json() ?: []);
+            $json = $res->json();
+            if (! is_array($json)) {
+                return [
+                    'rows' => [],
+                    'total' => 0,
+                    'effective_timerange' => [],
+                    'error' => 'Graylog search returned a malformed non-JSON response.',
+                ];
+            }
+
+            return self::parseSearchMessagesResponse($json);
         } catch (Throwable $e) {
             return [
                 'rows' => [],
@@ -247,7 +269,7 @@ final class GraylogClient
         }
 
         try {
-            $res = $this->request()->get('/api/search/aggregate?'.implode('&', $qsParts));
+            $res = $this->readRequest()->get('/api/search/aggregate?'.implode('&', $qsParts));
             if (! $res->successful()) {
                 return [
                     'columns' => [],
@@ -257,7 +279,17 @@ final class GraylogClient
                 ];
             }
 
-            return self::parseAggregateResponse($res->json() ?: []);
+            $json = $res->json();
+            if (! is_array($json)) {
+                return [
+                    'columns' => [],
+                    'rows' => [],
+                    'effective_timerange' => [],
+                    'error' => 'Graylog aggregate returned a malformed non-JSON response.',
+                ];
+            }
+
+            return self::parseAggregateResponse($json);
         } catch (Throwable $e) {
             return [
                 'columns' => [],
@@ -328,7 +360,7 @@ final class GraylogClient
         }
 
         try {
-            $res = $this->request()->post('/api/search/aggregate', $payload);
+            $res = $this->readRequest()->post('/api/search/aggregate', $payload);
             if (! $res->successful()) {
                 return [
                     'columns' => [],
@@ -338,7 +370,17 @@ final class GraylogClient
                 ];
             }
 
-            return self::parseAggregateResponse($res->json() ?: []);
+            $json = $res->json();
+            if (! is_array($json)) {
+                return [
+                    'columns' => [],
+                    'rows' => [],
+                    'effective_timerange' => [],
+                    'error' => 'Graylog aggregate returned a malformed non-JSON response.',
+                ];
+            }
+
+            return self::parseAggregateResponse($json);
         } catch (Throwable $e) {
             return [
                 'columns' => [],
@@ -361,11 +403,15 @@ final class GraylogClient
         }
 
         try {
-            $res = $this->request()->get('/api/streams');
+            $res = $this->readRequest()->get('/api/streams');
             if (! $res->successful()) {
                 return ['streams' => [], 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
             }
-            $streams = (array) ($res->json()['streams'] ?? []);
+            $json = $res->json();
+            if (! is_array($json) || ! is_array($json['streams'] ?? null)) {
+                return ['streams' => [], 'error' => 'Unexpected Graylog streams response schema.'];
+            }
+            $streams = $json['streams'];
             usort($streams, static fn (array $a, array $b): int => strcasecmp((string) ($a['title'] ?? ''), (string) ($b['title'] ?? '')));
 
             return ['streams' => $streams, 'error' => null];
@@ -386,12 +432,16 @@ final class GraylogClient
         }
 
         try {
-            $res = $this->request()->get('/api/system/inputs');
+            $res = $this->readRequest()->get('/api/system/inputs');
             if (! $res->successful()) {
                 return ['inputs' => [], 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
             }
+            $json = $res->json();
+            if (! is_array($json) || ! is_array($json['inputs'] ?? null)) {
+                return ['inputs' => [], 'error' => 'Unexpected Graylog inputs response schema.'];
+            }
 
-            return ['inputs' => (array) ($res->json()['inputs'] ?? []), 'error' => null];
+            return ['inputs' => $json['inputs'], 'error' => null];
         } catch (Throwable $e) {
             return ['inputs' => [], 'error' => $e->getMessage()];
         }
@@ -409,7 +459,7 @@ final class GraylogClient
         }
 
         try {
-            $res = $this->request()->post('/api/events/search', [
+            $res = $this->readRequest()->post('/api/events/search', [
                 'query' => $query,
                 'filter' => (object) [],
                 'page' => 1,
@@ -574,7 +624,18 @@ final class GraylogClient
         $metadata = is_array($json['metadata'] ?? null) ? $json['metadata'] : [];
         $effectiveTimerange = is_array($metadata['effective_timerange'] ?? null) ? $metadata['effective_timerange'] : [];
 
-        if (isset($json['schema']) && is_array($json['schema']) && isset($json['datarows']) && is_array($json['datarows'])) {
+        $hasTabular = isset($json['schema']) && is_array($json['schema']) && isset($json['datarows']) && is_array($json['datarows']);
+        $hasMessages = isset($json['messages']) && is_array($json['messages']);
+        if (! $hasTabular && ! $hasMessages) {
+            return [
+                'rows' => [],
+                'total' => 0,
+                'effective_timerange' => $effectiveTimerange,
+                'error' => 'Unexpected Graylog search response schema (missing schema/datarows).',
+            ];
+        }
+
+        if ($hasTabular) {
             $columns = [];
             foreach ($json['schema'] as $col) {
                 if (is_array($col)) {
@@ -627,8 +688,17 @@ final class GraylogClient
      */
     public static function parseAggregateResponse(array $json): array
     {
+        if (! isset($json['schema'], $json['datarows']) || ! is_array($json['schema']) || ! is_array($json['datarows'])) {
+            return [
+                'columns' => [],
+                'rows' => [],
+                'effective_timerange' => [],
+                'error' => 'Unexpected Graylog aggregate response schema (missing schema/datarows).',
+            ];
+        }
+
         $columns = [];
-        $schema = is_array($json['schema'] ?? null) ? $json['schema'] : [];
+        $schema = $json['schema'];
         foreach ($schema as $idx => $col) {
             if (! is_array($col)) {
                 $columns[] = 'col_'.$idx;
@@ -799,6 +869,29 @@ final class GraylogClient
             ])
             ->timeout($this->timeout)
             ->withOptions(['verify' => $this->verifySsl]);
+    }
+
+    /**
+     * Bounded-retry HTTP client strictly for safe, idempotent read requests.
+     * Retries transient connection errors or HTTP 429/502/503/504 up to 2 times.
+     */
+    private function readRequest(): PendingRequest
+    {
+        return $this->request()->retry(
+            2,
+            200,
+            static function (Throwable $e): bool {
+                if ($e instanceof ConnectionException) {
+                    return true;
+                }
+                if ($e instanceof RequestException && $e->response !== null) {
+                    return in_array($e->response->status(), [429, 502, 503, 504], true);
+                }
+
+                return false;
+            },
+            false
+        );
     }
 
     private static function sanitizeId(string $id): string

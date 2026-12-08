@@ -317,4 +317,56 @@ check($stNoMap['state'] === GraylogDataService::AUDIT_MAPPING_MISSING, 'never cl
 $deniedOverview = $svc->fleetOverview(null, 3600);
 check($deniedOverview['auditStatus'] === GraylogDataService::AUDIT_PERMISSION_DENIED, 'fleetOverview(null) reports permission_denied auditStatus');
 
+// 15. v0.6.0 Additional P1/P2 audit fixes
+// 15a. Cache fingerprint includes server URL, stream filters, and source field
+$fp1 = GraylogDataService::cacheFingerprint('https://gl1.local:9000', ['s1', 's2'], 'source');
+$fp2 = GraylogDataService::cacheFingerprint('https://gl1.local:9000', ['s2', 's1'], 'source');
+$fp3 = GraylogDataService::cacheFingerprint('https://gl2.local:9000', ['s1', 's2'], 'source');
+$fp4 = GraylogDataService::cacheFingerprint('https://gl1.local:9000', ['s1'], 'source');
+check($fp1 === $fp2 && $fp1 !== $fp3 && $fp1 !== $fp4, 'cacheFingerprint varies by server URL and stream list, order-independent');
+
+// 15b. Absolute time window validation & max duration bound
+$absOk = GraylogDataService::validateAbsoluteTimerange('2026-12-08T00:00:00Z', '2026-12-08T06:00:00Z');
+check($absOk['ok'] === true && $absOk['duration'] === 21600, 'validateAbsoluteTimerange accepts valid 6h window');
+check(GraylogDataService::validateAbsoluteTimerange('not-a-date', '2026-12-08T06:00:00Z')['ok'] === false, 'validateAbsoluteTimerange rejects invalid date');
+check(GraylogDataService::validateAbsoluteTimerange('2026-12-08T06:00:00Z', '2026-12-08T00:00:00Z')['ok'] === false, 'validateAbsoluteTimerange rejects inverted range');
+check(GraylogDataService::validateAbsoluteTimerange('2026-01-01T00:00:00Z', '2026-12-08T00:00:00Z')['ok'] === false, 'validateAbsoluteTimerange enforces 30-day max duration');
+
+// 15c. Case-insensitive source count merging
+$mergedSrc = [];
+GraylogDataService::mergeSourceCount($mergedSrc, 'RO-CORE-01', 100);
+GraylogDataService::mergeSourceCount($mergedSrc, 'ro-core-01', 50);
+check(($mergedSrc['ro-core-01']['count'] ?? 0) === 150 && count($mergedSrc['ro-core-01']['variants'] ?? []) === 2, 'mergeSourceCount sums mixed-case counts instead of overwriting');
+
+// 15d. Malformed API response schema validation
+$badMsg = GraylogClient::parseSearchMessagesResponse(['unexpected' => true]);
+check($badMsg['error'] !== null, 'parseSearchMessagesResponse rejects unexpected schema');
+$badAgg = GraylogClient::parseAggregateResponse(['unexpected' => true]);
+check($badAgg['error'] !== null, 'parseAggregateResponse rejects unexpected schema');
+
+// 15e. Separate unknown severity bucket
+$sevWithUnk = GraylogDataService::summarizeSeverityAggregate([
+    ['level' => 3, 'count' => 2],
+    ['level' => null, 'count' => 7],
+    ['level' => '-', 'count' => 3],
+    ['level' => 6, 'count' => 5],
+]);
+check($sevWithUnk['error'] === 2 && $sevWithUnk['info'] === 5 && $sevWithUnk['unknown'] === 10 && $sevWithUnk['total'] === 17, 'missing/non-numeric severity is classified as unknown instead of info');
+
+// 15f. Firewall deny filter excludes close and uses unquoted utmaction:blocked
+$fgFilters2 = DeviceMatcher::quickFiltersForOs('fortigate');
+$fwDeny = null;
+foreach ($fgFilters2 as $f) {
+    if ($f['id'] === 'fw_deny') {
+        $fwDeny = $f['query'];
+    }
+}
+check($fwDeny !== null && ! str_contains($fwDeny, 'close') && str_contains($fwDeny, 'utmaction:blocked') && ! str_contains($fwDeny, '"utmaction:blocked"'), 'fw_deny omits close and uses unquoted utmaction:blocked');
+
+// 15g. Strict device_map JSON validation
+check(DeviceMatcher::validateDeviceMapJson('{"42":"fw-01","sw1":["a","b"]}')['ok'] === true, 'validateDeviceMapJson accepts valid map');
+check(DeviceMatcher::validateDeviceMapJson('{bad json')['ok'] === false, 'validateDeviceMapJson rejects malformed JSON');
+check(DeviceMatcher::validateDeviceMapJson('["not","object"]')['ok'] === false, 'validateDeviceMapJson rejects JSON array');
+check(DeviceMatcher::validateDeviceMapJson('{"42":123}')['ok'] === false, 'validateDeviceMapJson rejects non-string map values');
+
 echo "\nAll {$passed} unit assertions passed.\n";

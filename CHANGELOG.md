@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 - 2026-12-08
+
+- **P1 — Cache Fingerprinting:** Included Graylog server URL, configured default stream filters, and `source_field` hash fingerprint in all cache keys (`GraylogDataService::cacheFingerprint()`).
+- **P1 — Absolute Time-Range Bounds & Fallback Aggregation:** Added `GraylogDataService::validateAbsoluteTimerange()` to validate ISO-8601 timestamps, reject inverted ranges, and enforce a 30-day max duration; ensured absolute searches also fall back to `aggregatePost(..., ['level'], ...)` if 2-field aggregation fails.
+- **P1 — Case-Insensitive Source Count Merging:** Merged mixed-case Graylog source counts (`RO-SW1` + `ro-sw1`) via `mergeSourceCount()` / `mergeErrorCount()` instead of overwriting existing buckets.
+- **P1 — API Response Schema Validation:** Validated response schemas in `parseSearchMessagesResponse()`, `parseAggregateResponse()`, `listStreams()`, and `listInputs()` so malformed/non-JSON proxy responses return explicit errors instead of empty successful lists.
+- **P2 — Separate `unknown` Severity Bucket:** Missing/non-numeric syslog levels are now classified as `unknown` (rendered in gray in the histogram and legend) instead of informational.
+- **P2 — Bounded Retries & Operational Connection Test:** Added bounded retries (2 retries, 200ms) strictly for safe idempotent read requests (`ConnectionException` and HTTP 429/502/503/504), and updated `testConnection()` to distinguish `connected` from `operational` (Search API working).
+- **P2 — Firewall Filter, Strict `device_map` Validation & Pagination Cap:** Removed `close` and unquoted `utmaction:blocked` in `fw_deny`; added strict `DeviceMatcher::validateDeviceMapJson()` validation on Settings save; capped search pagination offset at `10,000`.
+
 ## 0.5.1 - 2026-12-08
 
 - **Reliability (P1 — Explicit Device Audit States):** Fleet Overview now strictly distinguishes **No logs received** (`silent`), **Graylog unavailable** (`graylog_unavailable`), **Incomplete search results** (`incomplete_results`), **Device mapping missing** (`mapping_missing`), **Permission denied** (`permission_denied`), and **Unknown state** (`unknown`).

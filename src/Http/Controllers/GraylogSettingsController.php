@@ -11,6 +11,7 @@ use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
+use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 
@@ -55,8 +56,9 @@ final class GraylogSettingsController extends Controller
         ]);
 
         $rawMap = trim((string) ($validated['device_map'] ?? '{}')) ?: '{}';
-        if (json_decode($rawMap, true) === null && $rawMap !== 'null') {
-            return back()->withInput()->withErrors(['device_map' => 'Device map must be valid JSON (e.g. {"42":"core-sw01"}).']);
+        $mapValidation = DeviceMatcher::validateDeviceMapJson($rawMap);
+        if (! $mapValidation['ok']) {
+            return back()->withInput()->withErrors(['device_map' => (string) $mapValidation['error']]);
         }
 
         $saved = SettingsStore::save([

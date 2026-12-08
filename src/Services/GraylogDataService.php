@@ -20,6 +20,8 @@ final class GraylogDataService
     public const LIVE_GLOBAL_LIMIT = 2000;
     public const BATCH_CANDIDATE_CHUNK = 120;
     public const LIVE_SUPPLEMENT_MAX_CANDIDATES = 1200;
+    public const MAX_SEARCH_OFFSET = 10000;
+    public const MAX_WINDOW_SECONDS = 2592000; // 30 days
 
     public const AUDIT_ACTIVE = 'active';
     public const AUDIT_SILENT = 'silent';
@@ -57,8 +59,9 @@ final class GraylogDataService
         $streamsError = null;
         if ($api->isConfigured()) {
             $cacheTtl = (int) ($settings['cache_ttl'] ?? 30);
+            $fp = self::cacheFingerprint($api->baseUrl(), self::parseStreamList((string) ($settings['default_streams'] ?? '')), $sourceField);
             $streamResult = $cacheTtl > 0
-                ? Cache::remember('graylog_plugin:streams', $cacheTtl, static fn (): array => $api->listStreams())
+                ? Cache::remember("graylog_plugin:{$fp}:streams", $cacheTtl, static fn (): array => $api->listStreams())
                 : $api->listStreams();
             $streams = $streamResult['streams'] ?? [];
             $streamsError = $streamResult['error'] ?? null;
@@ -168,17 +171,33 @@ final class GraylogDataService
 
         $fromIso = trim((string) $request->query('from', ''));
         $toIso = trim((string) $request->query('to', ''));
-        $range = max(300, min(2592000, (int) $request->query('range', (int) ($settings['default_range'] ?? 3600))));
+        $range = max(300, min(self::MAX_WINDOW_SECONDS, (int) $request->query('range', (int) ($settings['default_range'] ?? 3600))));
 
-        if ($fromIso !== '' && $toIso !== '') {
-            $timerange = ['type' => 'absolute', 'from' => $fromIso, 'to' => $toIso];
+        if ($fromIso !== '' || $toIso !== '') {
+            $absCheck = self::validateAbsoluteTimerange($fromIso, $toIso, self::MAX_WINDOW_SECONDS);
+            if (! $absCheck['ok']) {
+                return [
+                    'ok' => false,
+                    'error' => (string) ($absCheck['error'] ?? 'Invalid absolute time range.'),
+                    'rows' => [],
+                    'total' => 0,
+                    'histogram' => [],
+                    'subsystems' => [],
+                    'severity_totals' => ['error' => 0, 'warning' => 0, 'info' => 0, 'unknown' => 0, 'total' => 0],
+                    'query' => '',
+                    'deep_link' => '',
+                ];
+            }
+            $timerange = ['type' => 'absolute', 'from' => $absCheck['from'], 'to' => $absCheck['to']];
+            $range = (int) $absCheck['duration'];
         } else {
             $timerange = ['type' => 'relative', 'from' => $range];
         }
 
         $limit = max(10, min(250, (int) $request->query('limit', (int) ($settings['default_limit'] ?? 50))));
-        $page = max(1, (int) $request->query('page', 1));
-        $offset = ($page - 1) * $limit;
+        $maxPage = max(1, (int) floor(self::MAX_SEARCH_OFFSET / $limit) + 1);
+        $page = max(1, min($maxPage, (int) $request->query('page', 1)));
+        $offset = min(self::MAX_SEARCH_OFFSET, ($page - 1) * $limit);
 
         $streamParam = trim((string) $request->query('stream', ''));
         $streams = $streamParam !== ''
@@ -209,11 +228,11 @@ final class GraylogDataService
                 // Graceful fallback if server rejects 2-field timestamp+level aggregation.
                 $histogramSource = 'page_fallback';
                 $histogram = self::buildHistogramFromRows($result['rows'], $range);
-                if (($timerange['type'] ?? '') === 'relative') {
-                    $lvlAgg = $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
-                    if ($lvlAgg['error'] === null && ! empty($lvlAgg['rows'])) {
-                        $severityTotals = self::summarizeSeverityAggregate($lvlAgg['rows']);
-                    }
+                $lvlAgg = ($timerange['type'] ?? '') === 'absolute'
+                    ? $api->aggregatePost($composedQuery, $timerange, ['level'], ['count'], $streams, 20)
+                    : $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
+                if ($lvlAgg['error'] === null && ! empty($lvlAgg['rows'])) {
+                    $severityTotals = self::summarizeSeverityAggregate($lvlAgg['rows']);
                 }
             }
         }
@@ -291,13 +310,15 @@ final class GraylogDataService
         $cacheTtl = $refresh ? 0 : (int) ($settings['cache_ttl'] ?? 30);
         $sourceField = (string) ($settings['source_field'] ?? 'source');
         $streamsFilter = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        $fp = self::cacheFingerprint($api->baseUrl(), $streamsFilter, $sourceField);
 
-        $fetch = static function (string $key, callable $fn) use ($cacheTtl): mixed {
+        $fetch = static function (string $key, callable $fn) use ($cacheTtl, $fp): mixed {
+            $scopedKey = "graylog_plugin:{$fp}:{$key}";
             if ($cacheTtl <= 0) {
                 return $fn();
             }
 
-            return Cache::remember($key, $cacheTtl, $fn);
+            return Cache::remember($scopedKey, $cacheTtl, $fn);
         };
 
         // Load authorized LibreNMS devices and resolve canonical source candidates (including discovered IPv4/IPv6 + duplicate alias suppression).
@@ -386,18 +407,16 @@ final class GraylogDataService
 
             foreach ($sourcesAgg['rows'] ?? [] as $row) {
                 $src = trim((string) ($row[$sourceField] ?? ''));
-                if ($src === '') {
-                    continue;
+                if ($src !== '') {
+                    self::mergeSourceCount($sourceCounts, $src, (int) ($row['count'] ?? 0));
                 }
-                $sourceCounts[strtolower($src)] = ['source' => $src, 'count' => (int) ($row['count'] ?? 0)];
             }
 
             foreach ($errorsAgg['rows'] ?? [] as $row) {
                 $src = trim((string) ($row[$sourceField] ?? ''));
-                if ($src === '') {
-                    continue;
+                if ($src !== '') {
+                    self::mergeErrorCount($errorCounts, $src, (int) ($row['count'] ?? 0));
                 }
-                $errorCounts[strtolower($src)] = (int) ($row['count'] ?? 0);
             }
 
             if (! $sourceCollectionFailed && count($sourcesAgg['rows'] ?? []) >= self::LIVE_GLOBAL_LIMIT) {
@@ -705,10 +724,9 @@ final class GraylogDataService
             } else {
                 foreach ($agg['rows'] ?? [] as $row) {
                     $src = trim((string) ($row[$sourceField] ?? ''));
-                    if ($src === '') {
-                        continue;
+                    if ($src !== '') {
+                        self::mergeSourceCount($sources, $src, (int) ($row['count'] ?? 0));
                     }
-                    $sources[strtolower($src)] = ['source' => $src, 'count' => (int) ($row['count'] ?? 0)];
                 }
             }
 
@@ -718,10 +736,9 @@ final class GraylogDataService
             } else {
                 foreach ($errAgg['rows'] ?? [] as $row) {
                     $src = trim((string) ($row[$sourceField] ?? ''));
-                    if ($src === '') {
-                        continue;
+                    if ($src !== '') {
+                        self::mergeErrorCount($errors, $src, (int) ($row['count'] ?? 0));
                     }
-                    $errors[strtolower($src)] = (int) ($row['count'] ?? 0);
                 }
             }
         }
@@ -797,10 +814,9 @@ final class GraylogDataService
         }
         foreach ($globalSources['rows'] ?? [] as $row) {
             $src = trim((string) ($row[$sourceField] ?? ''));
-            if ($src === '') {
-                continue;
+            if ($src !== '') {
+                self::mergeSourceCount($sourceCounts, $src, (int) ($row['count'] ?? 0));
             }
-            $sourceCounts[strtolower($src)] = ['source' => $src, 'count' => (int) ($row['count'] ?? 0)];
         }
 
         $globalErrors = $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, $limit);
@@ -809,10 +825,9 @@ final class GraylogDataService
         }
         foreach ($globalErrors['rows'] ?? [] as $row) {
             $src = trim((string) ($row[$sourceField] ?? ''));
-            if ($src === '') {
-                continue;
+            if ($src !== '') {
+                self::mergeErrorCount($errorCounts, $src, (int) ($row['count'] ?? 0));
             }
-            $errorCounts[strtolower($src)] = (int) ($row['count'] ?? 0);
         }
 
         $truncated = count($globalSources['rows'] ?? []) >= $limit;
@@ -879,6 +894,105 @@ final class GraylogDataService
             'path' => $storePath ?? SourceInventoryStore::defaultPath(),
             'errors' => $errors,
         ];
+    }
+
+    /**
+     * Build a deterministic cache key fingerprint covering the Graylog server URL,
+     * configured default stream filters, and source field name.
+     *
+     * @param array<int, string> $streamsFilter
+     */
+    public static function cacheFingerprint(string $baseUrl, array $streamsFilter = [], string $sourceField = 'source'): string
+    {
+        $sortedStreams = array_values(array_unique(array_filter(array_map('trim', $streamsFilter), static fn (string $s): bool => $s !== '')));
+        sort($sortedStreams);
+
+        return substr(hash('sha256', GraylogClient::normalizeBaseUrl($baseUrl).'|'.implode(',', $sortedStreams).'|'.trim($sourceField)), 0, 12);
+    }
+
+    /**
+     * Validate and bound an absolute time window (`from`..`to`), rejecting malformed dates,
+     * inverted windows, or spans exceeding $maxDurationSeconds.
+     *
+     * @return array{ok: bool, from: string, to: string, duration: int, error: string|null}
+     */
+    public static function validateAbsoluteTimerange(string $fromIso, string $toIso, int $maxDurationSeconds = self::MAX_WINDOW_SECONDS): array
+    {
+        if (trim($fromIso) === '' || trim($toIso) === '') {
+            return ['ok' => false, 'from' => '', 'to' => '', 'duration' => 0, 'error' => 'Both "from" and "to" timestamps are required for an absolute time range.'];
+        }
+
+        $fromTs = strtotime($fromIso);
+        $toTs = strtotime($toIso);
+        if ($fromTs === false || $toTs === false) {
+            return ['ok' => false, 'from' => '', 'to' => '', 'duration' => 0, 'error' => 'Invalid ISO-8601 timestamp in absolute time range.'];
+        }
+
+        $duration = $toTs - $fromTs;
+        if ($duration <= 0) {
+            return ['ok' => false, 'from' => '', 'to' => '', 'duration' => 0, 'error' => 'Absolute time range "to" must be after "from".'];
+        }
+
+        if ($duration > $maxDurationSeconds) {
+            return [
+                'ok' => false,
+                'from' => '',
+                'to' => '',
+                'duration' => $duration,
+                'error' => sprintf('Absolute time range exceeds the maximum allowed window of %d days.', (int) floor($maxDurationSeconds / 86400)),
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'from' => gmdate('Y-m-d\TH:i:s.000\Z', $fromTs),
+            'to' => gmdate('Y-m-d\TH:i:s.000\Z', $toTs),
+            'duration' => $duration,
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Merge case-insensitive Graylog source counts instead of overwriting existing entries.
+     *
+     * @param array<string, array{source: string, count: int, variants?: array<int, string>}> $sourceCounts
+     */
+    public static function mergeSourceCount(array &$sourceCounts, string $src, int $count): void
+    {
+        $clean = trim($src);
+        if ($clean === '') {
+            return;
+        }
+        $k = strtolower($clean);
+        if (! isset($sourceCounts[$k])) {
+            $sourceCounts[$k] = ['source' => $clean, 'count' => max(0, $count)];
+
+            return;
+        }
+
+        $sourceCounts[$k]['count'] = (int) ($sourceCounts[$k]['count'] ?? 0) + max(0, $count);
+        if (($sourceCounts[$k]['source'] ?? '') !== $clean) {
+            $variants = $sourceCounts[$k]['variants'] ?? [$sourceCounts[$k]['source']];
+            if (! in_array($clean, $variants, true)) {
+                $variants[] = $clean;
+            }
+            $sourceCounts[$k]['variants'] = $variants;
+        }
+    }
+
+    /**
+     * Merge case-insensitive Graylog error counts instead of overwriting existing entries.
+     *
+     * @param array<string, int> $errorCounts
+     */
+    public static function mergeErrorCount(array &$errorCounts, string $src, int $count): void
+    {
+        $clean = trim($src);
+        if ($clean === '') {
+            return;
+        }
+        $k = strtolower($clean);
+        $errorCounts[$k] = (int) ($errorCounts[$k] ?? 0) + max(0, $count);
     }
 
     /**
@@ -958,7 +1072,7 @@ final class GraylogDataService
             }
             $cnt = max(0, (int) ($row['count'] ?? 0));
             $lvlRaw = $row['level'] ?? null;
-            $lvl = is_numeric($lvlRaw) ? (int) $lvlRaw : 6;
+            $lvl = (is_numeric($lvlRaw) && (int) $lvlRaw >= 0 && (int) $lvlRaw <= 7) ? (int) $lvlRaw : null;
             $parsed[] = ['ts' => $ts, 'level' => $lvl, 'count' => $cnt];
             $uniqueTs[$ts] = true;
         }
@@ -1008,11 +1122,12 @@ final class GraylogDataService
                 'error' => 0,
                 'warning' => 0,
                 'info' => 0,
+                'unknown' => 0,
                 'total' => 0,
             ];
         }
 
-        $totals = ['error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0];
+        $totals = ['error' => 0, 'warning' => 0, 'info' => 0, 'unknown' => 0, 'total' => 0];
 
         foreach ($parsed as $item) {
             $slot = (int) (floor($item['ts'] / $bucketSeconds) * $bucketSeconds);
@@ -1022,13 +1137,17 @@ final class GraylogDataService
                     'error' => 0,
                     'warning' => 0,
                     'info' => 0,
+                    'unknown' => 0,
                     'total' => 0,
                 ];
             }
 
             $cnt = $item['count'];
             $lvl = $item['level'];
-            if ($lvl <= 3) {
+            if ($lvl === null) {
+                $buckets[$slot]['unknown'] += $cnt;
+                $totals['unknown'] += $cnt;
+            } elseif ($lvl <= 3) {
                 $buckets[$slot]['error'] += $cnt;
                 $totals['error'] += $cnt;
             } elseif ($lvl === 4) {
@@ -1104,13 +1223,15 @@ final class GraylogDataService
             $label = gmdate($dateFmt, $slot);
 
             if (! isset($buckets[$slot])) {
-                $buckets[$slot] = ['bucket' => $label, 'error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0];
+                $buckets[$slot] = ['bucket' => $label, 'error' => 0, 'warning' => 0, 'info' => 0, 'unknown' => 0, 'total' => 0];
             }
 
-            $lvl = $row['level'] ?? 6;
-            if (is_int($lvl) && $lvl <= 3) {
+            $lvl = $row['level'] ?? null;
+            if (! is_int($lvl) || $lvl < 0 || $lvl > 7) {
+                $buckets[$slot]['unknown']++;
+            } elseif ($lvl <= 3) {
                 $buckets[$slot]['error']++;
-            } elseif (is_int($lvl) && $lvl === 4) {
+            } elseif ($lvl === 4) {
                 $buckets[$slot]['warning']++;
             } else {
                 $buckets[$slot]['info']++;
@@ -1162,13 +1283,15 @@ final class GraylogDataService
      */
     public static function summarizeSeverityAggregate(array $aggRows): array
     {
-        $out = ['error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0];
+        $out = ['error' => 0, 'warning' => 0, 'info' => 0, 'unknown' => 0, 'total' => 0];
         foreach ($aggRows as $row) {
             $cnt = (int) ($row['count'] ?? 0);
             $lvlRaw = $row['level'] ?? null;
-            $lvl = is_numeric($lvlRaw) ? (int) $lvlRaw : 6;
+            $lvl = (is_numeric($lvlRaw) && (int) $lvlRaw >= 0 && (int) $lvlRaw <= 7) ? (int) $lvlRaw : null;
 
-            if ($lvl <= 3) {
+            if ($lvl === null) {
+                $out['unknown'] += $cnt;
+            } elseif ($lvl <= 3) {
                 $out['error'] += $cnt;
             } elseif ($lvl === 4) {
                 $out['warning'] += $cnt;
