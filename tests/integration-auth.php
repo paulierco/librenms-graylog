@@ -22,8 +22,13 @@ if (! is_file($lnmsAutoload) || ! is_file($lnmsBootstrap)) {
 
 require_once $lnmsAutoload;
 require_once __DIR__.'/../src/Services/SettingsStore.php';
+require_once __DIR__.'/../src/Services/CacheManager.php';
+require_once __DIR__.'/../src/Services/PluginAuthorizer.php';
+require_once __DIR__.'/../src/Services/EventNormalizer.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
+require_once __DIR__.'/../src/Services/ServerRegistry.php';
+require_once __DIR__.'/../src/Services/SourceInventoryStore.php';
 require_once __DIR__.'/../src/Services/GraylogDataService.php';
 
 $app = require $lnmsBootstrap;
@@ -34,8 +39,11 @@ use App\Facades\Permissions;
 use App\Models\Device;
 use App\Models\DeviceGroup;
 use App\Models\User;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 
 $passed = 0;
 function assertTrue(bool $cond, string $label): void
@@ -59,17 +67,24 @@ DB::beginTransaction();
 try {
     $suffix = bin2hex(random_bytes(4));
 
-    // Create two enabled devices
+    // Create two distinct locations (Romania vs Germany) to verify cross-location isolation
+    $now = gmdate('Y-m-d H:i:s');
+    $roLocId = DB::table('locations')->insertGetId(['location' => "GL-Romania-{$suffix}", 'timestamp' => $now]);
+    $deLocId = DB::table('locations')->insertGetId(['location' => "GL-Germany-{$suffix}", 'timestamp' => $now]);
+
+    // Create two enabled devices in different locations
     $allowedDev = new Device();
     $allowedDev->hostname = "gl-auth-allowed-{$suffix}.test";
     $allowedDev->disabled = 0;
     $allowedDev->status_reason = '';
+    $allowedDev->location_id = $roLocId;
     $allowedDev->save();
 
     $deniedDev = new Device();
     $deniedDev->hostname = "gl-auth-denied-{$suffix}.test";
     $deniedDev->disabled = 0;
     $deniedDev->status_reason = '';
+    $deniedDev->location_id = $deLocId;
     $deniedDev->save();
 
     // Create a restricted user (no global-read / admin role)
@@ -80,6 +95,7 @@ try {
     $restricted->email = "gl_restricted_{$suffix}@example.test";
     $restricted->password = bcrypt('not-used');
     $restricted->save();
+    $restricted->assignRole('user');
 
     Permissions::invalidateCache();
 
@@ -109,6 +125,20 @@ try {
     assertTrue(in_array((int) $allowedDev->device_id, $groupIds, true), 'restricted user sees device granted via DeviceGroup');
     assertTrue(! in_array((int) $deniedDev->device_id, $groupIds, true), 'restricted user does NOT see unauthorized device');
     assertTrue(count($groupIds) === 1, 'restricted user sees exactly 1 authorized device');
+
+    // 3b. Cross-location isolation across Explorer facets, Fleet search, Gate, and Health RBAC
+    $facets = $service->explorerFacets($restricted);
+    $facetLocIds = array_column($facets['locations'] ?? [], 'id');
+    assertTrue(in_array((int) $roLocId, $facetLocIds, true), 'restricted user sees authorized Romania location in Explorer facets');
+    assertTrue(! in_array((int) $deLocId, $facetLocIds, true), 'restricted user does NOT see unauthorized Germany location in Explorer facets');
+
+    $crossLocSearch = $service->searchFleet($restricted, Request::create('/plugin/graylog/explorer/search', 'GET', ['location_id' => $deLocId]));
+    assertTrue((int) ($crossLocSearch['matched_devices_count'] ?? -1) === 0 && ($crossLocSearch['rows'] ?? null) === [], 'cross-location Explorer search for Germany returns 0 devices and 0 rows');
+
+    assertTrue(Gate::forUser($restricted)->allows('view', $allowedDev) === true, 'Gate allows view on authorized Romania device');
+    assertTrue(Gate::forUser($restricted)->allows('view', $deniedDev) === false, 'Gate denies view on unauthorized Germany device');
+    assertTrue(PluginAuthorizer::canViewHealth($restricted) === false, 'restricted user cannot view Graylog infrastructure health');
+    assertTrue(PluginAuthorizer::canManageIdentity($restricted) === false, 'restricted user cannot manage device identity mappings');
 
     // 4. Admin user sees both devices and has global fleet access
     $admin = new User();

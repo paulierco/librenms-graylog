@@ -8,14 +8,23 @@ on:
 jobs:
   php-tests:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['8.2', '8.3', '8.4']
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          php-version: ${{ matrix.php-version }}
+          tools: composer
+      - name: Validate composer.json
+        run: composer validate --strict
       - name: Lint PHP files
         run: find src config routes tests -name '*.php' -exec php -l {} +
       - name: Run PHP unit tests
         run: php -d zend.assertions=1 -d assert.exception=1 tests/unit.php
+      - name: Run 10k-device scale & contract tests
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/scale-and-contract.php
       - name: Run Blade static checks
         run: php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php

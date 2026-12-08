@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 - 2026-12-08
+
+- **Cross-Location RBAC Integration Test (`tests/integration-auth.php`):** Added real LibreNMS DB-rolled-back regression tests proving a user authorized for one location (Romania) cannot view devices, Explorer location facets, search results, infrastructure health, or identity mappings from another location (Germany).
+- **10,000-Device Scale & Contract Test Suite (`tests/scale-and-contract.php`):** Benchmarks 10,000 simulated devices across 50 sites (including duplicate short hostnames, batched chunking, and cached inventory round-trip), IPv4/IPv6 identity matching, XSS/CSV formula-injection fixtures, and malformed/outage Graylog API contracts.
+- **Multi-Version CI Matrix (`.github/workflows/ci.yml`):** Expanded GitHub Actions CI to test PHP `8.2`, `8.3`, and `8.4`, plus `composer validate --strict` and the new scale & contract suite.
+
 ## 1.2.0 - 2026-12-08
 
 - **Granular RBAC Permission Matrix & Audit Logging (`PluginAuthorizer`):** Fail-closed permission checks for log export (`GRAYLOG_PLUGIN_ALLOW_NOC_EXPORT` / `graylog.export`), infrastructure health (`graylog.health`), identity mapping (`graylog.identity`), write operations, and settings, plus LibreNMS Eventlog audit records for both successful and failed admin actions.
