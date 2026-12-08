@@ -1,0 +1,278 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\Graylog\Services;
+
+use App\Models\Device;
+use App\Models\Eventlog;
+use LibreNMS\Enum\Severity;
+use Throwable;
+
+/**
+ * Idempotent Graylog Event -> LibreNMS Eventlog ingestion service.
+ *
+ * Powers both scheduled ingestion (`php artisan graylog:ingest-events`) and the
+ * authenticated webhook receiver (`POST /plugin/graylog/webhook/events`), deduplicating
+ * strictly by Graylog event ID so the same event never creates duplicate entries.
+ */
+final class EventIngestionService
+{
+    public const DEDUP_TTL_SECONDS = 604800; // 7 days
+
+    public static function defaultDedupPath(): string
+    {
+        if (function_exists('storage_path')) {
+            try {
+                return storage_path('app/graylog-plugin/ingested-events.json');
+            } catch (Throwable) {
+                // Fall through
+            }
+        }
+
+        return sys_get_temp_dir().'/librenms-graylog-ingested-events.json';
+    }
+
+    /**
+     * Check whether a Graylog event ID has already been ingested.
+     *
+     * @param array<string, int> $seen
+     */
+    public static function isDuplicate(string $eventId, array $seen): bool
+    {
+        return $eventId !== '' && isset($seen[$eventId]);
+    }
+
+    /**
+     * Load deduplication map (`event_id => unix_timestamp`), pruning expired entries.
+     *
+     * @return array<string, int>
+     */
+    public static function loadDedupMap(?string $path = null, ?int $now = null): array
+    {
+        $file = $path ?? self::defaultDedupPath();
+        if (! is_file($file) || ! is_readable($file)) {
+            return [];
+        }
+        $raw = @file_get_contents($file);
+        if (! is_string($raw) || $raw === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        if (! is_array($decoded)) {
+            return [];
+        }
+
+        $cutoff = ($now ?? time()) - self::DEDUP_TTL_SECONDS;
+        $pruned = [];
+        foreach ($decoded as $id => $ts) {
+            if (is_string($id) && is_numeric($ts) && (int) $ts >= $cutoff) {
+                $pruned[$id] = (int) $ts;
+            }
+        }
+
+        return $pruned;
+    }
+
+    /**
+     * Atomically persist deduplication map.
+     *
+     * @param array<string, int> $seen
+     */
+    public static function saveDedupMap(array $seen, ?string $path = null): bool
+    {
+        $file = $path ?? self::defaultDedupPath();
+        $dir = dirname($file);
+        if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
+            return false;
+        }
+        $json = json_encode(array_slice($seen, -10000, null, true), JSON_UNESCAPED_SLASHES);
+        if (! is_string($json)) {
+            return false;
+        }
+        $tmp = $file.'.tmp.'.getmypid();
+        if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
+            return false;
+        }
+
+        return @rename($tmp, $file);
+    }
+
+    /**
+     * Extract normalized fields from either a Graylog HTTP Notification webhook payload
+     * or a `/api/events/search` event record.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{event_id: string, source: string, message: string, title: string, priority: int, device_id: int|null}
+     */
+    public static function normalizeWebhookEvent(array $payload): array
+    {
+        $ev = is_array($payload['event'] ?? null) ? $payload['event'] : $payload;
+        $fields = is_array($ev['fields'] ?? null) ? $ev['fields'] : [];
+
+        $eventId = trim((string) ($ev['id'] ?? $payload['event_id'] ?? ''));
+        $source = trim((string) ($ev['source'] ?? $fields['source'] ?? ''));
+        $title = trim((string) ($payload['event_definition_title'] ?? $ev['event_definition_title'] ?? 'Graylog Event'));
+        $message = trim((string) ($ev['message'] ?? $payload['message'] ?? $title));
+        $priority = (int) ($ev['priority'] ?? 2);
+
+        $rawDevId = $fields['librenms_device_id'] ?? $ev['librenms_device_id'] ?? null;
+        $deviceId = is_numeric($rawDevId) && (int) $rawDevId > 0 ? (int) $rawDevId : null;
+
+        if ($eventId === '' && ($source !== '' || $message !== '')) {
+            $eventId = 'hash_'.substr(sha1($source.'|'.$message.'|'.(string) ($ev['timestamp'] ?? '')), 0, 16);
+        }
+
+        return [
+            'event_id' => $eventId,
+            'source' => $source,
+            'message' => $message,
+            'title' => $title,
+            'priority' => $priority,
+            'device_id' => $deviceId,
+        ];
+    }
+
+    /**
+     * Ingest a single Graylog event into LibreNMS Eventlog idempotently.
+     *
+     * @param array<string, mixed> $payload
+     * @param array<string, Device>|null $sourceLookup Optional precomputed lowercase source => Device map
+     * @return array{ok: bool, status: string, event_id: string, device_id: int|null}
+     */
+    public function ingestSingleEvent(array $payload, ?array $sourceLookup = null, ?string $dedupPath = null): array
+    {
+        $norm = self::normalizeWebhookEvent($payload);
+        if ($norm['event_id'] === '') {
+            return ['ok' => false, 'status' => 'invalid_payload', 'event_id' => '', 'device_id' => null];
+        }
+
+        $seen = self::loadDedupMap($dedupPath);
+        if (self::isDuplicate($norm['event_id'], $seen)) {
+            return ['ok' => true, 'status' => 'duplicate_skipped', 'event_id' => $norm['event_id'], 'device_id' => $norm['device_id']];
+        }
+
+        $device = $this->resolveDevice($norm['device_id'], $norm['source'], $sourceLookup);
+        $deviceId = $device !== null ? (int) $device->device_id : null;
+
+        if (class_exists(Eventlog::class)) {
+            try {
+                $sev = match ($norm['priority']) {
+                    3 => Severity::Error,
+                    2 => Severity::Warning,
+                    default => Severity::Notice,
+                };
+                $logMsg = sprintf(
+                    '[Graylog %s] %s (%s)',
+                    $norm['event_id'],
+                    $norm['message'],
+                    $norm['source'] !== '' ? $norm['source'] : 'cluster'
+                );
+                Eventlog::log($logMsg, $device ?? $deviceId, 'graylog', $sev);
+            } catch (Throwable) {
+                // Non-fatal in standalone test contexts
+            }
+        }
+
+        $seen[$norm['event_id']] = time();
+        self::saveDedupMap($seen, $dedupPath);
+
+        return ['ok' => true, 'status' => 'ingested', 'event_id' => $norm['event_id'], 'device_id' => $deviceId];
+    }
+
+    /**
+     * Pull recent Graylog Events/Alerts and ingest new ones into LibreNMS Eventlog.
+     *
+     * @return array{ok: bool, ingested: int, duplicates: int, total: int, error: string|null}
+     */
+    public function ingestRecentFromGraylog(int $rangeSeconds = 900, int $limit = 50, ?string $dedupPath = null): array
+    {
+        $client = new GraylogClient();
+        if (! $client->isConfigured()) {
+            return ['ok' => false, 'ingested' => 0, 'duplicates' => 0, 'total' => 0, 'error' => 'Graylog 7 plugin is not configured.'];
+        }
+
+        $res = $client->searchEvents(max(60, min(86400, $rangeSeconds)), max(1, min(100, $limit)));
+        if (! empty($res['error'])) {
+            return ['ok' => false, 'ingested' => 0, 'duplicates' => 0, 'total' => 0, 'error' => $res['error']];
+        }
+
+        $sourceLookup = $this->buildSourceLookup();
+        $ingested = 0;
+        $duplicates = 0;
+        $events = $res['events'] ?? [];
+
+        foreach ($events as $evWrap) {
+            if (! is_array($evWrap)) {
+                continue;
+            }
+            $r = $this->ingestSingleEvent($evWrap, $sourceLookup, $dedupPath);
+            if ($r['status'] === 'ingested') {
+                $ingested++;
+            } elseif ($r['status'] === 'duplicate_skipped') {
+                $duplicates++;
+            }
+        }
+
+        return [
+            'ok' => true,
+            'ingested' => $ingested,
+            'duplicates' => $duplicates,
+            'total' => count($events),
+            'error' => null,
+        ];
+    }
+
+    /**
+     * @return array<string, Device>
+     */
+    private function buildSourceLookup(): array
+    {
+        if (! class_exists(Device::class)) {
+            return [];
+        }
+
+        $settings = SettingsStore::all();
+        $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
+        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+
+        $devices = Device::query()
+            ->where('disabled', 0)
+            ->select(['device_id', 'hostname', 'sysName', 'ip'])
+            ->get()
+            ->all();
+
+        $matches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny);
+        $lookup = [];
+        foreach ($devices as $dev) {
+            foreach ($matches[(int) $dev->device_id]['candidates'] ?? [] as $cand) {
+                $k = strtolower($cand);
+                if (! isset($lookup[$k])) {
+                    $lookup[$k] = $dev;
+                }
+            }
+        }
+
+        return $lookup;
+    }
+
+    /**
+     * @param array<string, Device>|null $sourceLookup
+     */
+    private function resolveDevice(?int $deviceId, string $source, ?array $sourceLookup): ?Device
+    {
+        if (! class_exists(Device::class)) {
+            return null;
+        }
+        if ($deviceId !== null && $deviceId > 0) {
+            return Device::query()->where('device_id', $deviceId)->first();
+        }
+        $key = strtolower(trim($source));
+        if ($key === '') {
+            return null;
+        }
+        $map = $sourceLookup ?? $this->buildSourceLookup();
+
+        return $map[$key] ?? null;
+    }
+}

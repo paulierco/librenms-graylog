@@ -5,12 +5,14 @@ declare(strict_types=1);
 require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/EventNormalizer.php';
+require_once __DIR__.'/../src/Services/EventIngestionService.php';
 require_once __DIR__.'/../src/Services/PatternAnalyzer.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
 require_once __DIR__.'/../src/Services/SourceInventoryStore.php';
 require_once __DIR__.'/../src/Services/GraylogDataService.php';
 
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
+use LibreNMS\Plugins\Graylog\Services\EventIngestionService;
 use LibreNMS\Plugins\Graylog\Services\EventNormalizer;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
@@ -405,5 +407,39 @@ $ignored = PatternAnalyzer::analyze([
     ['source' => 'sw2', 'level' => 4, 'timestamp' => '2026-12-08T10:01:00Z', 'message' => 'switch0-7 swlogd ipni dos WARN: DoS from 10.9.8.7/aa:bb:cc:dd:ee:ff on port 1/1/12'],
 ], [$h => 1], [$h]);
 check($ignored === [], 'PatternAnalyzer respects ignored pattern hashes');
+
+// 17. v0.8.0 Config change actor extraction & idempotent event ingestion
+$actor = EventNormalizer::extractConfigChangeActor('%SYS-5-CONFIG_I: Configured from ssh by network-admin (10.42.1.50)');
+check(
+    $actor['user'] === 'network-admin' && $actor['method'] === 'SSH' && $actor['source_ip'] === '10.42.1.50',
+    'extractConfigChangeActor extracts user, method, and source IP'
+);
+
+$normHook = EventIngestionService::normalizeWebhookEvent([
+    'event_definition_title' => 'BGP Session Down',
+    'event' => [
+        'id' => '01JGRAYLOGEVENT0001',
+        'source' => 'RO-CORE-01',
+        'message' => 'BGP peer 10.0.0.1 disconnected',
+        'priority' => 3,
+        'fields' => ['librenms_device_id' => 42],
+    ],
+]);
+check(
+    $normHook['event_id'] === '01JGRAYLOGEVENT0001' && $normHook['device_id'] === 42 && $normHook['priority'] === 3,
+    'normalizeWebhookEvent extracts event_id, priority, and librenms_device_id'
+);
+
+$tmpDedup = sys_get_temp_dir().'/librenms-graylog-dedup-test-'.getmypid().'.json';
+@unlink($tmpDedup);
+$ingester = new EventIngestionService();
+$first = $ingester->ingestSingleEvent([
+    'event' => ['id' => '01JGRAYLOGEVENT0001', 'source' => 'RO-CORE-01', 'message' => 'BGP down', 'priority' => 3],
+], [], $tmpDedup);
+$second = $ingester->ingestSingleEvent([
+    'event' => ['id' => '01JGRAYLOGEVENT0001', 'source' => 'RO-CORE-01', 'message' => 'BGP down', 'priority' => 3],
+], [], $tmpDedup);
+check($first['status'] === 'ingested' && $second['status'] === 'duplicate_skipped', 'EventIngestionService deduplicates Graylog events idempotently by event ID');
+@unlink($tmpDedup);
 
 echo "\nAll {$passed} unit assertions passed.\n";

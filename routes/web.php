@@ -5,8 +5,11 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Route;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogExplorerController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogHealthController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogIdentityController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogSettingsController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogWebhookController;
 
 Route::middleware(['web', 'auth'])->group(function (): void {
     // Native Device Tab route (distinct from LibreNMS built-in device.graylog under Logs)
@@ -26,6 +29,29 @@ Route::middleware(['web', 'auth'])->prefix('plugin/graylog')->name('graylog_plug
 
     Route::get('/explorer/search', [GraylogExplorerController::class, 'search'])
         ->name('explorer.search');
+
+    // Graylog Infrastructure Health Dashboard & JSON Metrics (admin / global-read)
+    Route::get('/health', [GraylogHealthController::class, 'index'])
+        ->name('health');
+
+    Route::get('/health/metrics', [GraylogHealthController::class, 'metrics'])
+        ->name('health.metrics');
+
+    // Device Identity Mapping UI (admin only)
+    Route::get('/identity', [GraylogIdentityController::class, 'index'])
+        ->name('identity');
+
+    Route::post('/identity/save', [GraylogIdentityController::class, 'save'])
+        ->name('identity.save');
+
+    Route::post('/identity/test', [GraylogIdentityController::class, 'test'])
+        ->name('identity.test');
+
+    Route::get('/identity/export', [GraylogIdentityController::class, 'exportCsv'])
+        ->name('identity.export');
+
+    Route::post('/identity/import', [GraylogIdentityController::class, 'importCsv'])
+        ->name('identity.import');
 
     // Device JSON search, unified incident timeline, histogram, export & optional read-write actions
     Route::get('/device/{device}/search', [GraylogDeviceController::class, 'search'])
@@ -63,3 +89,7 @@ Route::middleware(['web', 'auth'])->prefix('plugin/graylog')->name('graylog_plug
     Route::post('/settings/test', [GraylogSettingsController::class, 'testConnection'])
         ->name('settings.test');
 });
+
+// Authenticated Graylog HTTP Notification webhook receiver (requires GRAYLOG_PLUGIN_WEBHOOK_SECRET)
+Route::post('/plugin/graylog/webhook/events', [GraylogWebhookController::class, 'receive'])
+    ->name('graylog_plugin.webhook.events');

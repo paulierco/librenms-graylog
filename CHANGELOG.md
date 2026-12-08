@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 - 2026-12-08
+
+- **Device Identity Management UI (`/plugin/graylog/identity`):** Dedicated admin UI replacing manual JSON edits for `device_map`, featuring match status audit (`Explicit`, `Exact`, `IP Match`, `Ambiguous`, `Unmatched`), inline alias editor, live Graylog **Test** button, and bulk **CSV Import/Export**.
+- **Graylog Event & LibreNMS Alert Integration (`EventIngestionService`):**
+  - Added idempotent Artisan command **`php artisan graylog:ingest-events [--range=900] [--limit=50]`** that ingests Graylog Events/Alerts into LibreNMS `Eventlog` deduplicated by Graylog event ID (`storage/app/graylog-plugin/ingested-events.json`).
+  - Added fail-closed authenticated webhook receiver **`POST /plugin/graylog/webhook/events`** (requires `GRAYLOG_PLUGIN_WEBHOOK_SECRET` via `X-Graylog-Webhook-Secret` or `Authorization: Bearer`).
+- **Graylog Infrastructure Health Dashboard (`/plugin/graylog/health` & `/plugin/graylog/health/metrics`):** Monitors cluster nodes, incoming msg/s throughput, message journal utilization, input/process/output buffers, OpenSearch/Elasticsearch cluster status, and indexing failures, plus a JSON metrics endpoint for LibreNMS/Prometheus scraping.
+- **Configuration Change Investigation & Oxidized Correlation:** Extracts administrator username, access method (`SSH`/`Console`/`HTTPS`/`NETCONF`), and source IP from config-change logs and correlates subsequent LibreNMS alerts within +30m on the Unified Incident Timeline.
+- **Cross-Plugin Ecosystem Bridge (`PluginBridge`):** Dynamically discovers installed sibling plugins (**Oxidized**, **Akvorado**, **Semaphore**, **WebSSH**, **Nautobot**, **MTR**, **AI**) and renders contextual **Investigate in…** shortcuts on the Device Graylog tab.
+
 ## 0.7.0 - 2026-12-08
 
 - **Global Network Log Explorer (`/plugin/graylog/explorer`):** Cross-device log investigation strictly scoped to the viewer's authorized LibreNMS devices, with filters for **Location**, **Vendor / OS**, **Device Group**, **Normalized Network Event**, **Time Range**, **Severity**, and validated **Lucene Query**, mapping every result back to its LibreNMS device.

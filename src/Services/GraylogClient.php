@@ -392,6 +392,139 @@ final class GraylogClient
     }
 
     /**
+     * Collect Graylog 7 infrastructure health metrics (nodes, throughput, journal,
+     * buffers, OpenSearch/Elasticsearch cluster health, and indexing failures).
+     *
+     * @return array<string, mixed>
+     */
+    public function clusterHealth(): array
+    {
+        if (! $this->isConfigured()) {
+            return ['ok' => false, 'status' => 'unavailable', 'error' => 'Graylog is not configured.'];
+        }
+
+        $safeGet = function (string $path): array {
+            try {
+                $res = $this->readRequest()->get($path);
+                if (! $res->successful()) {
+                    return ['ok' => false, 'data' => [], 'error' => 'HTTP '.$res->status()];
+                }
+                $json = $res->json();
+
+                return is_array($json)
+                    ? ['ok' => true, 'data' => $json, 'error' => null]
+                    : ['ok' => false, 'data' => [], 'error' => 'Invalid JSON'];
+            } catch (Throwable $e) {
+                return ['ok' => false, 'data' => [], 'error' => $e->getMessage()];
+            }
+        };
+
+        $clusterRes = $safeGet('/api/cluster');
+        $throughputRes = $safeGet('/api/system/throughput');
+        $journalRes = $safeGet('/api/system/journal');
+        $buffersRes = $safeGet('/api/system/buffers');
+        $indexerRes = $safeGet('/api/system/indexer/cluster/health');
+        $failuresRes = $safeGet('/api/system/indexer/failures/count');
+
+        if (! $clusterRes['ok'] && ! $throughputRes['ok'] && ! $journalRes['ok']) {
+            return [
+                'ok' => false,
+                'status' => 'unavailable',
+                'error' => $clusterRes['error'] ?? $throughputRes['error'] ?? 'Graylog unreachable',
+                'nodes' => [],
+            ];
+        }
+
+        $nodes = [];
+        foreach ($clusterRes['data'] as $nodeId => $nodeInfo) {
+            if (! is_array($nodeInfo)) {
+                continue;
+            }
+            $nodes[] = [
+                'id' => (string) $nodeId,
+                'hostname' => (string) ($nodeInfo['hostname'] ?? $nodeId),
+                'version' => (string) ($nodeInfo['version'] ?? ''),
+                'is_processing' => (bool) ($nodeInfo['is_processing'] ?? false),
+                'lifecycle' => (string) ($nodeInfo['lifecycle'] ?? 'unknown'),
+                'lb_status' => (string) ($nodeInfo['lb_status'] ?? 'unknown'),
+            ];
+        }
+
+        $throughput = (int) ($throughputRes['data']['throughput'] ?? 0);
+
+        $j = $journalRes['data'];
+        $jMaxSize = max(1, (int) ($j['journal_config']['max_size'] ?? 0));
+        $jCurSize = (int) ($j['journal_size'] ?? 0);
+        $jUncommitted = (int) ($j['uncommitted_journal_entries'] ?? 0);
+        $jUtilPct = $jMaxSize > 1 ? min(100, (int) round(($jCurSize / $jMaxSize) * 100)) : 0;
+
+        $b = $buffersRes['data']['buffers'] ?? $buffersRes['data'];
+        $bufPct = static function (array $bufs, string $key): int {
+            $raw = $bufs[$key]['utilization_percentage'] ?? null;
+            if (is_numeric($raw)) {
+                return min(100, max(0, (int) round((float) $raw)));
+            }
+            $size = (int) ($bufs[$key]['size'] ?? 0);
+            $util = (int) ($bufs[$key]['utilization'] ?? 0);
+
+            return $size > 0 ? min(100, (int) round(($util / $size) * 100)) : 0;
+        };
+
+        $inputBufPct = is_array($b) ? $bufPct($b, 'input') : 0;
+        $processBufPct = is_array($b) ? $bufPct($b, 'process') : 0;
+        $outputBufPct = is_array($b) ? $bufPct($b, 'output') : 0;
+
+        $indexerStatus = strtolower((string) ($indexerRes['data']['status'] ?? 'unknown'));
+        $indexFailures = (int) ($failuresRes['data']['count'] ?? 0);
+
+        $degradedReasons = [];
+        if ($indexerStatus === 'red' || $indexerStatus === 'yellow') {
+            $degradedReasons[] = "Indexer cluster status is {$indexerStatus}";
+        }
+        if ($jUtilPct >= 70) {
+            $degradedReasons[] = "Journal utilization high ({$jUtilPct}%)";
+        }
+        if ($processBufPct >= 80 || $outputBufPct >= 80) {
+            $degradedReasons[] = 'Buffer utilization high';
+        }
+        if ($indexFailures > 0) {
+            $degradedReasons[] = "{$indexFailures} indexing failure(s)";
+        }
+        foreach ($nodes as $n) {
+            if (! $n['is_processing'] || strtolower($n['lifecycle']) !== 'running') {
+                $degradedReasons[] = "Node {$n['hostname']} lifecycle={$n['lifecycle']}";
+            }
+        }
+
+        return [
+            'ok' => true,
+            'status' => $degradedReasons === [] ? 'healthy' : 'degraded',
+            'degraded_reasons' => $degradedReasons,
+            'throughput_per_sec' => $throughput,
+            'nodes_total' => count($nodes),
+            'nodes_running' => count(array_filter($nodes, static fn (array $n): bool => $n['is_processing'] && strtolower($n['lifecycle']) === 'running')),
+            'nodes' => $nodes,
+            'journal' => [
+                'enabled' => (bool) ($j['enabled'] ?? false),
+                'uncommitted_entries' => $jUncommitted,
+                'utilization_pct' => $jUtilPct,
+                'size_bytes' => $jCurSize,
+                'max_bytes' => $jMaxSize,
+            ],
+            'buffers' => [
+                'input_pct' => $inputBufPct,
+                'process_pct' => $processBufPct,
+                'output_pct' => $outputBufPct,
+            ],
+            'indexer' => [
+                'status' => $indexerStatus,
+                'failures' => $indexFailures,
+            ],
+            'error' => null,
+        ];
+    }
+
+    /**
      * List Graylog streams (`GET /api/streams`).
      *
      * @return array{streams: array<int, array<string, mixed>>, error: string|null}

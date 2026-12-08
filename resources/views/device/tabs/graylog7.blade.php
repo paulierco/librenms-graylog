@@ -193,6 +193,17 @@
         {{-- Dynamic Subsystem Facet Chips (Click to focus, × to exclude) --}}
         <div class="gl-sub-bar" id="gl-sub-bar" style="display: none;"></div>
 
+        @if (! empty($pluginLinks))
+            <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 11px;">
+                <span class="text-muted"><i class="fa fa-plug" aria-hidden="true"></i> Investigate in:</span>
+                @foreach ($pluginLinks as $pl)
+                    <a href="{{ $pl['url'] }}" class="btn btn-default btn-xs" title="{{ $pl['description'] }}">
+                        <i class="fa {{ $pl['icon'] }}" aria-hidden="true"></i> {{ $pl['label'] }}
+                    </a>
+                @endforeach
+            </div>
+        @endif
+
         <div id="gl-error-box" class="alert alert-danger" style="display: none;"></div>
 
         {{-- Severity-Stacked Volume Histogram --}}
@@ -677,11 +688,23 @@
                     var cls = 'gl-tl-item' + (ev.severity === 'danger' ? ' gl-tl-danger' : (ev.severity === 'warning' ? ' gl-tl-warning' : (ev.severity === 'success' ? ' gl-tl-success' : '')));
                     var badgeHtml = ev.badge ? ' <span class="gl-ev-tag">' + esc(ev.badge) + '</span>' : '';
                     var ifHtml = ev.interface ? ' <code style="font-size:11px;">' + esc(ev.interface) + '</code>' : '';
+                    var actorHtml = '';
+                    if (ev.actor && (ev.actor.user || ev.actor.method || ev.actor.source_ip)) {
+                        var aParts = [];
+                        if (ev.actor.user) aParts.push('User: ' + ev.actor.user);
+                        if (ev.actor.method) aParts.push(ev.actor.method);
+                        if (ev.actor.source_ip) aParts.push(ev.actor.source_ip);
+                        actorHtml = '<div style="font-size:11px;margin-top:2px;" class="text-info">' + esc(aParts.join(' · ')) + '</div>';
+                    }
+                    var alertFollowHtml = (ev.alerts_after && ev.alerts_after > 0)
+                        ? '<div style="font-size:11px;margin-top:2px;" class="text-warning"><strong>' + ev.alerts_after + ' alert(s) followed this config change within 30m</strong></div>'
+                        : '';
                     return '<div class="' + cls + '">' +
                         '<div style="font-size:11px;" class="text-muted">' +
                             '<strong>' + esc(ev.timestamp) + '</strong> · <span class="label label-default">' + esc(ev.source_label) + '</span>' + badgeHtml + ifHtml +
                         '</div>' +
                         '<div style="font-weight:600;margin-top:2px;">' + esc(ev.title) + '</div>' +
+                        actorHtml + alertFollowHtml +
                         '<div class="gl-msg-cell" style="margin-top:2px;">' + esc(ev.message) + '</div>' +
                     '</div>';
                 }).join('');

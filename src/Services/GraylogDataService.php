@@ -109,6 +109,7 @@ final class GraylogDataService
             'streams' => $streams,
             'streamsError' => $streamsError,
             'devicePorts' => $devicePorts,
+            'pluginLinks' => class_exists(PluginBridge::class) ? PluginBridge::deviceLinks($device) : [],
             'selectedPortId' => (int) $request->query('port_id', 0),
             'initialQuery' => trim((string) $request->query('q', '')),
             'defaultRange' => max(300, min(2592000, $defaultRange)),
@@ -1841,17 +1842,22 @@ final class GraylogDataService
                         $ts = strtotime((string) ($row['timestamp'] ?? '')) ?: 0;
                         $lvl = $row['level'] ?? null;
                         $sev = (is_int($lvl) && $lvl <= 3) ? 'danger' : ((is_int($lvl) && $lvl === 4) ? 'warning' : 'info');
+                        $normEv = $row['normalized_event'] ?? null;
+                        $actor = ($normEv === 'system.config.changed')
+                            ? EventNormalizer::extractConfigChangeActor((string) ($row['message'] ?? ''), is_array($row['fields'] ?? null) ? $row['fields'] : [])
+                            : null;
                         $timeline[] = [
                             'ts' => $ts,
                             'timestamp' => (string) ($row['timestamp'] ?? ''),
                             'source_type' => 'graylog',
                             'source_label' => 'Graylog',
                             'severity' => $sev,
-                            'title' => $row['normalized_event']
-                                ? (EventNormalizer::catalog()[$row['normalized_event']]['label'] ?? $row['normalized_event'])
+                            'title' => $normEv
+                                ? (EventNormalizer::catalog()[$normEv]['label'] ?? $normEv)
                                 : ($row['subsystem'] !== '' ? $row['subsystem'] : ($row['level_name'] ?? 'Syslog')),
-                            'badge' => $row['normalized_event'] ?: ($row['subsystem'] ?: null),
+                            'badge' => $normEv ?: ($row['subsystem'] ?: null),
                             'interface' => $row['interface'] ?? null,
+                            'actor' => $actor,
                             'message' => (string) ($row['message'] ?? ''),
                         ];
                         $counts['graylog']++;
@@ -1937,6 +1943,27 @@ final class GraylogDataService
                 // Ignore if eventlog table unavailable
             }
         }
+
+        // Correlate subsequent LibreNMS alerts within +30m of any configuration change event (Section 8).
+        $alertTimestamps = [];
+        foreach ($timeline as $ev) {
+            if (($ev['source_type'] ?? '') === 'alert' && ($ev['severity'] ?? '') === 'danger') {
+                $alertTimestamps[] = (int) $ev['ts'];
+            }
+        }
+        foreach ($timeline as &$ev) {
+            if (($ev['badge'] ?? '') === 'system.config.changed') {
+                $cfgTs = (int) $ev['ts'];
+                $followed = 0;
+                foreach ($alertTimestamps as $aTs) {
+                    if ($aTs >= $cfgTs && $aTs <= ($cfgTs + 1800)) {
+                        $followed++;
+                    }
+                }
+                $ev['alerts_after'] = $followed;
+            }
+        }
+        unset($ev);
 
         usort($timeline, static fn (array $a, array $b): int => $b['ts'] <=> $a['ts']);
 

@@ -35,6 +35,16 @@
             <a href="{{ route('graylog_plugin.explorer') }}" class="btn btn-primary btn-sm" style="margin-left: 6px;">
                 <i class="fa fa-search" aria-hidden="true"></i> Log Explorer
             </a>
+            @if (! empty($canViewGlobal))
+                <a href="{{ route('graylog_plugin.health') }}" class="btn btn-default btn-sm" style="margin-left: 4px;" title="Graylog Infrastructure Health">
+                    <i class="fa fa-heartbeat" aria-hidden="true"></i> Health
+                </a>
+            @endif
+            @if ($isAdmin)
+                <a href="{{ route('graylog_plugin.identity') }}" class="btn btn-default btn-sm" style="margin-left: 4px;" title="Device Source Identity Mapping">
+                    <i class="fa fa-id-card-o" aria-hidden="true"></i> Identity
+                </a>
+            @endif
             <a href="{{ route('graylog_plugin.overview', ['range' => $range, 'refresh' => '1']) }}"
                class="btn btn-default btn-sm" style="margin-left: 4px;">
                 <i class="fa fa-refresh" aria-hidden="true"></i> Refresh

@@ -8,6 +8,7 @@ use App\View\Components\Device\PageTabs;
 use Illuminate\Support\ServiceProvider;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use LibreNMS\Plugins\Graylog\Console\IngestEventsCommand;
 use LibreNMS\Plugins\Graylog\Console\SyncInventoryCommand;
 use LibreNMS\Plugins\Graylog\Hooks\GraylogMenu;
 use LibreNMS\Plugins\Graylog\Tabs\GraylogTab;
@@ -41,6 +42,7 @@ final class GraylogServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 SyncInventoryCommand::class,
+                IngestEventsCommand::class,
             ]);
         }
     }

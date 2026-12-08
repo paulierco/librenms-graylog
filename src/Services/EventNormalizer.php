@@ -298,4 +298,57 @@ final class EventNormalizer
             default => 'Configure UDP/TCP 514 syslog forwarding to <GRAYLOG_IP> and verify source hostname/IP matches LibreNMS.',
         };
     }
+
+    /**
+     * Extract administrator username, access method, and source IP from a
+     * configuration-change syslog message (Cisco, Juniper, ALE, Fortinet, Aruba, Linux).
+     *
+     * @param array<string, mixed> $fields
+     * @return array{user: string|null, method: string|null, source_ip: string|null}
+     */
+    public static function extractConfigChangeActor(string $message, array $fields = []): array
+    {
+        $user = null;
+        foreach (['user', 'username', 'admin', 'actor'] as $f) {
+            $v = trim((string) ($fields[$f] ?? ''));
+            if ($v !== '' && $v !== '-') {
+                $user = $v;
+                break;
+            }
+        }
+        if ($user === null) {
+            if (preg_match('/\b(?:by|user|username|admin|from\s+user)\s+["\']?([A-Za-z0-9._@-]{2,48})["\']?/i', $message, $m) === 1) {
+                $candidate = $m[1];
+                if (! in_array(strtolower($candidate), ['console', 'vty0', 'vty1', 'ssh', 'https', 'http', 'snmp', 'system', 'unknown'], true)) {
+                    $user = $candidate;
+                }
+            }
+        }
+
+        $method = null;
+        if (preg_match('/\b(ssh|https|http|netconf|restconf|console|vty\d*|telnet|snmp|gui|web|api)\b/i', $message, $m) === 1) {
+            $rawM = strtoupper($m[1]);
+            $method = str_starts_with($rawM, 'VTY') ? 'SSH/VTY' : $rawM;
+        }
+
+        $sourceIp = null;
+        foreach (['srcip', 'client_ip', 'remote_ip', 'source_ip'] as $f) {
+            $v = trim((string) ($fields[$f] ?? ''));
+            if ($v !== '' && filter_var($v, FILTER_VALIDATE_IP) !== false) {
+                $sourceIp = $v;
+                break;
+            }
+        }
+        if ($sourceIp === null && preg_match('/\b((?:\d{1,3}\.){3}\d{1,3})\b/', $message, $m) === 1) {
+            if (filter_var($m[1], FILTER_VALIDATE_IP) !== false) {
+                $sourceIp = $m[1];
+            }
+        }
+
+        return [
+            'user' => $user,
+            'method' => $method,
+            'source_ip' => $sourceIp,
+        ];
+    }
 }
