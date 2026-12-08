@@ -17,6 +17,10 @@ use Throwable;
  */
 final class GraylogDataService
 {
+    public const LIVE_GLOBAL_LIMIT = 2000;
+    public const BATCH_CANDIDATE_CHUNK = 120;
+    public const LIVE_SUPPLEMENT_MAX_CANDIDATES = 1200;
+
     public function __construct(private readonly ?GraylogClient $client = null)
     {
     }
@@ -183,6 +187,13 @@ final class GraylogDataService
             'streams' => [],
             'inputs' => [],
             'events' => [],
+            'inventoryMeta' => [
+                'mode' => 'live',
+                'synced_at_iso' => null,
+                'age_seconds' => null,
+                'truncated' => false,
+                'sources_indexed' => 0,
+            ],
             'totals' => [
                 'authorized_devices' => 0,
                 'active_logging_devices' => 0,
@@ -210,52 +221,14 @@ final class GraylogDataService
             return Cache::remember($key, $cacheTtl, $fn);
         };
 
-        $sourcesAgg = $fetch("graylog_plugin:agg:sources:{$range}:{$sourceField}", static fn (): array => $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, 500));
-        $errorsAgg = $fetch("graylog_plugin:agg:errors:{$range}:{$sourceField}", static fn (): array => $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, 500));
-        $eventsRes = $fetch("graylog_plugin:events:{$range}", static fn (): array => $api->searchEvents($range, 20));
-        $streamsRes = $canViewGlobal ? $fetch('graylog_plugin:streams', static fn (): array => $api->listStreams()) : ['streams' => [], 'error' => null];
-        $inputsRes = $canViewGlobal ? $fetch('graylog_plugin:inputs', static fn (): array => $api->listInputs()) : ['inputs' => [], 'error' => null];
-
-        foreach (['sources' => $sourcesAgg, 'errors' => $errorsAgg, 'streams' => $streamsRes, 'inputs' => $inputsRes, 'events' => $eventsRes] as $label => $res) {
-            if (! empty($res['error'])) {
-                $base['errors'][] = ucfirst($label).': '.$res['error'];
-            }
-        }
-
-        $base['streams'] = $canViewGlobal ? ($streamsRes['streams'] ?? []) : [];
-        $base['inputs'] = $canViewGlobal ? ($inputsRes['inputs'] ?? []) : [];
-
-        // Index Graylog counts by lowercase source key.
-        $sourceCounts = [];
-        foreach ($sourcesAgg['rows'] ?? [] as $row) {
-            $src = trim((string) ($row[$sourceField] ?? ''));
-            if ($src === '') {
-                continue;
-            }
-            $cnt = (int) ($row['count'] ?? 0);
-            $sourceCounts[strtolower($src)] = ['source' => $src, 'count' => $cnt];
-        }
-
-        $errorCounts = [];
-        foreach ($errorsAgg['rows'] ?? [] as $row) {
-            $src = trim((string) ($row[$sourceField] ?? ''));
-            if ($src === '') {
-                continue;
-            }
-            $errorCounts[strtolower($src)] = (int) ($row['count'] ?? 0);
-        }
-
-        // Load authorized LibreNMS devices and correlate with Graylog sources.
+        // Load authorized LibreNMS devices and precompute source candidates.
         $devices = $this->authorizedDevices($user);
         $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
         $matchAny = (bool) ($settings['match_any_address'] ?? true);
 
-        $matchedSourceKeys = [];
+        $deviceCandidates = [];
+        $allAuthorizedCandidates = [];
         $authorizedCandidateKeys = [];
-        $topDevices = [];
-        $silentDevices = [];
-        $totalMessages = 0;
-        $totalErrors = 0;
 
         foreach ($devices as $device) {
             $candidates = DeviceMatcher::candidatesFromArray([
@@ -264,6 +237,140 @@ final class GraylogDataService
                 'sysName' => (string) ($device->sysName ?? ''),
                 'ip' => (string) ($device->ip ?? ''),
             ], $deviceMap, $matchAny);
+            $deviceCandidates[$device->device_id] = $candidates;
+
+            foreach ($candidates as $cand) {
+                $k = strtolower($cand);
+                if (! isset($authorizedCandidateKeys[$k])) {
+                    $authorizedCandidateKeys[$k] = true;
+                    $allAuthorizedCandidates[] = $cand;
+                }
+            }
+        }
+
+        $sourceCounts = [];
+        $errorCounts = [];
+        $inventoryTruncated = false;
+        $inventoryMode = 'live';
+        $syncedAtIso = null;
+        $ageSeconds = null;
+
+        $cachedInventory = ! $refresh ? SourceInventoryStore::read($range) : null;
+        if (
+            is_array($cachedInventory)
+            && ((string) ($cachedInventory['source_field'] ?? 'source')) === $sourceField
+        ) {
+            $sourceCounts = is_array($cachedInventory['sources'] ?? null) ? $cachedInventory['sources'] : [];
+            $errorCounts = is_array($cachedInventory['errors'] ?? null) ? $cachedInventory['errors'] : [];
+            $inventoryTruncated = ! empty($cachedInventory['truncated']);
+            $inventoryMode = 'cached';
+            $syncedAtIso = isset($cachedInventory['synced_at_iso']) ? (string) $cachedInventory['synced_at_iso'] : null;
+            $ageSeconds = isset($cachedInventory['age_seconds']) ? (int) $cachedInventory['age_seconds'] : 0;
+        } elseif (! $canViewGlobal) {
+            // Restricted users never run global '*' source aggregation; query only their authorized device candidates in batches.
+            $userId = (int) ($user->user_id ?? $user->getKey() ?? 0);
+            $batchInput = $allAuthorizedCandidates;
+            if (count($batchInput) > self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                $batchInput = array_slice($batchInput, 0, self::LIVE_SUPPLEMENT_MAX_CANDIDATES);
+                $inventoryTruncated = true;
+            }
+            $batched = $fetch(
+                "graylog_plugin:agg:user:{$userId}:{$range}:{$sourceField}",
+                fn (): array => $this->aggregateCandidatesInBatches($batchInput, $range, $sourceField, $streamsFilter)
+            );
+            $sourceCounts = $batched['sources'] ?? [];
+            $errorCounts = $batched['errors'] ?? [];
+            foreach ($batched['api_errors'] ?? [] as $apiErr) {
+                $base['errors'][] = $apiErr;
+            }
+        } else {
+            // Admin / global-read live query: fetch top LIVE_GLOBAL_LIMIT sources, then supplement unmatched known devices if capped.
+            $sourcesAgg = $fetch(
+                "graylog_plugin:agg:sources:{$range}:{$sourceField}:".self::LIVE_GLOBAL_LIMIT,
+                static fn (): array => $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, self::LIVE_GLOBAL_LIMIT)
+            );
+            $errorsAgg = $fetch(
+                "graylog_plugin:agg:errors:{$range}:{$sourceField}:".self::LIVE_GLOBAL_LIMIT,
+                static fn (): array => $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, self::LIVE_GLOBAL_LIMIT)
+            );
+
+            foreach (['sources' => $sourcesAgg, 'errors' => $errorsAgg] as $label => $res) {
+                if (! empty($res['error'])) {
+                    $base['errors'][] = ucfirst($label).': '.$res['error'];
+                }
+            }
+
+            foreach ($sourcesAgg['rows'] ?? [] as $row) {
+                $src = trim((string) ($row[$sourceField] ?? ''));
+                if ($src === '') {
+                    continue;
+                }
+                $sourceCounts[strtolower($src)] = ['source' => $src, 'count' => (int) ($row['count'] ?? 0)];
+            }
+
+            foreach ($errorsAgg['rows'] ?? [] as $row) {
+                $src = trim((string) ($row[$sourceField] ?? ''));
+                if ($src === '') {
+                    continue;
+                }
+                $errorCounts[strtolower($src)] = (int) ($row['count'] ?? 0);
+            }
+
+            if (count($sourcesAgg['rows'] ?? []) >= self::LIVE_GLOBAL_LIMIT) {
+                $inventoryTruncated = true;
+                $missingCandidates = [];
+                foreach ($devices as $device) {
+                    $cands = $deviceCandidates[$device->device_id] ?? [];
+                    $matched = false;
+                    foreach ($cands as $c) {
+                        if (isset($sourceCounts[strtolower($c)])) {
+                            $matched = true;
+                            break;
+                        }
+                    }
+                    if (! $matched) {
+                        foreach ($cands as $c) {
+                            $missingCandidates[] = $c;
+                        }
+                    }
+                }
+
+                if ($missingCandidates !== [] && count($missingCandidates) <= self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                    $supp = $this->aggregateCandidatesInBatches($missingCandidates, $range, $sourceField, $streamsFilter);
+                    foreach ($supp['sources'] as $k => $info) {
+                        $sourceCounts[$k] = $info;
+                    }
+                    foreach ($supp['errors'] as $k => $cnt) {
+                        $errorCounts[$k] = $cnt;
+                    }
+                    foreach ($supp['api_errors'] as $apiErr) {
+                        $base['errors'][] = $apiErr;
+                    }
+                }
+            }
+        }
+
+        $eventsRes = $fetch("graylog_plugin:events:{$range}", static fn (): array => $api->searchEvents($range, 20));
+        $streamsRes = $canViewGlobal ? $fetch('graylog_plugin:streams', static fn (): array => $api->listStreams()) : ['streams' => [], 'error' => null];
+        $inputsRes = $canViewGlobal ? $fetch('graylog_plugin:inputs', static fn (): array => $api->listInputs()) : ['inputs' => [], 'error' => null];
+
+        foreach (['streams' => $streamsRes, 'inputs' => $inputsRes, 'events' => $eventsRes] as $label => $res) {
+            if (! empty($res['error'])) {
+                $base['errors'][] = ucfirst($label).': '.$res['error'];
+            }
+        }
+
+        $base['streams'] = $canViewGlobal ? ($streamsRes['streams'] ?? []) : [];
+        $base['inputs'] = $canViewGlobal ? ($inputsRes['inputs'] ?? []) : [];
+
+        $matchedSourceKeys = [];
+        $topDevices = [];
+        $silentDevices = [];
+        $totalMessages = 0;
+        $totalErrors = 0;
+
+        foreach ($devices as $device) {
+            $candidates = $deviceCandidates[$device->device_id] ?? [];
 
             $devMessages = 0;
             $devErrors = 0;
@@ -271,11 +378,10 @@ final class GraylogDataService
 
             foreach ($candidates as $cand) {
                 $k = strtolower($cand);
-                $authorizedCandidateKeys[$k] = true;
                 if (isset($sourceCounts[$k])) {
-                    $devMessages += $sourceCounts[$k]['count'];
-                    $devErrors += $errorCounts[$k] ?? 0;
-                    $matchedSources[] = $sourceCounts[$k]['source'];
+                    $devMessages += (int) ($sourceCounts[$k]['count'] ?? 0);
+                    $devErrors += (int) ($errorCounts[$k] ?? 0);
+                    $matchedSources[] = (string) ($sourceCounts[$k]['source'] ?? $cand);
                     $matchedSourceKeys[$k] = true;
                 }
             }
@@ -305,9 +411,9 @@ final class GraylogDataService
             foreach ($sourceCounts as $k => $info) {
                 if (! isset($matchedSourceKeys[$k])) {
                     $shadowSources[] = [
-                        'source' => $info['source'],
-                        'messages' => $info['count'],
-                        'errors' => $errorCounts[$k] ?? 0,
+                        'source' => (string) ($info['source'] ?? $k),
+                        'messages' => (int) ($info['count'] ?? 0),
+                        'errors' => (int) ($errorCounts[$k] ?? 0),
                     ];
                 }
             }
@@ -330,6 +436,13 @@ final class GraylogDataService
             }));
         }
 
+        $base['inventoryMeta'] = [
+            'mode' => $inventoryMode,
+            'synced_at_iso' => $syncedAtIso,
+            'age_seconds' => $ageSeconds,
+            'truncated' => $inventoryTruncated,
+            'sources_indexed' => count($sourceCounts),
+        ];
         $base['topDevices'] = $topDevices;
         $base['silentDevices'] = $silentDevices;
         $base['shadowSources'] = $shadowSources;
@@ -343,6 +456,220 @@ final class GraylogDataService
         ];
 
         return $base;
+    }
+
+    /**
+     * Deduplicate (case-insensitively) and chunk source candidates into batches
+     * suitable for Graylog `source:(...)` aggregation queries.
+     *
+     * @param array<int, string> $candidates
+     * @return array<int, array<int, string>>
+     */
+    public static function chunkCandidates(array $candidates, int $chunkSize = self::BATCH_CANDIDATE_CHUNK): array
+    {
+        $size = max(1, $chunkSize);
+        $seen = [];
+        $unique = [];
+
+        foreach ($candidates as $cand) {
+            $clean = trim($cand);
+            if ($clean === '') {
+                continue;
+            }
+            $key = strtolower($clean);
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $unique[] = $clean;
+        }
+
+        if ($unique === []) {
+            return [];
+        }
+
+        return array_chunk($unique, $size);
+    }
+
+    /**
+     * Query Graylog aggregate counts and error counts for a list of known device source
+     * candidates in batches so large fleets are never truncated by top-N bucket caps.
+     *
+     * @param array<int, string> $candidates
+     * @param array<int, string> $streamsFilter
+     * @return array{sources: array<string, array{source: string, count: int}>, errors: array<string, int>, api_errors: array<int, string>}
+     */
+    public function aggregateCandidatesInBatches(
+        array $candidates,
+        int $range,
+        string $sourceField,
+        array $streamsFilter = [],
+        int $chunkSize = self::BATCH_CANDIDATE_CHUNK
+    ): array {
+        $api = $this->api();
+        $sources = [];
+        $errors = [];
+        $apiErrors = [];
+
+        foreach (self::chunkCandidates($candidates, $chunkSize) as $chunk) {
+            $clause = DeviceMatcher::buildDeviceQuery($chunk, $sourceField, false);
+            if ($clause === '') {
+                continue;
+            }
+
+            $limit = max(500, count($chunk) * 2);
+            $agg = $api->aggregate($clause, $range, [$sourceField], ['count'], $streamsFilter, $limit);
+            if (! empty($agg['error'])) {
+                $apiErrors[] = 'Batched sources: '.$agg['error'];
+            } else {
+                foreach ($agg['rows'] ?? [] as $row) {
+                    $src = trim((string) ($row[$sourceField] ?? ''));
+                    if ($src === '') {
+                        continue;
+                    }
+                    $sources[strtolower($src)] = ['source' => $src, 'count' => (int) ($row['count'] ?? 0)];
+                }
+            }
+
+            $errAgg = $api->aggregate('('.$clause.') AND level:<=3', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+            if (! empty($errAgg['error'])) {
+                $apiErrors[] = 'Batched errors: '.$errAgg['error'];
+            } else {
+                foreach ($errAgg['rows'] ?? [] as $row) {
+                    $src = trim((string) ($row[$sourceField] ?? ''));
+                    if ($src === '') {
+                        continue;
+                    }
+                    $errors[strtolower($src)] = (int) ($row['count'] ?? 0);
+                }
+            }
+        }
+
+        return [
+            'sources' => $sources,
+            'errors' => $errors,
+            'api_errors' => array_values(array_unique($apiErrors)),
+        ];
+    }
+
+    /**
+     * Background sync job (called by `php artisan graylog:sync-inventory`) that populates
+     * the local cached source inventory across all enabled LibreNMS devices + top global sources.
+     *
+     * @return array<string, mixed>
+     */
+    public function syncSourceInventory(int $rangeSeconds = 3600, int $globalLimit = 5000, ?string $storePath = null): array
+    {
+        $api = $this->api();
+        if (! $api->isConfigured()) {
+            return [
+                'ok' => false,
+                'error' => 'Graylog 7 plugin is not configured yet.',
+            ];
+        }
+
+        $settings = SettingsStore::all();
+        $range = max(300, min(604800, $rangeSeconds));
+        $limit = max(500, min(10000, $globalLimit));
+        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $streamsFilter = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
+        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+
+        $errors = [];
+        $sourceCounts = [];
+        $errorCounts = [];
+
+        $globalSources = $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+        if (! empty($globalSources['error'])) {
+            $errors[] = 'Global sources: '.$globalSources['error'];
+        }
+        foreach ($globalSources['rows'] ?? [] as $row) {
+            $src = trim((string) ($row[$sourceField] ?? ''));
+            if ($src === '') {
+                continue;
+            }
+            $sourceCounts[strtolower($src)] = ['source' => $src, 'count' => (int) ($row['count'] ?? 0)];
+        }
+
+        $globalErrors = $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+        if (! empty($globalErrors['error'])) {
+            $errors[] = 'Global errors: '.$globalErrors['error'];
+        }
+        foreach ($globalErrors['rows'] ?? [] as $row) {
+            $src = trim((string) ($row[$sourceField] ?? ''));
+            if ($src === '') {
+                continue;
+            }
+            $errorCounts[strtolower($src)] = (int) ($row['count'] ?? 0);
+        }
+
+        $truncated = count($globalSources['rows'] ?? []) >= $limit;
+
+        // Exhaustively check all enabled LibreNMS devices not yet matched in the global pass.
+        $devices = [];
+        if (class_exists(Device::class)) {
+            $devices = Device::query()
+                ->where('disabled', 0)
+                ->select(['device_id', 'hostname', 'sysName', 'ip'])
+                ->orderBy('hostname')
+                ->get()
+                ->all();
+        }
+
+        $unmatchedCandidates = [];
+        foreach ($devices as $device) {
+            $cands = DeviceMatcher::candidatesFromArray([
+                'device_id' => $device->device_id,
+                'hostname' => (string) $device->hostname,
+                'sysName' => (string) ($device->sysName ?? ''),
+                'ip' => (string) ($device->ip ?? ''),
+            ], $deviceMap, $matchAny);
+
+            $matched = false;
+            foreach ($cands as $c) {
+                if (isset($sourceCounts[strtolower($c)])) {
+                    $matched = true;
+                    break;
+                }
+            }
+
+            if (! $matched) {
+                foreach ($cands as $c) {
+                    $unmatchedCandidates[] = $c;
+                }
+            }
+        }
+
+        if ($unmatchedCandidates !== []) {
+            $batched = $this->aggregateCandidatesInBatches($unmatchedCandidates, $range, $sourceField, $streamsFilter);
+            foreach ($batched['sources'] as $k => $info) {
+                $sourceCounts[$k] = $info;
+            }
+            foreach ($batched['errors'] as $k => $cnt) {
+                $errorCounts[$k] = $cnt;
+            }
+            foreach ($batched['api_errors'] as $err) {
+                $errors[] = $err;
+            }
+        }
+
+        $written = SourceInventoryStore::write($range, $sourceField, $sourceCounts, $errorCounts, $truncated, $storePath);
+        if (! $written) {
+            $errors[] = 'Failed to write source inventory file to '.($storePath ?? SourceInventoryStore::defaultPath());
+        }
+
+        return [
+            'ok' => $written && $errors === [],
+            'written' => $written,
+            'range' => $range,
+            'devices_total' => count($devices),
+            'sources_indexed' => count($sourceCounts),
+            'batched_candidates' => count($unmatchedCandidates),
+            'truncated' => $truncated,
+            'path' => $storePath ?? SourceInventoryStore::defaultPath(),
+            'errors' => $errors,
+        ];
     }
 
     /**

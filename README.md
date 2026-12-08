@@ -25,10 +25,11 @@ A native LibreNMS plugin for **Graylog 7.x** log investigation, structured field
 - **Exports & Deep Links:** Download filtered results as **CSV** (including extracted `subsystem` and cleaned `fields_json`) or **JSON**, or jump directly into Graylog 7 via **Open in Graylog ↗** preserving the exact query, stream, and time window.
 
 ### Fleet Overview (`Overview → Plugins → Graylog — Overview`)
-- Strictly scoped to the viewer's authorized LibreNMS devices.
-- **KPI Strip & Top Noisy Devices:** Authorized devices, actively logging count, silent devices, shadow sources, matched message totals, and error (`level <= 3`) leaderboard linking directly to each device's **Graylog** tab.
+- **Strict RBAC & Fail-Closed Scoping:** Strictly scoped to the viewer's authorized LibreNMS devices via `Device::hasAccess($user)`. Restricted users only query their authorized devices (never global `*` aggregations) and cannot see global Shadow Sources, Streams, Inputs, or unauthorized device Events.
+- **Large-Fleet Scalability (1,000–10,000+ Devices):** Supports batched device-scoped aggregation and a local cached source inventory (`php artisan graylog:sync-inventory`) so devices outside Graylog's top-N bucket cap are never falsely marked silent.
+- **KPI Strip & Top Noisy Devices:** Authorized devices, actively logging count, silent devices, shadow sources (admin / `global-read` only), matched message totals, and error (`level <= 3`) leaderboard linking directly to each device's **Graylog** tab.
 - **Silent Devices Audit:** Identifies active LibreNMS devices sending `0` logs in the selected window.
-- **Shadow Sources:** Identifies active Graylog sources that do not match any LibreNMS device.
+- **Shadow Sources (Admin / Global-Read):** Identifies active Graylog sources that do not match any LibreNMS device.
 - **Streams, Inputs & Recent Events / Alerts:** Live status of Graylog streams, inputs (with admin Pause/Resume and Start/Stop controls in `read_write` mode), and recent Graylog 7 Events/Alerts.
 
 ### In-Browser Settings UI (`/plugin/graylog/settings`)
@@ -48,11 +49,26 @@ Requires LibreNMS 26.x+ with Composer plugins and PHP 8.2+. Run as the `librenms
 
 ```bash
 composer config --global repositories.librenms-graylog '{"type":"vcs","url":"https://github.com/paulierco/librenms-graylog.git","no-api":true}'
-./lnms plugin:add community/librenms-graylog 0.3.1
+./lnms plugin:add community/librenms-graylog 0.4.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **graylog** in LibreNMS under **Plugins → Plugin Admin**, then configure it at **Overview → Plugins → Graylog — Overview → Settings** (or via `/opt/librenms/.env`).
+
+### Large-Fleet Cached Source Inventory (Optional, Recommended for 1,000+ Devices)
+
+For large deployments (1,000–10,000+ devices), schedule the background inventory sync so Fleet Overview loads instantaneously and exhaustively audits every enabled LibreNMS device without hitting Graylog's per-request aggregation bucket cap:
+
+```cron
+# /etc/cron.d/librenms-graylog (run as librenms user every 5 minutes)
+*/5 * * * * librenms /usr/bin/php /opt/librenms/artisan graylog:sync-inventory --range=3600 --limit=5000 >/dev/null 2>&1
+```
+
+You can also run it manually at any time:
+
+```bash
+php /opt/librenms/artisan graylog:sync-inventory --range=3600
+```
 
 ## Configuration (`/opt/librenms/.env`, optional fallback)
 

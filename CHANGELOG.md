@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 - 2026-12-08
+
+- **Scalability (P1 — 1,000–10,000+ Device Fleets):**
+  - Added local cached source inventory (`SourceInventoryStore`, stored at `storage/app/graylog-plugin/source-inventory.json`) populated by a new Artisan command **`php artisan graylog:sync-inventory`** (`--range=3600 --limit=5000`) for instant, exhaustive Fleet Overview audits across thousands of devices.
+  - Added **batched device-scoped aggregation** (`GraylogDataService::aggregateCandidatesInBatches()`) so devices outside Graylog's top-N bucket cap are queried in targeted batches and never falsely marked as silent.
+  - Raised `GraylogClient::aggregate()` bucket cap from `500` to `10,000` (live admin overview defaults to `2,000` with automatic batched supplementation for unmatched devices).
+  - Added a **Cached Inventory** freshness badge and a **Large-fleet truncation notice** to the Fleet Overview UI.
+- **Security Hardening (P0):**
+  - Restricted (non-admin / non-`global-read`) users now run device-scoped batched aggregations directly against their authorized devices instead of global `*` source aggregations, and the **Shadow Sources** KPI card and panel are hidden from restricted users.
+
 ## 0.3.1 - 2026-12-08
 
 - **Security (P0):** Fix fail-open device authorization in `GraylogDataService::authorizedDevices()` by invoking LibreNMS's `Device::hasAccess($user)` Eloquent scope directly (instead of checking `method_exists($query, 'hasAccess')`, which returns `false` on dynamic Eloquent scopes) and strictly failing closed (`[]`) when `$user` is null or authorization fails.

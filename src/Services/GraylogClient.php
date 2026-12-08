@@ -227,7 +227,7 @@ final class GraylogClient
         $qsParts = [
             'query='.rawurlencode(trim($query) !== '' ? trim($query) : '*'),
             'timerange='.max(60, $relativeSeconds),
-            'limit='.max(1, min(500, $limit)),
+            'limit='.max(1, min(10000, $limit)),
         ];
 
         foreach ($groups as $g) {

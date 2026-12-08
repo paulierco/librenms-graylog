@@ -5,12 +5,14 @@ declare(strict_types=1);
 require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
+require_once __DIR__.'/../src/Services/SourceInventoryStore.php';
 require_once __DIR__.'/../src/Services/GraylogDataService.php';
 
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
+use LibreNMS\Plugins\Graylog\Services\SourceInventoryStore;
 
 $passed = 0;
 function check(bool $cond, string $label): void
@@ -192,5 +194,33 @@ check($sevAgg['error'] === 2 && $sevAgg['warning'] === 15 && $sevAgg['info'] ===
 $svc = new GraylogDataService();
 check($svc->authorizedDevices(null) === [], 'authorizedDevices(null) fails closed');
 check(GraylogDataService::canViewGlobalFleet(null) === false, 'canViewGlobalFleet(null) fails closed');
+
+// 10. v0.4.0 Local cached SourceInventoryStore & batched candidate chunking
+$chunks = GraylogDataService::chunkCandidates(['SW1', 'sw1', '  ', 'SW2', 'SW3', 'SW4', 'SW5'], 2);
+check(count($chunks) === 3 && $chunks[0] === ['SW1', 'SW2'] && $chunks[2] === ['SW5'], 'chunkCandidates deduplicates case-insensitively and chunks cleanly');
+
+$tmpInv = sys_get_temp_dir().'/librenms-graylog-test-inv-'.getmypid().'.json';
+@unlink($tmpInv);
+check(SourceInventoryStore::read(3600, 900, $tmpInv) === null, 'SourceInventoryStore::read returns null when file missing');
+$wrote = SourceInventoryStore::write(
+    3600,
+    'source',
+    ['ro-core-01' => ['source' => 'RO-CORE-01', 'count' => 420]],
+    ['ro-core-01' => 5],
+    false,
+    $tmpInv
+);
+check($wrote === true, 'SourceInventoryStore::write atomically persists inventory JSON');
+$loaded = SourceInventoryStore::read(3600, 900, $tmpInv);
+check(
+    is_array($loaded)
+        && ($loaded['sources']['ro-core-01']['count'] ?? 0) === 420
+        && ($loaded['errors']['ro-core-01'] ?? 0) === 5
+        && ($loaded['truncated'] ?? true) === false,
+    'SourceInventoryStore::read loads matching range inventory'
+);
+check(SourceInventoryStore::read(86400, 900, $tmpInv) === null, 'SourceInventoryStore::read returns null on range mismatch');
+check(SourceInventoryStore::read(3600, -1, $tmpInv) === null, 'SourceInventoryStore::read returns null when expired');
+@unlink($tmpInv);
 
 echo "\nAll {$passed} unit assertions passed.\n";

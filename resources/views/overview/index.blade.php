@@ -13,6 +13,16 @@
                 @else
                     <span class="label label-info" style="font-size: 11px; vertical-align: middle;">Read-Only</span>
                 @endif
+                @php
+                    $invMode = $inventoryMeta['mode'] ?? 'live';
+                    $invAge = $inventoryMeta['age_seconds'] ?? null;
+                    $invTruncated = ! empty($inventoryMeta['truncated']);
+                @endphp
+                @if ($configured && $invMode === 'cached')
+                    <span class="label label-success" style="font-size: 11px; vertical-align: middle;" title="Synced at {{ $inventoryMeta['synced_at_iso'] ?? '' }}">
+                        Cached Inventory{{ $invAge !== null ? ' · '.max(0, (int) floor($invAge / 60)).'m ago' : '' }}
+                    </span>
+                @endif
             </h3>
         </div>
         <div class="col-md-6 text-right" style="padding-top: 6px;">
@@ -58,6 +68,15 @@
             </div>
         @endif
 
+        @if (! empty($inventoryMeta['truncated']))
+            <div class="alert alert-info">
+                <strong>Large-fleet notice:</strong> Graylog returned the maximum per-request bucket cap for this window, so some low-volume or shadow sources may be omitted in live mode.
+                @if ($isAdmin)
+                    Schedule <code>php artisan graylog:sync-inventory --range={{ $range }}</code> via cron (e.g. every 5–10 minutes) for fast, exhaustive fleet audits across 1,000–10,000+ devices.
+                @endif
+            </div>
+        @endif
+
         <div id="gl-fleet-feedback" class="alert" style="display: none;"></div>
 
         {{-- KPI Summary Strip --}}
@@ -86,6 +105,7 @@
                     </div>
                 </div>
             </div>
+            @if (! empty($canViewGlobal))
             <div class="col-xs-6 col-sm-4 col-md-2">
                 <div class="panel panel-default text-center" style="margin-bottom: 8px;">
                     <div class="panel-body" style="padding: 10px;">
@@ -94,6 +114,7 @@
                     </div>
                 </div>
             </div>
+            @endif
             <div class="col-xs-6 col-sm-4 col-md-2">
                 <div class="panel panel-default text-center" style="margin-bottom: 8px;">
                     <div class="panel-body" style="padding: 10px;">
