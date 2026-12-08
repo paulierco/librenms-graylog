@@ -874,13 +874,30 @@
         }
     }
 
-    function loadLogs() {
+    var activeController = null;
+    var inFlight = false;
+
+    function loadLogs(isAutoRefresh) {
+        if (isAutoRefresh && inFlight) {
+            return;
+        }
+        if (activeController && typeof activeController.abort === 'function') {
+            activeController.abort();
+        }
+        activeController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        inFlight = true;
+
         syncShareUrl();
         updateExportLinks();
         errBox.style.display = 'none';
-        tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">Querying Graylog 7…</td></tr>';
+        if (!isAutoRefresh) {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">Querying Graylog 7…</td></tr>';
+        }
 
-        fetch(searchUrl + '?' + buildParams().toString(), { headers: { 'Accept': 'application/json' } })
+        var fetchOpts = { headers: { 'Accept': 'application/json' } };
+        if (activeController) fetchOpts.signal = activeController.signal;
+
+        fetch(searchUrl + '?' + buildParams().toString(), fetchOpts)
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 if (!data.ok && data.error) {
@@ -914,9 +931,13 @@
                 }
             })
             .catch(function (err) {
+                if (err && err.name === 'AbortError') return;
                 errBox.style.display = 'block';
                 errBox.textContent = 'Request failed: ' + err.message;
                 tbody.innerHTML = '';
+            })
+            .finally(function () {
+                inFlight = false;
             });
     }
 
@@ -1185,7 +1206,7 @@
     document.getElementById('gl-autorefresh').addEventListener('change', function (e) {
         if (state.timer) { clearInterval(state.timer); state.timer = null; }
         var sec = parseInt(e.target.value, 10);
-        if (sec > 0) { state.timer = setInterval(loadLogs, sec * 1000); }
+        if (sec > 0) { state.timer = setInterval(function () { loadLogs(true); }, sec * 1000); }
     });
 
     var ruleForm = document.getElementById('gl-rule-form');

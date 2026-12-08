@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Graylog\Console;
 
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 
 /**
@@ -28,7 +29,19 @@ final class SyncInventoryCommand extends Command
 
         $this->info("Syncing Graylog 7 source inventory (range={$range}s, global limit={$limit})...");
 
-        $result = $service->syncSourceInventory($range, $limit);
+        $locked = CacheManager::withLock('sync_inventory', 300, static fn (): array => CacheManager::withConcurrencyLimit('scheduled', static fn (): array => $service->syncSourceInventory($range, $limit), 300));
+        if (! $locked['acquired']) {
+            $this->warn('Another graylog:sync-inventory process holds the distributed lock. Skipping overlapping run.');
+
+            return self::SUCCESS;
+        }
+        $slot = $locked['result'];
+        if (is_array($slot) && empty($slot['acquired'])) {
+            $this->warn('Scheduled concurrency limit reached. Skipping run.');
+
+            return self::SUCCESS;
+        }
+        $result = is_array($slot) ? ($slot['result'] ?? []) : [];
 
         if (! empty($result['error'])) {
             $this->error((string) $result['error']);

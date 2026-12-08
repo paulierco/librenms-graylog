@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 - 2026-12-08
+
+- **Redis-Aware Caching & Epoch Invalidation (`CacheManager`):** Added `CacheManager` supporting `GRAYLOG_PLUGIN_CACHE_STORE=redis`, epoch-based instant invalidation across all web/poller nodes on Settings or Identity saves, distributed locking (`withLock()`) for `graylog:sync-inventory` and `graylog:ingest-events`, and separate concurrency limits (`GRAYLOG_PLUGIN_MAX_INTERACTIVE_CONCURRENCY` / `GRAYLOG_PLUGIN_MAX_SCHEDULED_CONCURRENCY`).
+- **Multiple Graylog Servers (`ServerRegistry`):** Added optional regional/site multi-server routing via `GRAYLOG_PLUGIN_SERVERS` JSON with independent credentials, URLs, TLS settings, and `location_ids`.
+- **Auto-Refresh Concurrency Protection:** Added `AbortController` + in-flight request guard in the Device Graylog tab so auto-refresh ticks never stack concurrent queries.
+- **Scaling Guide:** Added `docs/architecture-scaling.md` documenting Redis, distributed locking, concurrency limits, and multi-server setup.
+
 ## 1.0.0 - 2026-12-08
 
 - **Absolute Date/Time Picker & Histogram Click-to-Zoom:** Added a custom `from` / `to` UTC date/time selector on the Device Graylog tab and made every histogram bar clickable to zoom directly into that bucket's exact `[start_iso, end_iso]` window.

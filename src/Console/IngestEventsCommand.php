@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Graylog\Console;
 
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\EventIngestionService;
 
 /**
@@ -23,7 +24,13 @@ final class IngestEventsCommand extends Command
         $range = (int) $this->option('range');
         $limit = (int) $this->option('limit');
 
-        $res = $service->ingestRecentFromGraylog($range, $limit);
+        $locked = CacheManager::withLock('ingest_events', 180, static fn (): array => $service->ingestRecentFromGraylog($range, $limit));
+        if (! $locked['acquired']) {
+            $this->warn('Another graylog:ingest-events process holds the distributed lock. Skipping overlapping run.');
+
+            return self::SUCCESS;
+        }
+        $res = $locked['result'];
         if (! $res['ok']) {
             $this->error((string) ($res['error'] ?? 'Failed to ingest Graylog events.'));
 

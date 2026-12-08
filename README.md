@@ -45,7 +45,7 @@ Requires LibreNMS 26.x+ with Composer plugins and PHP 8.2+. Run as the `librenms
 
 ```bash
 composer config --global repositories.librenms-graylog '{"type":"vcs","url":"https://github.com/paulierco/librenms-graylog.git","no-api":true}'
-./lnms plugin:add community/librenms-graylog 1.0.0
+./lnms plugin:add community/librenms-graylog 1.1.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 

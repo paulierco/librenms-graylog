@@ -11,6 +11,7 @@ use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
+use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
@@ -80,6 +81,7 @@ final class GraylogSettingsController extends Controller
             'custom_filters' => (array) ($validated['custom_filters'] ?? []),
         ]);
 
+        CacheManager::invalidateAll();
         Cache::forget('graylog_plugin:streams');
         Cache::forget('graylog_plugin:inputs');
 

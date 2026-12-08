@@ -12,6 +12,7 @@ use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
+use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
@@ -132,6 +133,9 @@ final class GraylogIdentityController extends Controller
 
         $json = $map === [] ? '{}' : (json_encode($map, JSON_UNESCAPED_SLASHES) ?: '{}');
         $ok = SettingsStore::save(['device_map' => $json]);
+        if ($ok) {
+            CacheManager::invalidateAll();
+        }
 
         return response()->json(['ok' => $ok, 'device_id' => $deviceId, 'mapped' => $map[$deviceId] ?? null]);
     }
@@ -237,6 +241,7 @@ final class GraylogIdentityController extends Controller
         }
 
         SettingsStore::save(['device_map' => json_encode($map, JSON_UNESCAPED_SLASHES) ?: '{}']);
+        CacheManager::invalidateAll();
 
         return redirect()
             ->route('graylog_plugin.identity')

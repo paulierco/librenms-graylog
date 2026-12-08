@@ -36,9 +36,16 @@ final class GraylogDataService
     {
     }
 
-    private function api(): GraylogClient
+    private function api(?Device $device = null): GraylogClient
     {
-        return $this->client ?? new GraylogClient();
+        if ($this->client !== null) {
+            return $this->client;
+        }
+        if ($device !== null && class_exists(ServerRegistry::class)) {
+            return ServerRegistry::clientForDevice($device);
+        }
+
+        return new GraylogClient();
     }
 
     /**
@@ -49,7 +56,7 @@ final class GraylogDataService
     public function deviceTabPayload(Device $device, Request $request): array
     {
         $settings = SettingsStore::all();
-        $api = $this->api();
+        $api = $this->api($device);
         $matchInfo = DeviceMatcher::matchDevice($device);
         $candidates = $matchInfo['candidates'];
         $sourceField = (string) ($settings['source_field'] ?? 'source');
@@ -62,7 +69,7 @@ final class GraylogDataService
             $cacheTtl = (int) ($settings['cache_ttl'] ?? 30);
             $fp = self::cacheFingerprint($api->baseUrl(), self::parseStreamList((string) ($settings['default_streams'] ?? '')), $sourceField);
             $streamResult = $cacheTtl > 0
-                ? Cache::remember("graylog_plugin:{$fp}:streams", $cacheTtl, static fn (): array => $api->listStreams())
+                ? CacheManager::remember("{$fp}:streams", $cacheTtl, static fn (): array => $api->listStreams())
                 : $api->listStreams();
             $streams = $streamResult['streams'] ?? [];
             $streamsError = $streamResult['error'] ?? null;
@@ -137,7 +144,7 @@ final class GraylogDataService
      */
     public function searchForDevice(Device $device, Request $request): array
     {
-        $api = $this->api();
+        $api = $this->api($device);
         if (! $api->isConfigured()) {
             return [
                 'ok' => false,
@@ -387,12 +394,7 @@ final class GraylogDataService
         $fp = self::cacheFingerprint($api->baseUrl(), $streamsFilter, $sourceField);
 
         $fetch = static function (string $key, callable $fn) use ($cacheTtl, $fp): mixed {
-            $scopedKey = "graylog_plugin:{$fp}:{$key}";
-            if ($cacheTtl <= 0) {
-                return $fn();
-            }
-
-            return Cache::remember($scopedKey, $cacheTtl, $fn);
+            return CacheManager::remember("{$fp}:{$key}", $cacheTtl, $fn);
         };
 
         // Load authorized LibreNMS devices and resolve canonical source candidates (including discovered IPv4/IPv6 + duplicate alias suppression).

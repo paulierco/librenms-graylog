@@ -3,22 +3,26 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/../src/Services/SettingsStore.php';
+require_once __DIR__.'/../src/Services/CacheManager.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/EventNormalizer.php';
 require_once __DIR__.'/../src/Services/EventIngestionService.php';
 require_once __DIR__.'/../src/Services/AiEvidenceService.php';
 require_once __DIR__.'/../src/Services/PatternAnalyzer.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
+require_once __DIR__.'/../src/Services/ServerRegistry.php';
 require_once __DIR__.'/../src/Services/SourceInventoryStore.php';
 require_once __DIR__.'/../src/Services/GraylogDataService.php';
 
 use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
+use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\EventIngestionService;
 use LibreNMS\Plugins\Graylog\Services\EventNormalizer;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 use LibreNMS\Plugins\Graylog\Services\PatternAnalyzer;
+use LibreNMS\Plugins\Graylog\Services\ServerRegistry;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Services\SourceInventoryStore;
 
@@ -482,5 +486,20 @@ check(
         && count($synth['recommended_checks']) >= 1,
     'synthesizeDeterministically separates timestamped evidence, hypotheses, and read-only checks'
 );
+
+// 19. v1.1.0 CacheManager epoch scoping & ServerRegistry multi-server routing
+check(str_starts_with(CacheManager::scopedKey('foo'), 'glp:e'), 'CacheManager::scopedKey prefixes keys with epoch');
+$lockRun = CacheManager::withLock('unit_test', 10, static fn (): string => 'ok');
+check($lockRun['acquired'] === true && $lockRun['result'] === 'ok', 'CacheManager::withLock executes callback safely without Laravel');
+
+$srvJson = json_encode([
+    ['id' => 'eu', 'name' => 'EU Graylog', 'url' => 'https://gl-eu.local:9000/api/', 'token' => 'tok-eu', 'location_ids' => [1, 2]],
+    ['id' => 'us', 'name' => 'US Graylog', 'url' => 'https://gl-us.local:9000/', 'token' => 'tok-us', 'location_ids' => [3]],
+    ['id' => 'bad', 'url' => 'https://missing-token.local:9000'],
+]);
+$profs = ServerRegistry::profiles($srvJson ?: '');
+check(count($profs) === 2 && $profs[0]['url'] === 'https://gl-eu.local:9000' && $profs[1]['id'] === 'us', 'ServerRegistry parses valid multi-server profiles and skips incomplete ones');
+$foundUs = ServerRegistry::findById('us', $srvJson ?: '');
+check($foundUs !== null && $foundUs['location_ids'] === [3], 'ServerRegistry::findById locates regional server profile');
 
 echo "\nAll {$passed} unit assertions passed.\n";
