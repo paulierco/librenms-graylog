@@ -101,7 +101,11 @@
                 <div class="panel panel-default text-center" style="margin-bottom: 8px;">
                     <div class="panel-body" style="padding: 10px;">
                         <div class="text-muted" style="font-size: 11px;">Silent Devices</div>
-                        <div class="{{ $totals['silent_devices'] > 0 ? 'text-warning' : 'text-muted' }}" style="font-size: 22px; font-weight: 600;">{{ number_format($totals['silent_devices']) }}</div>
+                        @if (($auditStatus ?? 'ok') === 'graylog_unavailable')
+                            <div class="text-danger" style="font-size: 22px; font-weight: 600;" title="Graylog unavailable — devices are not classified as silent">&mdash;</div>
+                        @else
+                            <div class="{{ $totals['silent_devices'] > 0 ? 'text-warning' : 'text-muted' }}" style="font-size: 22px; font-weight: 600;">{{ number_format($totals['silent_devices']) }}</div>
+                        @endif
                     </div>
                 </div>
             </div>
@@ -185,36 +189,83 @@
                 <div class="panel panel-default">
                     <div class="panel-heading">
                         <strong>Silent Devices (0 logs in window)</strong>
-                        <span class="badge pull-right">{{ count($silentDevices) }}</span>
+                        <span class="badge pull-right">{{ ($auditStatus ?? 'ok') === 'graylog_unavailable' ? '—' : count($silentDevices) }}</span>
                     </div>
-                    <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
+                    @if (($auditStatus ?? 'ok') === 'graylog_unavailable')
+                        <div class="panel-body text-danger" style="font-size: 12px;">
+                            <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
+                            <strong>Graylog unavailable:</strong> Source aggregation failed, so devices are <em>not</em> classified as silent.
+                        </div>
+                    @else
+                        <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
+                            <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                                <thead>
+                                    <tr>
+                                        <th>Device</th>
+                                        <th>OS</th>
+                                        <th>IP</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @forelse (array_slice($silentDevices, 0, 50) as $sItem)
+                                        @php
+                                            $sDev = $sItem['device'];
+                                        @endphp
+                                        <tr>
+                                            <td>
+                                                <a href="{{ route('device.graylog7', ['device' => $sDev->device_id]) }}">{{ $sDev->hostname }}</a>
+                                            </td>
+                                            <td>{{ $sDev->os ?? '' }}</td>
+                                            <td><code>{{ $sDev->ip ?? '' }}</code></td>
+                                        </tr>
+                                    @empty
+                                        <tr>
+                                            <td colspan="3" class="text-center {{ ! empty($unknownDevices) ? 'text-muted' : 'text-success' }}">
+                                                {{ ! empty($unknownDevices) ? 'No confirmed silent devices (see Unclassified Devices below).' : 'All authorized devices are logging!' }}
+                                            </td>
+                                        </tr>
+                                    @endforelse
+                                </tbody>
+                            </table>
+                        </div>
+                    @endif
+                </div>
+
+                @if (! empty($unknownDevices))
+                <div class="panel panel-warning">
+                    <div class="panel-heading">
+                        <strong>Unclassified / Unknown State Devices</strong>
+                        <span class="badge pull-right">{{ count($unknownDevices) }}</span>
+                    </div>
+                    <div class="table-responsive" style="max-height: 220px; overflow-y: auto;">
                         <table class="table table-condensed table-hover" style="margin-bottom: 0;">
                             <thead>
                                 <tr>
                                     <th>Device</th>
-                                    <th>OS</th>
-                                    <th>IP</th>
+                                    <th>State</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                @forelse (array_slice($silentDevices, 0, 50) as $sItem)
+                                @foreach (array_slice($unknownDevices, 0, 50) as $uItem)
                                     @php
-                                        $sDev = $sItem['device'];
+                                        $uDev = $uItem['device'];
+                                        $uState = $uItem['audit_state'] ?? 'unknown';
+                                        $uLabel = $uItem['audit_label'] ?? 'Unknown state';
                                     @endphp
                                     <tr>
                                         <td>
-                                            <a href="{{ route('device.graylog7', ['device' => $sDev->device_id]) }}">{{ $sDev->hostname }}</a>
+                                            <a href="{{ route('device.graylog7', ['device' => $uDev->device_id]) }}">{{ $uDev->hostname }}</a>
                                         </td>
-                                        <td>{{ $sDev->os ?? '' }}</td>
-                                        <td><code>{{ $sDev->ip ?? '' }}</code></td>
+                                        <td>
+                                            <span class="label {{ $uState === 'graylog_unavailable' ? 'label-danger' : 'label-warning' }}">{{ $uLabel }}</span>
+                                        </td>
                                     </tr>
-                                @empty
-                                    <tr><td colspan="3" class="text-success text-center">All authorized devices are logging!</td></tr>
-                                @endforelse
+                                @endforeach
                             </tbody>
                         </table>
                     </div>
                 </div>
+                @endif
 
                 @if (! empty($canViewGlobal))
                 <div class="panel panel-default">

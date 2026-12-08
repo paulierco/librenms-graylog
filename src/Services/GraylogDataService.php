@@ -21,6 +21,14 @@ final class GraylogDataService
     public const BATCH_CANDIDATE_CHUNK = 120;
     public const LIVE_SUPPLEMENT_MAX_CANDIDATES = 1200;
 
+    public const AUDIT_ACTIVE = 'active';
+    public const AUDIT_SILENT = 'silent';
+    public const AUDIT_GRAYLOG_UNAVAILABLE = 'graylog_unavailable';
+    public const AUDIT_INCOMPLETE_RESULTS = 'incomplete_results';
+    public const AUDIT_MAPPING_MISSING = 'mapping_missing';
+    public const AUDIT_PERMISSION_DENIED = 'permission_denied';
+    public const AUDIT_UNKNOWN = 'unknown';
+
     public function __construct(private readonly ?GraylogClient $client = null)
     {
     }
@@ -251,10 +259,12 @@ final class GraylogDataService
             'publicUrl' => $this->publicBaseUrl(),
             'topDevices' => [],
             'silentDevices' => [],
+            'unknownDevices' => [],
             'shadowSources' => [],
             'streams' => [],
             'inputs' => [],
             'events' => [],
+            'auditStatus' => $user === null ? self::AUDIT_PERMISSION_DENIED : self::AUDIT_UNKNOWN,
             'inventoryMeta' => [
                 'mode' => 'live',
                 'synced_at_iso' => null,
@@ -266,6 +276,7 @@ final class GraylogDataService
                 'authorized_devices' => 0,
                 'active_logging_devices' => 0,
                 'silent_devices' => 0,
+                'unknown_devices' => 0,
                 'shadow_sources' => 0,
                 'total_messages' => 0,
                 'total_errors' => 0,
@@ -316,6 +327,8 @@ final class GraylogDataService
         $sourceCounts = [];
         $errorCounts = [];
         $inventoryTruncated = false;
+        $sourceCollectionFailed = false;
+        $incompleteAudit = false;
         $inventoryMode = 'live';
         $syncedAtIso = null;
         $ageSeconds = null;
@@ -338,6 +351,7 @@ final class GraylogDataService
             if (count($batchInput) > self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
                 $batchInput = array_slice($batchInput, 0, self::LIVE_SUPPLEMENT_MAX_CANDIDATES);
                 $inventoryTruncated = true;
+                $incompleteAudit = true;
             }
             $batched = $fetch(
                 "graylog_plugin:agg:user:{$userId}:{$range}:{$sourceField}:".($matchAny ? '1' : '0'),
@@ -345,8 +359,11 @@ final class GraylogDataService
             );
             $sourceCounts = $batched['sources'] ?? [];
             $errorCounts = $batched['errors'] ?? [];
-            foreach ($batched['api_errors'] ?? [] as $apiErr) {
-                $base['errors'][] = $apiErr;
+            if (! empty($batched['api_errors'])) {
+                $sourceCollectionFailed = true;
+                foreach ($batched['api_errors'] as $apiErr) {
+                    $base['errors'][] = $apiErr;
+                }
             }
         } else {
             // Admin / global-read live query: fetch top LIVE_GLOBAL_LIMIT sources, then supplement unmatched known devices if capped.
@@ -359,10 +376,12 @@ final class GraylogDataService
                 static fn (): array => $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, self::LIVE_GLOBAL_LIMIT)
             );
 
-            foreach (['sources' => $sourcesAgg, 'errors' => $errorsAgg] as $label => $res) {
-                if (! empty($res['error'])) {
-                    $base['errors'][] = ucfirst($label).': '.$res['error'];
-                }
+            if (! empty($sourcesAgg['error'])) {
+                $sourceCollectionFailed = true;
+                $base['errors'][] = 'Sources: '.$sourcesAgg['error'];
+            }
+            if (! empty($errorsAgg['error'])) {
+                $base['errors'][] = 'Errors: '.$errorsAgg['error'];
             }
 
             foreach ($sourcesAgg['rows'] ?? [] as $row) {
@@ -381,59 +400,71 @@ final class GraylogDataService
                 $errorCounts[strtolower($src)] = (int) ($row['count'] ?? 0);
             }
 
-            if (count($sourcesAgg['rows'] ?? []) >= self::LIVE_GLOBAL_LIMIT) {
+            if (! $sourceCollectionFailed && count($sourcesAgg['rows'] ?? []) >= self::LIVE_GLOBAL_LIMIT) {
                 $inventoryTruncated = true;
+                $incompleteAudit = true;
             }
 
             // Supplement unmatched known devices (on sourceField if truncated, and on gl2_remote_ip when match_any_address is enabled).
-            $missingCandidates = [];
-            $missingIpCandidates = [];
-            foreach ($devices as $device) {
-                $cands = $deviceCandidates[(int) $device->device_id] ?? [];
-                $matched = false;
-                foreach ($cands as $c) {
-                    if (isset($sourceCounts[strtolower($c)])) {
-                        $matched = true;
-                        break;
-                    }
-                }
-                if (! $matched) {
+            if (! $sourceCollectionFailed) {
+                $missingCandidates = [];
+                $missingIpCandidates = [];
+                foreach ($devices as $device) {
+                    $cands = $deviceCandidates[(int) $device->device_id] ?? [];
+                    $matched = false;
                     foreach ($cands as $c) {
-                        if ($inventoryTruncated) {
-                            $missingCandidates[] = $c;
+                        if (isset($sourceCounts[strtolower($c)])) {
+                            $matched = true;
+                            break;
                         }
-                        if ($matchAny && $sourceField !== 'gl2_remote_ip' && filter_var($c, FILTER_VALIDATE_IP) !== false) {
-                            $missingIpCandidates[] = $c;
+                    }
+                    if (! $matched) {
+                        foreach ($cands as $c) {
+                            if ($inventoryTruncated) {
+                                $missingCandidates[] = $c;
+                            }
+                            if ($matchAny && $sourceField !== 'gl2_remote_ip' && filter_var($c, FILTER_VALIDATE_IP) !== false) {
+                                $missingIpCandidates[] = $c;
+                            }
                         }
                     }
                 }
-            }
 
-            if ($inventoryTruncated && $missingCandidates !== [] && count($missingCandidates) <= self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
-                $supp = $this->aggregateCandidatesInBatches($missingCandidates, $range, $sourceField, $streamsFilter, self::BATCH_CANDIDATE_CHUNK, $matchAny);
-                foreach ($supp['sources'] as $k => $info) {
-                    $sourceCounts[$k] = $info;
-                }
-                foreach ($supp['errors'] as $k => $cnt) {
-                    $errorCounts[$k] = $cnt;
-                }
-                foreach ($supp['api_errors'] as $apiErr) {
-                    $base['errors'][] = $apiErr;
-                }
-            } elseif (! $inventoryTruncated && $missingIpCandidates !== [] && count($missingIpCandidates) <= self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
-                $suppIp = $this->aggregateCandidatesInBatches($missingIpCandidates, $range, 'gl2_remote_ip', $streamsFilter, self::BATCH_CANDIDATE_CHUNK, false);
-                foreach ($suppIp['sources'] as $k => $info) {
-                    if (! isset($sourceCounts[$k])) {
+                if ($inventoryTruncated && $missingCandidates !== [] && count($missingCandidates) <= self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                    $supp = $this->aggregateCandidatesInBatches($missingCandidates, $range, $sourceField, $streamsFilter, self::BATCH_CANDIDATE_CHUNK, $matchAny);
+                    foreach ($supp['sources'] as $k => $info) {
                         $sourceCounts[$k] = $info;
                     }
-                }
-                foreach ($suppIp['errors'] as $k => $cnt) {
-                    if (! isset($errorCounts[$k])) {
+                    foreach ($supp['errors'] as $k => $cnt) {
                         $errorCounts[$k] = $cnt;
                     }
-                }
-                foreach ($suppIp['api_errors'] as $apiErr) {
-                    $base['errors'][] = $apiErr;
+                    if (! empty($supp['api_errors'])) {
+                        $sourceCollectionFailed = true;
+                        foreach ($supp['api_errors'] as $apiErr) {
+                            $base['errors'][] = $apiErr;
+                        }
+                    } else {
+                        // All known devices were exhaustively checked in batches.
+                        $incompleteAudit = false;
+                    }
+                } elseif (! $inventoryTruncated && $missingIpCandidates !== [] && count($missingIpCandidates) <= self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                    $suppIp = $this->aggregateCandidatesInBatches($missingIpCandidates, $range, 'gl2_remote_ip', $streamsFilter, self::BATCH_CANDIDATE_CHUNK, false);
+                    foreach ($suppIp['sources'] as $k => $info) {
+                        if (! isset($sourceCounts[$k])) {
+                            $sourceCounts[$k] = $info;
+                        }
+                    }
+                    foreach ($suppIp['errors'] as $k => $cnt) {
+                        if (! isset($errorCounts[$k])) {
+                            $errorCounts[$k] = $cnt;
+                        }
+                    }
+                    if (! empty($suppIp['api_errors'])) {
+                        $sourceCollectionFailed = true;
+                        foreach ($suppIp['api_errors'] as $apiErr) {
+                            $base['errors'][] = $apiErr;
+                        }
+                    }
                 }
             }
         }
@@ -454,6 +485,7 @@ final class GraylogDataService
         $matchedSourceKeys = [];
         $topDevices = [];
         $silentDevices = [];
+        $unknownDevices = [];
         $totalMessages = 0;
         $totalErrors = 0;
 
@@ -476,7 +508,9 @@ final class GraylogDataService
                 }
             }
 
-            if ($devMessages > 0) {
+            $classification = self::classifyDeviceAuditState($devMessages, $candidates, $sourceCollectionFailed, $incompleteAudit);
+
+            if ($classification['state'] === self::AUDIT_ACTIVE) {
                 $totalMessages += $devMessages;
                 $totalErrors += $devErrors;
                 $topDevices[] = [
@@ -487,14 +521,28 @@ final class GraylogDataService
                     'match_method' => $matchMeta['method'],
                     'match_confidence' => $matchMeta['confidence'],
                     'suppressed_aliases' => $matchMeta['suppressed_aliases'],
+                    'audit_state' => $classification['state'],
+                    'audit_label' => $classification['label'],
                 ];
-            } else {
+            } elseif ($classification['state'] === self::AUDIT_SILENT) {
                 $silentDevices[] = [
                     'device' => $device,
                     'candidates' => $candidates,
                     'match_method' => $matchMeta['method'],
                     'match_confidence' => $matchMeta['confidence'],
                     'suppressed_aliases' => $matchMeta['suppressed_aliases'],
+                    'audit_state' => $classification['state'],
+                    'audit_label' => $classification['label'],
+                ];
+            } else {
+                $unknownDevices[] = [
+                    'device' => $device,
+                    'candidates' => $candidates,
+                    'match_method' => $matchMeta['method'],
+                    'match_confidence' => $matchMeta['confidence'],
+                    'suppressed_aliases' => $matchMeta['suppressed_aliases'],
+                    'audit_state' => $classification['state'],
+                    'audit_label' => $classification['label'],
                 ];
             }
         }
@@ -532,6 +580,11 @@ final class GraylogDataService
             }));
         }
 
+        $base['auditStatus'] = match (true) {
+            $sourceCollectionFailed => self::AUDIT_GRAYLOG_UNAVAILABLE,
+            $incompleteAudit => self::AUDIT_INCOMPLETE_RESULTS,
+            default => 'ok',
+        };
         $base['inventoryMeta'] = [
             'mode' => $inventoryMode,
             'synced_at_iso' => $syncedAtIso,
@@ -541,17 +594,48 @@ final class GraylogDataService
         ];
         $base['topDevices'] = $topDevices;
         $base['silentDevices'] = $silentDevices;
+        $base['unknownDevices'] = $unknownDevices;
         $base['shadowSources'] = $shadowSources;
         $base['totals'] = [
             'authorized_devices' => count($devices),
             'active_logging_devices' => count($topDevices),
             'silent_devices' => count($silentDevices),
+            'unknown_devices' => count($unknownDevices),
             'shadow_sources' => count($shadowSources),
             'total_messages' => $totalMessages,
             'total_errors' => $totalErrors,
         ];
 
         return $base;
+    }
+
+    /**
+     * Classify a device's logging audit state without ever falsely marking it silent
+     * when Graylog collection failed, results were incomplete, or device mapping is missing.
+     *
+     * @param array<int, string> $candidates
+     * @return array{state: string, label: string}
+     */
+    public static function classifyDeviceAuditState(
+        int $messages,
+        array $candidates,
+        bool $sourceCollectionFailed = false,
+        bool $incompleteResults = false
+    ): array {
+        if ($messages > 0) {
+            return ['state' => self::AUDIT_ACTIVE, 'label' => 'Logging'];
+        }
+        if ($sourceCollectionFailed) {
+            return ['state' => self::AUDIT_GRAYLOG_UNAVAILABLE, 'label' => 'Graylog unavailable'];
+        }
+        if ($candidates === []) {
+            return ['state' => self::AUDIT_MAPPING_MISSING, 'label' => 'Device mapping missing'];
+        }
+        if ($incompleteResults) {
+            return ['state' => self::AUDIT_INCOMPLETE_RESULTS, 'label' => 'Incomplete search results'];
+        }
+
+        return ['state' => self::AUDIT_SILENT, 'label' => 'No logs received'];
     }
 
     /**
@@ -703,7 +787,13 @@ final class GraylogDataService
 
         $globalSources = $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, $limit);
         if (! empty($globalSources['error'])) {
-            $errors[] = 'Global sources: '.$globalSources['error'];
+            // Never overwrite a valid cached inventory with an empty snapshot during a Graylog outage.
+            return [
+                'ok' => false,
+                'written' => false,
+                'error' => 'Graylog unavailable during global source sync: '.$globalSources['error'],
+                'errors' => ['Global sources: '.$globalSources['error']],
+            ];
         }
         foreach ($globalSources['rows'] ?? [] as $row) {
             $src = trim((string) ($row[$sourceField] ?? ''));

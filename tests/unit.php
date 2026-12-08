@@ -298,4 +298,23 @@ check($roMatch['method'] === 'fqdn+ip' && $roMatch['confidence'] === 'high', 're
 $explicitMatch = DeviceMatcher::matchDeviceArray($fleetDevices[0], ['1' => 'ro-switch01-syslog'], true, $ambiguous);
 check($explicitMatch['candidates'] === ['ro-switch01-syslog'] && $explicitMatch['method'] === 'device_map' && $explicitMatch['confidence'] === 'explicit', 'explicit device_map takes highest priority');
 
+// 14. v0.5.1 P1 explicit audit states (never classify devices as silent during Graylog failure/truncation/missing mapping)
+$stActive = GraylogDataService::classifyDeviceAuditState(42, ['ro-sw1'], false, false);
+check($stActive['state'] === GraylogDataService::AUDIT_ACTIVE, 'classifies device with logs as active');
+
+$stSilent = GraylogDataService::classifyDeviceAuditState(0, ['ro-sw1'], false, false);
+check($stSilent['state'] === GraylogDataService::AUDIT_SILENT, 'classifies device with 0 logs and healthy Graylog as silent');
+
+$stOutage = GraylogDataService::classifyDeviceAuditState(0, ['ro-sw1'], true, false);
+check($stOutage['state'] === GraylogDataService::AUDIT_GRAYLOG_UNAVAILABLE, 'never classifies device as silent when Graylog aggregation failed');
+
+$stIncomplete = GraylogDataService::classifyDeviceAuditState(0, ['ro-sw1'], false, true);
+check($stIncomplete['state'] === GraylogDataService::AUDIT_INCOMPLETE_RESULTS, 'never classifies device as silent when search results are incomplete');
+
+$stNoMap = GraylogDataService::classifyDeviceAuditState(0, [], false, false);
+check($stNoMap['state'] === GraylogDataService::AUDIT_MAPPING_MISSING, 'never classifies device as silent when device mapping is missing');
+
+$deniedOverview = $svc->fleetOverview(null, 3600);
+check($deniedOverview['auditStatus'] === GraylogDataService::AUDIT_PERMISSION_DENIED, 'fleetOverview(null) reports permission_denied auditStatus');
+
 echo "\nAll {$passed} unit assertions passed.\n";

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 - 2026-12-08
+
+- **Reliability (P1 — Explicit Device Audit States):** Fleet Overview now strictly distinguishes **No logs received** (`silent`), **Graylog unavailable** (`graylog_unavailable`), **Incomplete search results** (`incomplete_results`), **Device mapping missing** (`mapping_missing`), **Permission denied** (`permission_denied`), and **Unknown state** (`unknown`).
+- Devices are **never** classified as silent when the underlying Graylog source aggregation fails, results are truncated without exhaustive supplementation, or a device has no usable source candidates; they are surfaced separately under **Unclassified / Unknown State Devices** (and `graylog:sync-inventory` refuses to overwrite a valid cache during a Graylog outage).
+
 ## 0.5.0 - 2026-12-08
 
 - **Security (P0 — Fail-Closed Empty Device Scope):** `DeviceMatcher::composeQuery()` and `GraylogDataService::searchForDevice()` now strictly fail closed (returning `''` / empty result set) when a device has no usable source candidates, preventing unresolved devices from ever executing `*` or unrestricted Graylog searches.
