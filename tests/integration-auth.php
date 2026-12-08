@@ -1,0 +1,135 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Integration regression test against a real LibreNMS installation.
+ *
+ * Verifies that GraylogDataService::authorizedDevices() and canViewGlobalFleet()
+ * fail closed for null/restricted users and strictly enforce LibreNMS's
+ * Device::hasAccess() scope (including Device Group permissions).
+ *
+ * Runs entirely inside a rolled-back DB transaction so no test records persist.
+ */
+
+$lnmsAutoload = '/opt/librenms/vendor/autoload.php';
+$lnmsBootstrap = '/opt/librenms/bootstrap/app.php';
+
+if (! is_file($lnmsAutoload) || ! is_file($lnmsBootstrap)) {
+    echo "SKIP: /opt/librenms not present; skipping LibreNMS integration auth test.\n";
+    exit(0);
+}
+
+require_once $lnmsAutoload;
+require_once __DIR__.'/../src/Services/SettingsStore.php';
+require_once __DIR__.'/../src/Services/DeviceMatcher.php';
+require_once __DIR__.'/../src/Services/GraylogClient.php';
+require_once __DIR__.'/../src/Services/GraylogDataService.php';
+
+$app = require $lnmsBootstrap;
+$kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
+$kernel->bootstrap();
+
+use App\Facades\Permissions;
+use App\Models\Device;
+use App\Models\DeviceGroup;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+
+$passed = 0;
+function assertTrue(bool $cond, string $label): void
+{
+    global $passed;
+    if (! $cond) {
+        fwrite(STDERR, "FAIL: {$label}\n");
+        exit(1);
+    }
+    $passed++;
+    echo "PASS: {$label}\n";
+}
+
+$service = new GraylogDataService();
+
+// 1. Null user must fail closed
+assertTrue($service->authorizedDevices(null) === [], 'authorizedDevices(null) fails closed with []');
+assertTrue(GraylogDataService::canViewGlobalFleet(null) === false, 'canViewGlobalFleet(null) fails closed with false');
+
+DB::beginTransaction();
+try {
+    $suffix = bin2hex(random_bytes(4));
+
+    // Create two enabled devices
+    $allowedDev = new Device();
+    $allowedDev->hostname = "gl-auth-allowed-{$suffix}.test";
+    $allowedDev->disabled = 0;
+    $allowedDev->status_reason = '';
+    $allowedDev->save();
+
+    $deniedDev = new Device();
+    $deniedDev->hostname = "gl-auth-denied-{$suffix}.test";
+    $deniedDev->disabled = 0;
+    $deniedDev->status_reason = '';
+    $deniedDev->save();
+
+    // Create a restricted user (no global-read / admin role)
+    $restricted = new User();
+    $restricted->username = "gl_restricted_{$suffix}";
+    $restricted->auth_type = 'mysql';
+    $restricted->auth_id = (string) random_int(100000, 999999);
+    $restricted->email = "gl_restricted_{$suffix}@example.test";
+    $restricted->password = bcrypt('not-used');
+    $restricted->save();
+
+    Permissions::invalidateCache();
+
+    // 2. Restricted user with zero grants must see zero devices (must NOT fail open!)
+    $zeroIds = array_map(static fn (Device $d): int => (int) $d->device_id, $service->authorizedDevices($restricted));
+    assertTrue($zeroIds === [], 'restricted user with no grants sees 0 devices');
+    assertTrue(GraylogDataService::canViewGlobalFleet($restricted) === false, 'restricted user cannot view global fleet');
+
+    // 3. Grant ONLY $allowedDev via a static DeviceGroup
+    $group = new DeviceGroup();
+    $group->name = "gl_test_group_{$suffix}";
+    $group->type = 'static';
+    $group->save();
+
+    DB::table('device_group_device')->insert([
+        'device_group_id' => $group->id,
+        'device_id' => $allowedDev->device_id,
+    ]);
+    DB::table('devices_group_perms')->insert([
+        'user_id' => $restricted->user_id,
+        'device_group_id' => $group->id,
+    ]);
+
+    Permissions::invalidateCache();
+
+    $groupIds = array_map(static fn (Device $d): int => (int) $d->device_id, $service->authorizedDevices($restricted));
+    assertTrue(in_array((int) $allowedDev->device_id, $groupIds, true), 'restricted user sees device granted via DeviceGroup');
+    assertTrue(! in_array((int) $deniedDev->device_id, $groupIds, true), 'restricted user does NOT see unauthorized device');
+    assertTrue(count($groupIds) === 1, 'restricted user sees exactly 1 authorized device');
+
+    // 4. Admin user sees both devices and has global fleet access
+    $admin = new User();
+    $admin->username = "gl_admin_{$suffix}";
+    $admin->auth_type = 'mysql';
+    $admin->auth_id = (string) random_int(100000, 999999);
+    $admin->email = "gl_admin_{$suffix}@example.test";
+    $admin->password = bcrypt('not-used');
+    $admin->save();
+    $admin->assignRole('admin');
+
+    Permissions::invalidateCache();
+
+    $adminIds = array_map(static fn (Device $d): int => (int) $d->device_id, $service->authorizedDevices($admin));
+    assertTrue(GraylogDataService::canViewGlobalFleet($admin) === true, 'admin user can view global fleet');
+    assertTrue(
+        in_array((int) $allowedDev->device_id, $adminIds, true) && in_array((int) $deniedDev->device_id, $adminIds, true),
+        'admin user sees both test devices'
+    );
+} finally {
+    DB::rollBack();
+}
+
+echo "\nAll {$passed} LibreNMS integration auth assertions passed.\n";

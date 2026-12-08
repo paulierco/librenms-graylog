@@ -188,4 +188,9 @@ $sevAgg = GraylogDataService::summarizeSeverityAggregate([
 ]);
 check($sevAgg['error'] === 2 && $sevAgg['warning'] === 15 && $sevAgg['info'] === 100 && $sevAgg['total'] === 117, 'summarizes full-window severity aggregate');
 
+// 9. v0.3.1 Fail-closed device authorization checks
+$svc = new GraylogDataService();
+check($svc->authorizedDevices(null) === [], 'authorizedDevices(null) fails closed');
+check(GraylogDataService::canViewGlobalFleet(null) === false, 'canViewGlobalFleet(null) fails closed');
+
 echo "\nAll {$passed} unit assertions passed.\n";

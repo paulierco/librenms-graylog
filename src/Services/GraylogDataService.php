@@ -8,6 +8,7 @@ use App\Models\Device;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Gate;
 use Throwable;
 
 /**
@@ -167,10 +168,13 @@ final class GraylogDataService
         $settings = SettingsStore::all();
         $range = max(300, min(604800, $rangeSeconds));
 
+        $canViewGlobal = self::canViewGlobalFleet($user);
+
         $base = [
             'configured' => $api->isConfigured(),
             'accessMode' => (string) ($settings['access_mode'] ?? SettingsStore::MODE_READ_ONLY),
             'isReadWrite' => $api->isReadWrite(),
+            'canViewGlobal' => $canViewGlobal,
             'range' => $range,
             'publicUrl' => $this->publicBaseUrl(),
             'topDevices' => [],
@@ -190,7 +194,7 @@ final class GraylogDataService
             'errors' => [],
         ];
 
-        if (! $api->isConfigured()) {
+        if (! $api->isConfigured() || $user === null) {
             return $base;
         }
 
@@ -208,9 +212,9 @@ final class GraylogDataService
 
         $sourcesAgg = $fetch("graylog_plugin:agg:sources:{$range}:{$sourceField}", static fn (): array => $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, 500));
         $errorsAgg = $fetch("graylog_plugin:agg:errors:{$range}:{$sourceField}", static fn (): array => $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, 500));
-        $streamsRes = $fetch('graylog_plugin:streams', static fn (): array => $api->listStreams());
-        $inputsRes = $fetch('graylog_plugin:inputs', static fn (): array => $api->listInputs());
         $eventsRes = $fetch("graylog_plugin:events:{$range}", static fn (): array => $api->searchEvents($range, 20));
+        $streamsRes = $canViewGlobal ? $fetch('graylog_plugin:streams', static fn (): array => $api->listStreams()) : ['streams' => [], 'error' => null];
+        $inputsRes = $canViewGlobal ? $fetch('graylog_plugin:inputs', static fn (): array => $api->listInputs()) : ['inputs' => [], 'error' => null];
 
         foreach (['sources' => $sourcesAgg, 'errors' => $errorsAgg, 'streams' => $streamsRes, 'inputs' => $inputsRes, 'events' => $eventsRes] as $label => $res) {
             if (! empty($res['error'])) {
@@ -218,9 +222,8 @@ final class GraylogDataService
             }
         }
 
-        $base['streams'] = $streamsRes['streams'] ?? [];
-        $base['inputs'] = $inputsRes['inputs'] ?? [];
-        $base['events'] = $eventsRes['events'] ?? [];
+        $base['streams'] = $canViewGlobal ? ($streamsRes['streams'] ?? []) : [];
+        $base['inputs'] = $canViewGlobal ? ($inputsRes['inputs'] ?? []) : [];
 
         // Index Graylog counts by lowercase source key.
         $sourceCounts = [];
@@ -248,6 +251,7 @@ final class GraylogDataService
         $matchAny = (bool) ($settings['match_any_address'] ?? true);
 
         $matchedSourceKeys = [];
+        $authorizedCandidateKeys = [];
         $topDevices = [];
         $silentDevices = [];
         $totalMessages = 0;
@@ -267,6 +271,7 @@ final class GraylogDataService
 
             foreach ($candidates as $cand) {
                 $k = strtolower($cand);
+                $authorizedCandidateKeys[$k] = true;
                 if (isset($sourceCounts[$k])) {
                     $devMessages += $sourceCounts[$k]['count'];
                     $devErrors += $errorCounts[$k] ?? 0;
@@ -294,18 +299,36 @@ final class GraylogDataService
 
         usort($topDevices, static fn (array $a, array $b): int => $b['messages'] <=> $a['messages']);
 
-        // Shadow sources: active in Graylog, not matched to any authorized LibreNMS device.
+        // Shadow sources are global-only (do not leak unauthorized hostnames/IPs to restricted users).
         $shadowSources = [];
-        foreach ($sourceCounts as $k => $info) {
-            if (! isset($matchedSourceKeys[$k])) {
-                $shadowSources[] = [
-                    'source' => $info['source'],
-                    'messages' => $info['count'],
-                    'errors' => $errorCounts[$k] ?? 0,
-                ];
+        if ($canViewGlobal) {
+            foreach ($sourceCounts as $k => $info) {
+                if (! isset($matchedSourceKeys[$k])) {
+                    $shadowSources[] = [
+                        'source' => $info['source'],
+                        'messages' => $info['count'],
+                        'errors' => $errorCounts[$k] ?? 0,
+                    ];
+                }
             }
+            usort($shadowSources, static fn (array $a, array $b): int => $b['messages'] <=> $a['messages']);
         }
-        usort($shadowSources, static fn (array $a, array $b): int => $b['messages'] <=> $a['messages']);
+
+        // Scope Graylog events to authorized devices for restricted users.
+        $rawEvents = $eventsRes['events'] ?? [];
+        if ($canViewGlobal) {
+            $base['events'] = $rawEvents;
+        } else {
+            $base['events'] = array_values(array_filter($rawEvents, static function (mixed $evWrap) use ($authorizedCandidateKeys): bool {
+                if (! is_array($evWrap)) {
+                    return false;
+                }
+                $ev = is_array($evWrap['event'] ?? null) ? $evWrap['event'] : $evWrap;
+                $src = strtolower(trim((string) ($ev['source'] ?? '')));
+
+                return $src !== '' && isset($authorizedCandidateKeys[$src]);
+            }));
+        }
 
         $base['topDevices'] = $topDevices;
         $base['silentDevices'] = $silentDevices;
@@ -510,25 +533,54 @@ final class GraylogDataService
     }
 
     /**
+     * Determine whether the user has global fleet read permissions (admin or global-read / viewAll).
+     * Fails closed (false) if user is missing or authorization cannot be established.
+     */
+    public static function canViewGlobalFleet(?User $user): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+
+        try {
+            if (method_exists($user, 'hasRole') && ($user->hasRole('admin') || $user->hasRole('global-read'))) {
+                return true;
+            }
+            if (method_exists($user, 'can') && ($user->can('global-read') || $user->can('global-admin'))) {
+                return true;
+            }
+            if (class_exists(Gate::class) && class_exists(Device::class) && Gate::forUser($user)->allows('viewAll', Device::class)) {
+                return true;
+            }
+        } catch (Throwable) {
+            return false;
+        }
+
+        return false;
+    }
+
+    /**
+     * Return enabled LibreNMS devices the given user is authorized to view.
+     * Strictly fails closed (returns []) when user is null or authorization fails.
+     *
      * @return array<int, Device>
      */
-    private function authorizedDevices(?User $user): array
+    public function authorizedDevices(?User $user): array
     {
-        if (! class_exists(Device::class)) {
+        if ($user === null || ! class_exists(Device::class)) {
             return [];
         }
 
         try {
-            $query = Device::query()
-                ->where('disabled', 0)
-                ->select(['device_id', 'hostname', 'sysName', 'ip', 'os', 'status', 'disabled']);
-
-            if ($user !== null && method_exists($query, 'hasAccess')) {
-                $query->hasAccess($user);
-            }
-
-            return $query->orderBy('hostname')->get()->all();
+            // Invoke LibreNMS's Eloquent scopeHasAccess() directly (never guard with method_exists on Builder).
+            return Device::hasAccess($user)
+                ->where('devices.disabled', 0)
+                ->select(['devices.device_id', 'devices.hostname', 'devices.sysName', 'devices.ip', 'devices.os', 'devices.status', 'devices.disabled'])
+                ->orderBy('devices.hostname')
+                ->get()
+                ->all();
         } catch (Throwable) {
+            // Fail closed if authorization query cannot be established.
             return [];
         }
     }

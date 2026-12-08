@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 - 2026-12-08
+
+- **Security (P0):** Fix fail-open device authorization in `GraylogDataService::authorizedDevices()` by invoking LibreNMS's `Device::hasAccess($user)` Eloquent scope directly (instead of checking `method_exists($query, 'hasAccess')`, which returns `false` on dynamic Eloquent scopes) and strictly failing closed (`[]`) when `$user` is null or authorization fails.
+- **Security:** Scope Fleet Overview (`GraylogOverviewController`) with `Gate::authorize('viewAny', Device::class)`, restrict global Shadow Sources / Streams / Inputs to `global-read` / `admin` (`viewAll`) users, and filter Graylog Events to authorized devices for restricted users.
+- **Testing:** Add real LibreNMS integration regression test (`tests/integration-auth.php`) verifying restricted Device Group RBAC inside a rolled-back DB transaction.
+
 ## 0.3.0 - 2026-12-06
 
 - **Custom Quick Filter Pills UI (`/plugin/graylog/settings`):** Add, edit, and remove custom filter pills (Label, Lucene Query, optional Max Severity, and optional OS Scope like `*`, `aos7,aos8`, `fortigate`) persisted in `plugins.settings` across upgrades, plus an option to show/hide built-in OS quick filters.

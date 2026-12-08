@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Graylog\Http\Controllers;
 
+use App\Models\Device;
 use App\Models\Eventlog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
 use LibreNMS\Enum\Severity;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
@@ -22,6 +24,8 @@ final class GraylogOverviewController extends Controller
     public function index(Request $request, GraylogDataService $service): View
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
+        abort_unless($request->user() !== null, 403);
+        Gate::authorize('viewAny', Device::class);
 
         $range = max(300, min(604800, (int) $request->query('range', (int) SettingsStore::get('default_range', 3600))));
         $refresh = $request->query('refresh') === '1';

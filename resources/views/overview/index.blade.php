@@ -195,6 +195,7 @@
                     </div>
                 </div>
 
+                @if (! empty($canViewGlobal))
                 <div class="panel panel-default">
                     <div class="panel-heading">
                         <strong>Shadow Sources (in Graylog, not in LibreNMS)</strong>
@@ -223,10 +224,12 @@
                         </table>
                     </div>
                 </div>
+                @endif
             </div>
         </div>
 
         <div class="row">
+            @if (! empty($canViewGlobal))
             {{-- Streams --}}
             <div class="col-md-6">
                 <div class="panel panel-default">
@@ -292,9 +295,10 @@
                     </div>
                 </div>
             </div>
+            @endif
 
             {{-- Recent Graylog Events & Inputs --}}
-            <div class="col-md-6">
+            <div class="{{ ! empty($canViewGlobal) ? 'col-md-6' : 'col-md-12' }}">
                 <div class="panel panel-default">
                     <div class="panel-heading"><strong>Recent Graylog Events / Alerts</strong></div>
                     <div class="table-responsive" style="max-height: 240px; overflow-y: auto;">
