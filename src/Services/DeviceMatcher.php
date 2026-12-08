@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Graylog\Services;
 
 use App\Models\Device;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
@@ -48,69 +50,291 @@ final class DeviceMatcher
     }
 
     /**
-     * Collect candidate Graylog source identifiers for a LibreNMS Device.
+     * Detect short hostnames and sysNames shared by 2+ devices across the fleet
+     * so ambiguous aliases are never used to cross-match logs between sites.
      *
-     * @param array<string, mixed> $deviceInfo Keys: device_id, hostname, sysName, ip, display_name, extra_ips
-     * @param array<string, string|array<int, string>> $deviceMap
-     * @return array<int, string>
+     * @param array<int, Device|array<string, mixed>> $devices
+     * @return array<string, int> Lowercase alias => device count (>= 2)
      */
-    public static function candidatesFromArray(array $deviceInfo, array $deviceMap = [], bool $matchAnyAddress = true): array
+    public static function detectAmbiguousAliases(array $devices): array
     {
-        $idKey = isset($deviceInfo['device_id']) ? (string) $deviceInfo['device_id'] : '';
-        $hostname = trim((string) ($deviceInfo['hostname'] ?? ''));
+        $aliasToDevices = [];
 
-        // 1. Explicit device_map override takes precedence.
-        foreach ([$idKey, $hostname] as $lookup) {
-            if ($lookup !== '' && isset($deviceMap[$lookup])) {
-                $mapped = $deviceMap[$lookup];
-
-                return is_array($mapped) ? array_values(array_unique($mapped)) : [$mapped];
+        foreach ($devices as $idx => $dev) {
+            if (is_array($dev)) {
+                $devId = (string) ($dev['device_id'] ?? $idx);
+                $hostname = trim((string) ($dev['hostname'] ?? ''));
+                $sysName = trim((string) ($dev['sysName'] ?? ''));
+            } else {
+                $devId = (string) ($dev->device_id ?? $idx);
+                $hostname = trim((string) ($dev->hostname ?? ''));
+                $sysName = trim((string) ($dev->sysName ?? ''));
             }
-        }
 
-        $candidates = [];
-        $push = static function (?string $val) use (&$candidates): void {
-            if ($val === null) {
-                return;
+            if ($hostname !== '' && ! filter_var($hostname, FILTER_VALIDATE_IP) && str_contains($hostname, '.')) {
+                $short = strtolower(trim(explode('.', $hostname, 2)[0]));
+                if ($short !== '') {
+                    $aliasToDevices[$short][$devId] = true;
+                }
             }
-            $clean = trim($val);
-            if ($clean === '' || $clean === '127.0.0.1' || $clean === '::1' || $clean === '0000:0000:0000:0000:0000:0000:0000:0001') {
-                return;
-            }
-            $candidates[] = $clean;
-        };
 
-        $push($hostname);
-        if ($hostname !== '' && ! filter_var($hostname, FILTER_VALIDATE_IP) && str_contains($hostname, '.')) {
-            $short = explode('.', $hostname, 2)[0];
-            if ($short !== '') {
-                $push($short);
-            }
-        }
-
-        $push(isset($deviceInfo['sysName']) ? (string) $deviceInfo['sysName'] : null);
-        $push(isset($deviceInfo['ip']) ? (string) $deviceInfo['ip'] : null);
-
-        if ($matchAnyAddress && ! empty($deviceInfo['extra_ips']) && is_array($deviceInfo['extra_ips'])) {
-            foreach ($deviceInfo['extra_ips'] as $extraIp) {
-                if (is_string($extraIp)) {
-                    $push($extraIp);
+            if ($sysName !== '' && ! filter_var($sysName, FILTER_VALIDATE_IP)) {
+                $sysLower = strtolower($sysName);
+                $aliasToDevices[$sysLower][$devId] = true;
+                if (str_contains($sysLower, '.')) {
+                    $sysShort = trim(explode('.', $sysLower, 2)[0]);
+                    if ($sysShort !== '') {
+                        $aliasToDevices[$sysShort][$devId] = true;
+                    }
                 }
             }
         }
 
-        return array_values(array_unique($candidates));
+        $ambiguous = [];
+        foreach ($aliasToDevices as $alias => $ids) {
+            if (count($ids) >= 2) {
+                $ambiguous[$alias] = count($ids);
+            }
+        }
+
+        return $ambiguous;
     }
 
     /**
-     * Collect candidate source identifiers directly from a LibreNMS Device model.
+     * Fetch fleet-wide ambiguous short hostnames / sysNames from LibreNMS (cached 60s).
      *
+     * @return array<string, int>
+     */
+    public static function fleetAmbiguousAliases(): array
+    {
+        if (! class_exists(Device::class)) {
+            return [];
+        }
+
+        $compute = static function (): array {
+            try {
+                $rows = Device::query()
+                    ->where('disabled', 0)
+                    ->select(['device_id', 'hostname', 'sysName'])
+                    ->get()
+                    ->all();
+
+                return self::detectAmbiguousAliases($rows);
+            } catch (Throwable) {
+                return [];
+            }
+        };
+
+        try {
+            if (class_exists(Cache::class)) {
+                return Cache::remember('graylog_plugin:ambiguous_aliases', 60, $compute);
+            }
+        } catch (Throwable) {
+            // Fall through when Laravel cache is unavailable
+        }
+
+        return $compute();
+    }
+
+    /**
+     * Bulk-load discovered IPv4 and IPv6 addresses for a set of LibreNMS device IDs
+     * in two batched SQL queries (zero N+1 queries).
+     *
+     * @param array<int, int> $deviceIds
+     * @return array<int, array<int, string>> device_id => list of IPs
+     */
+    public static function bulkExtraIps(array $deviceIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $deviceIds), static fn (int $id): bool => $id > 0)));
+        if ($ids === [] || ! class_exists(DB::class)) {
+            return [];
+        }
+
+        $out = [];
+        try {
+            foreach (array_chunk($ids, 500) as $chunk) {
+                $v4Rows = DB::table('ipv4_addresses')
+                    ->join('ports', 'ports.port_id', '=', 'ipv4_addresses.port_id')
+                    ->whereIn('ports.device_id', $chunk)
+                    ->select(['ports.device_id', 'ipv4_addresses.ipv4_address'])
+                    ->get();
+                foreach ($v4Rows as $r) {
+                    $ip = trim((string) ($r->ipv4_address ?? ''));
+                    if ($ip !== '') {
+                        $out[(int) $r->device_id][] = $ip;
+                    }
+                }
+
+                $v6Rows = DB::table('ipv6_addresses')
+                    ->join('ports', 'ports.port_id', '=', 'ipv6_addresses.port_id')
+                    ->whereIn('ports.device_id', $chunk)
+                    ->select(['ports.device_id', 'ipv6_addresses.ipv6_address'])
+                    ->get();
+                foreach ($v6Rows as $r) {
+                    $ip = trim((string) ($r->ipv6_address ?? ''));
+                    if ($ip !== '') {
+                        $out[(int) $r->device_id][] = $ip;
+                    }
+                }
+            }
+        } catch (Throwable) {
+            return [];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Canonical device matcher returning source candidates, suppressed ambiguous aliases,
+     * match method, and confidence level.
+     *
+     * @param array<string, mixed> $deviceInfo Keys: device_id, hostname, sysName, ip, extra_ips
+     * @param array<string, string|array<int, string>> $deviceMap
+     * @param array<string, int> $ambiguousAliases Lowercase aliases shared by 2+ devices
+     * @return array{candidates: array<int, string>, suppressed_aliases: array<int, string>, method: string, confidence: string}
+     */
+    public static function matchDeviceArray(
+        array $deviceInfo,
+        array $deviceMap = [],
+        bool $matchAnyAddress = true,
+        array $ambiguousAliases = []
+    ): array {
+        $idKey = isset($deviceInfo['device_id']) ? (string) $deviceInfo['device_id'] : '';
+        $hostname = trim((string) ($deviceInfo['hostname'] ?? ''));
+
+        // 1. Explicit device_map override always takes highest priority.
+        foreach ([$idKey, $hostname] as $lookup) {
+            if ($lookup !== '' && isset($deviceMap[$lookup])) {
+                $mapped = $deviceMap[$lookup];
+                $cands = is_array($mapped) ? array_values(array_unique($mapped)) : [$mapped];
+
+                return [
+                    'candidates' => $cands,
+                    'suppressed_aliases' => [],
+                    'method' => 'device_map',
+                    'confidence' => $cands !== [] ? 'explicit' : 'none',
+                ];
+            }
+        }
+
+        $candidates = [];
+        $suppressed = [];
+        $hasFqdnOrHost = false;
+        $hasIp = false;
+
+        $push = static function (?string $val) use (&$candidates): bool {
+            if ($val === null) {
+                return false;
+            }
+            $clean = trim($val);
+            if ($clean === '' || $clean === '127.0.0.1' || $clean === '::1' || $clean === '0000:0000:0000:0000:0000:0000:0000:0001') {
+                return false;
+            }
+            $candidates[] = $clean;
+
+            return true;
+        };
+
+        if ($push($hostname)) {
+            if (filter_var($hostname, FILTER_VALIDATE_IP) !== false) {
+                $hasIp = true;
+            } else {
+                $hasFqdnOrHost = true;
+            }
+        }
+
+        // Only add short hostname if it is NOT ambiguous across the fleet.
+        if ($hostname !== '' && ! filter_var($hostname, FILTER_VALIDATE_IP) && str_contains($hostname, '.')) {
+            $short = trim(explode('.', $hostname, 2)[0]);
+            if ($short !== '') {
+                if (isset($ambiguousAliases[strtolower($short)])) {
+                    $suppressed[] = $short;
+                } else {
+                    $push($short);
+                }
+            }
+        }
+
+        // Only add sysName if it is NOT ambiguous across the fleet.
+        $sysName = isset($deviceInfo['sysName']) ? trim((string) $deviceInfo['sysName']) : '';
+        if ($sysName !== '') {
+            if (isset($ambiguousAliases[strtolower($sysName)])) {
+                $suppressed[] = $sysName;
+            } else {
+                $push($sysName);
+            }
+        }
+
+        if ($push(isset($deviceInfo['ip']) ? (string) $deviceInfo['ip'] : null)) {
+            $hasIp = true;
+        }
+
+        if ($matchAnyAddress && ! empty($deviceInfo['extra_ips']) && is_array($deviceInfo['extra_ips'])) {
+            foreach ($deviceInfo['extra_ips'] as $extraIp) {
+                if (is_string($extraIp) && $push($extraIp)) {
+                    $hasIp = true;
+                }
+            }
+        }
+
+        $uniqueCandidates = array_values(array_unique($candidates));
+        $uniqueSuppressed = array_values(array_unique($suppressed));
+
+        $method = match (true) {
+            $uniqueCandidates === [] => 'none',
+            $hasFqdnOrHost && $hasIp => 'fqdn+ip',
+            $hasFqdnOrHost => 'fqdn',
+            $hasIp => 'ip',
+            default => 'alias',
+        };
+
+        $confidence = match (true) {
+            $uniqueCandidates === [] => 'none',
+            $hasFqdnOrHost && $hasIp => 'high',
+            $hasFqdnOrHost || $hasIp => 'high',
+            default => 'medium',
+        };
+
+        return [
+            'candidates' => $uniqueCandidates,
+            'suppressed_aliases' => $uniqueSuppressed,
+            'method' => $method,
+            'confidence' => $confidence,
+        ];
+    }
+
+    /**
+     * Collect candidate Graylog source identifiers for a LibreNMS Device.
+     *
+     * @param array<string, mixed> $deviceInfo Keys: device_id, hostname, sysName, ip, display_name, extra_ips
+     * @param array<string, string|array<int, string>> $deviceMap
+     * @param array<string, int> $ambiguousAliases
      * @return array<int, string>
      */
-    public static function candidatesForDevice(Device $device, ?string $deviceMapJson = null, ?bool $matchAnyAddress = null): array
-    {
+    public static function candidatesFromArray(
+        array $deviceInfo,
+        array $deviceMap = [],
+        bool $matchAnyAddress = true,
+        array $ambiguousAliases = []
+    ): array {
+        return self::matchDeviceArray($deviceInfo, $deviceMap, $matchAnyAddress, $ambiguousAliases)['candidates'];
+    }
+
+    /**
+     * Canonical single-device matcher (Device Tab) using discovered IPs and fleet-wide ambiguous alias detection.
+     *
+     * @param array<string, int>|null $ambiguousAliases
+     * @return array{candidates: array<int, string>, suppressed_aliases: array<int, string>, method: string, confidence: string}
+     */
+    public static function matchDevice(
+        Device $device,
+        ?string $deviceMapJson = null,
+        ?bool $matchAnyAddress = null,
+        ?array $ambiguousAliases = null
+    ): array {
         $map = self::parseDeviceMap($deviceMapJson ?? (string) SettingsStore::get('device_map', '{}'));
         $matchAny = $matchAnyAddress ?? (bool) SettingsStore::get('match_any_address', true);
+        $ambiguous = $ambiguousAliases ?? self::fleetAmbiguousAliases();
 
         $extraIps = [];
         if ($matchAny) {
@@ -134,13 +358,58 @@ final class DeviceMatcher
             }
         }
 
-        return self::candidatesFromArray([
+        return self::matchDeviceArray([
             'device_id' => $device->device_id,
             'hostname' => (string) $device->hostname,
             'sysName' => (string) ($device->sysName ?? ''),
             'ip' => (string) ($device->ip ?? ''),
             'extra_ips' => $extraIps,
-        ], $map, $matchAny);
+        ], $map, $matchAny, $ambiguous);
+    }
+
+    /**
+     * Collect candidate source identifiers directly from a LibreNMS Device model.
+     *
+     * @return array<int, string>
+     */
+    public static function candidatesForDevice(Device $device, ?string $deviceMapJson = null, ?bool $matchAnyAddress = null): array
+    {
+        return self::matchDevice($device, $deviceMapJson, $matchAnyAddress)['candidates'];
+    }
+
+    /**
+     * Canonical bulk matcher for Fleet Overview and `graylog:sync-inventory`,
+     * ensuring identical matching behavior (including discovered IPv4/IPv6 addresses
+     * and duplicate short-hostname suppression) as the single-device tab.
+     *
+     * @param array<int, Device> $devices
+     * @param array<string, string|array<int, string>> $deviceMap
+     * @param array<string, int>|null $ambiguousAliases
+     * @return array<int, array{candidates: array<int, string>, suppressed_aliases: array<int, string>, method: string, confidence: string}>
+     */
+    public static function matchDevicesBulk(
+        array $devices,
+        array $deviceMap = [],
+        bool $matchAnyAddress = true,
+        ?array $ambiguousAliases = null
+    ): array {
+        $ambiguous = $ambiguousAliases ?? self::fleetAmbiguousAliases();
+        $deviceIds = array_map(static fn (Device $d): int => (int) $d->device_id, $devices);
+        $extraIpsByDevice = $matchAnyAddress ? self::bulkExtraIps($deviceIds) : [];
+
+        $out = [];
+        foreach ($devices as $device) {
+            $id = (int) $device->device_id;
+            $out[$id] = self::matchDeviceArray([
+                'device_id' => $id,
+                'hostname' => (string) $device->hostname,
+                'sysName' => (string) ($device->sysName ?? ''),
+                'ip' => (string) ($device->ip ?? ''),
+                'extra_ips' => $extraIpsByDevice[$id] ?? [],
+            ], $deviceMap, $matchAnyAddress, $ambiguous);
+        }
+
+        return $out;
     }
 
     /**
@@ -175,27 +444,132 @@ final class DeviceMatcher
     }
 
     /**
-     * Combine a device scope query with optional user Lucene query and max syslog severity level.
+     * Validate a user-supplied Lucene query expression to prevent parenthesis/quote breakout
+     * from the mandatory device authorization scope.
+     *
+     * @return array{ok: bool, query: string, error: string|null}
+     */
+    public static function validateUserQuery(?string $userQuery): array
+    {
+        $q = trim((string) $userQuery);
+        if ($q === '' || $q === '*') {
+            return ['ok' => true, 'query' => '', 'error' => null];
+        }
+
+        if (strlen($q) > 2000) {
+            return ['ok' => false, 'query' => '', 'error' => 'Search query exceeds maximum length of 2000 characters.'];
+        }
+
+        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $q) === 1) {
+            return ['ok' => false, 'query' => '', 'error' => 'Search query contains invalid control characters.'];
+        }
+
+        $len = strlen($q);
+        $inQuote = false;
+        $escaped = false;
+        $parenDepth = 0;
+        $bracketDepth = 0;
+        $braceDepth = 0;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $q[$i];
+
+            if ($escaped) {
+                $escaped = false;
+                continue;
+            }
+
+            if ($ch === '\\') {
+                $escaped = true;
+                continue;
+            }
+
+            if ($ch === '"') {
+                if (! $inQuote && $i > 0 && ! in_array($q[$i - 1], [' ', "\t", ':', '(', '+', '-', '!'], true)) {
+                    return ['ok' => false, 'query' => '', 'error' => 'Invalid quote placement in search query.'];
+                }
+                $inQuote = ! $inQuote;
+                continue;
+            }
+
+            if ($inQuote) {
+                continue;
+            }
+
+            if ($ch === '(') {
+                $parenDepth++;
+            } elseif ($ch === ')') {
+                $parenDepth--;
+                if ($parenDepth < 0) {
+                    return ['ok' => false, 'query' => '', 'error' => 'Unbalanced closing parenthesis in search query.'];
+                }
+            } elseif ($ch === '[') {
+                $bracketDepth++;
+            } elseif ($ch === ']') {
+                $bracketDepth--;
+                if ($bracketDepth < 0) {
+                    return ['ok' => false, 'query' => '', 'error' => 'Unbalanced closing bracket in search query.'];
+                }
+            } elseif ($ch === '{') {
+                $braceDepth++;
+            } elseif ($ch === '}') {
+                $braceDepth--;
+                if ($braceDepth < 0) {
+                    return ['ok' => false, 'query' => '', 'error' => 'Unbalanced closing brace in search query.'];
+                }
+            }
+        }
+
+        if ($escaped) {
+            return ['ok' => false, 'query' => '', 'error' => 'Trailing escape character in search query.'];
+        }
+        if ($inQuote) {
+            return ['ok' => false, 'query' => '', 'error' => 'Unclosed double quote in search query.'];
+        }
+        if ($parenDepth !== 0) {
+            return ['ok' => false, 'query' => '', 'error' => 'Unbalanced opening parenthesis in search query.'];
+        }
+        if ($bracketDepth !== 0 || $braceDepth !== 0) {
+            return ['ok' => false, 'query' => '', 'error' => 'Unbalanced range brackets in search query.'];
+        }
+
+        // Reject leading/trailing binary boolean operators that could alter outer clause binding.
+        if (preg_match('/^(?:AND|OR|&&|\|\|)(?:\s|$)/i', $q) === 1
+            || preg_match('/(?:\s|^)(?:AND|OR|NOT|&&|\|\|)$/i', $q) === 1
+        ) {
+            return ['ok' => false, 'query' => '', 'error' => 'Invalid leading or trailing boolean operator in search query.'];
+        }
+
+        return ['ok' => true, 'query' => $q, 'error' => null];
+    }
+
+    /**
+     * Combine a mandatory device scope query with an optional validated user Lucene query
+     * and max syslog severity level.
+     *
+     * Strictly fails closed: returns '' when $deviceClause is empty or $userQuery is invalid.
      */
     public static function composeQuery(string $deviceClause, ?string $userQuery = null, ?int $maxLevel = null): string
     {
-        $parts = [];
-
-        if (trim($deviceClause) !== '') {
-            $parts[] = '('.trim($deviceClause).')';
+        $scope = trim($deviceClause);
+        if ($scope === '') {
+            // Fail closed: never allow an empty device scope to become '*' or an unrestricted user query.
+            return '';
         }
 
-        $q = trim((string) $userQuery);
-        if ($q !== '' && $q !== '*') {
-            $parts[] = '('.$q.')';
+        $validated = self::validateUserQuery($userQuery);
+        if (! $validated['ok']) {
+            return '';
+        }
+
+        $parts = ['('.$scope.')'];
+
+        if ($validated['query'] !== '') {
+            $parts[] = '('.$validated['query'].')';
         }
 
         if ($maxLevel !== null && $maxLevel >= 0 && $maxLevel <= 7) {
             $parts[] = 'level:<='.$maxLevel;
-        }
-
-        if ($parts === []) {
-            return '*';
         }
 
         return implode(' AND ', $parts);

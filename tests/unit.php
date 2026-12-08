@@ -246,4 +246,56 @@ check(
 check($bucketSum === 50000, 'histogram bucket totals match full-window severity total');
 check(count($aggHisto['buckets']) === 48 && $emptyBuckets === 45, '24h histogram pre-populates empty buckets for quiet periods');
 
+// 12. v0.5.0 P0 fail-closed empty device scope & adversarial Lucene query validation
+check(DeviceMatcher::composeQuery('', 'action:deny') === '', 'composeQuery fails closed on empty deviceClause');
+check(DeviceMatcher::composeQuery('   ', '') === '', 'composeQuery never falls back to wildcard *');
+
+$adversarialQueries = [
+    ') OR * OR (',
+    'foo) OR source:* OR (bar',
+    'foo" ) OR * OR ("bar',
+    'unclosed (paren',
+    'unclosed "quote',
+    'trailing escape \\',
+    'OR source:*',
+    'foo AND',
+    'level:[1 TO 3',
+];
+foreach ($adversarialQueries as $badQ) {
+    $v = DeviceMatcher::validateUserQuery($badQ);
+    check($v['ok'] === false, "rejects adversarial query: {$badQ}");
+    check(DeviceMatcher::composeQuery('source:("ro-sw1")', $badQ) === '', "composeQuery fails closed on adversarial query: {$badQ}");
+}
+
+$validQueries = [
+    '((bgp OR ospf) AND "has ) inside quotes")',
+    'NOT "flashManager" AND level:<=4',
+    'action:(deny OR drop)',
+    'message:"escaped \\"quote\\""',
+];
+foreach ($validQueries as $goodQ) {
+    $v = DeviceMatcher::validateUserQuery($goodQ);
+    check($v['ok'] === true, "accepts valid balanced Lucene query: {$goodQ}");
+}
+
+// 13. v0.5.0 P1 duplicate short hostname detection & canonical match metadata
+$fleetDevices = [
+    ['device_id' => 1, 'hostname' => 'switch01.romania.example.com', 'sysName' => 'switch01', 'ip' => '10.1.0.1'],
+    ['device_id' => 2, 'hostname' => 'switch01.germany.example.com', 'sysName' => 'switch01', 'ip' => '10.2.0.1'],
+    ['device_id' => 3, 'hostname' => 'switch01.china.example.com', 'sysName' => 'switch01', 'ip' => '10.3.0.1'],
+    ['device_id' => 4, 'hostname' => 'unique-core.romania.example.com', 'sysName' => 'unique-core', 'ip' => '10.1.0.2'],
+];
+$ambiguous = DeviceMatcher::detectAmbiguousAliases($fleetDevices);
+check(($ambiguous['switch01'] ?? 0) === 3, 'detectAmbiguousAliases flags duplicate short hostname across 3 sites');
+check(! isset($ambiguous['unique-core']), 'detectAmbiguousAliases keeps unique short hostname');
+
+$roMatch = DeviceMatcher::matchDeviceArray($fleetDevices[0], [], true, $ambiguous);
+check(! in_array('switch01', $roMatch['candidates'], true), 'ambiguous short hostname is excluded from candidates');
+check(in_array('switch01.romania.example.com', $roMatch['candidates'], true) && in_array('10.1.0.1', $roMatch['candidates'], true), 'FQDN and IP remain in candidates');
+check(in_array('switch01', $roMatch['suppressed_aliases'], true), 'suppressed_aliases records skipped ambiguous short hostname');
+check($roMatch['method'] === 'fqdn+ip' && $roMatch['confidence'] === 'high', 'reports canonical match method and confidence');
+
+$explicitMatch = DeviceMatcher::matchDeviceArray($fleetDevices[0], ['1' => 'ro-switch01-syslog'], true, $ambiguous);
+check($explicitMatch['candidates'] === ['ro-switch01-syslog'] && $explicitMatch['method'] === 'device_map' && $explicitMatch['confidence'] === 'explicit', 'explicit device_map takes highest priority');
+
 echo "\nAll {$passed} unit assertions passed.\n";

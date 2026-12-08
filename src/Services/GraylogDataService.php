@@ -39,7 +39,8 @@ final class GraylogDataService
     {
         $settings = SettingsStore::all();
         $api = $this->api();
-        $candidates = DeviceMatcher::candidatesForDevice($device);
+        $matchInfo = DeviceMatcher::matchDevice($device);
+        $candidates = $matchInfo['candidates'];
         $sourceField = (string) ($settings['source_field'] ?? 'source');
         $matchAny = (bool) ($settings['match_any_address'] ?? true);
         $deviceClause = DeviceMatcher::buildDeviceQuery($candidates, $sourceField, $matchAny);
@@ -64,6 +65,7 @@ final class GraylogDataService
             'accessMode' => (string) ($settings['access_mode'] ?? SettingsStore::MODE_READ_ONLY),
             'isReadWrite' => $api->isReadWrite(),
             'candidates' => $candidates,
+            'matchMeta' => $matchInfo,
             'deviceClause' => $deviceClause,
             'sourceField' => $sourceField,
             'streams' => $streams,
@@ -101,16 +103,60 @@ final class GraylogDataService
         }
 
         $settings = SettingsStore::all();
-        $candidates = DeviceMatcher::candidatesForDevice($device);
+        $matchInfo = DeviceMatcher::matchDevice($device);
+        $candidates = $matchInfo['candidates'];
         $sourceField = (string) ($settings['source_field'] ?? 'source');
         $matchAny = (bool) ($settings['match_any_address'] ?? true);
         $deviceClause = DeviceMatcher::buildDeviceQuery($candidates, $sourceField, $matchAny);
 
+        // Fail closed: an unresolved device must never execute an unrestricted Graylog query.
+        if ($candidates === [] || trim($deviceClause) === '') {
+            return [
+                'ok' => false,
+                'error' => 'No unambiguous Graylog source identifiers could be resolved for this device. Add an explicit device_map entry in Settings.',
+                'rows' => [],
+                'total' => 0,
+                'histogram' => [],
+                'subsystems' => [],
+                'severity_totals' => ['error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0],
+                'query' => '',
+                'deep_link' => '',
+            ];
+        }
+
         $userQuery = trim((string) $request->query('q', ''));
+        $validatedQuery = DeviceMatcher::validateUserQuery($userQuery);
+        if (! $validatedQuery['ok']) {
+            return [
+                'ok' => false,
+                'error' => (string) ($validatedQuery['error'] ?? 'Invalid search query.'),
+                'rows' => [],
+                'total' => 0,
+                'histogram' => [],
+                'subsystems' => [],
+                'severity_totals' => ['error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0],
+                'query' => '',
+                'deep_link' => '',
+            ];
+        }
+
         $levelRaw = $request->query('level', '');
         $maxLevel = ($levelRaw !== '' && is_numeric($levelRaw)) ? max(0, min(7, (int) $levelRaw)) : null;
 
-        $composedQuery = DeviceMatcher::composeQuery($deviceClause, $userQuery, $maxLevel);
+        $composedQuery = DeviceMatcher::composeQuery($deviceClause, $validatedQuery['query'], $maxLevel);
+        if ($composedQuery === '') {
+            return [
+                'ok' => false,
+                'error' => 'Refused to execute an unscoped Graylog query.',
+                'rows' => [],
+                'total' => 0,
+                'histogram' => [],
+                'subsystems' => [],
+                'severity_totals' => ['error' => 0, 'warning' => 0, 'info' => 0, 'total' => 0],
+                'query' => '',
+                'deep_link' => '',
+            ];
+        }
 
         $fromIso = trim((string) $request->query('from', ''));
         $toIso = trim((string) $request->query('to', ''));
@@ -243,23 +289,20 @@ final class GraylogDataService
             return Cache::remember($key, $cacheTtl, $fn);
         };
 
-        // Load authorized LibreNMS devices and precompute source candidates.
+        // Load authorized LibreNMS devices and resolve canonical source candidates (including discovered IPv4/IPv6 + duplicate alias suppression).
         $devices = $this->authorizedDevices($user);
         $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
         $matchAny = (bool) ($settings['match_any_address'] ?? true);
 
+        $bulkMatches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny);
         $deviceCandidates = [];
         $allAuthorizedCandidates = [];
         $authorizedCandidateKeys = [];
 
         foreach ($devices as $device) {
-            $candidates = DeviceMatcher::candidatesFromArray([
-                'device_id' => $device->device_id,
-                'hostname' => (string) $device->hostname,
-                'sysName' => (string) ($device->sysName ?? ''),
-                'ip' => (string) ($device->ip ?? ''),
-            ], $deviceMap, $matchAny);
-            $deviceCandidates[$device->device_id] = $candidates;
+            $id = (int) $device->device_id;
+            $candidates = $bulkMatches[$id]['candidates'] ?? [];
+            $deviceCandidates[$id] = $candidates;
 
             foreach ($candidates as $cand) {
                 $k = strtolower($cand);
@@ -297,8 +340,8 @@ final class GraylogDataService
                 $inventoryTruncated = true;
             }
             $batched = $fetch(
-                "graylog_plugin:agg:user:{$userId}:{$range}:{$sourceField}",
-                fn (): array => $this->aggregateCandidatesInBatches($batchInput, $range, $sourceField, $streamsFilter)
+                "graylog_plugin:agg:user:{$userId}:{$range}:{$sourceField}:".($matchAny ? '1' : '0'),
+                fn (): array => $this->aggregateCandidatesInBatches($batchInput, $range, $sourceField, $streamsFilter, self::BATCH_CANDIDATE_CHUNK, $matchAny)
             );
             $sourceCounts = $batched['sources'] ?? [];
             $errorCounts = $batched['errors'] ?? [];
@@ -340,34 +383,57 @@ final class GraylogDataService
 
             if (count($sourcesAgg['rows'] ?? []) >= self::LIVE_GLOBAL_LIMIT) {
                 $inventoryTruncated = true;
-                $missingCandidates = [];
-                foreach ($devices as $device) {
-                    $cands = $deviceCandidates[$device->device_id] ?? [];
-                    $matched = false;
-                    foreach ($cands as $c) {
-                        if (isset($sourceCounts[strtolower($c)])) {
-                            $matched = true;
-                            break;
-                        }
+            }
+
+            // Supplement unmatched known devices (on sourceField if truncated, and on gl2_remote_ip when match_any_address is enabled).
+            $missingCandidates = [];
+            $missingIpCandidates = [];
+            foreach ($devices as $device) {
+                $cands = $deviceCandidates[(int) $device->device_id] ?? [];
+                $matched = false;
+                foreach ($cands as $c) {
+                    if (isset($sourceCounts[strtolower($c)])) {
+                        $matched = true;
+                        break;
                     }
-                    if (! $matched) {
-                        foreach ($cands as $c) {
+                }
+                if (! $matched) {
+                    foreach ($cands as $c) {
+                        if ($inventoryTruncated) {
                             $missingCandidates[] = $c;
+                        }
+                        if ($matchAny && $sourceField !== 'gl2_remote_ip' && filter_var($c, FILTER_VALIDATE_IP) !== false) {
+                            $missingIpCandidates[] = $c;
                         }
                     }
                 }
+            }
 
-                if ($missingCandidates !== [] && count($missingCandidates) <= self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
-                    $supp = $this->aggregateCandidatesInBatches($missingCandidates, $range, $sourceField, $streamsFilter);
-                    foreach ($supp['sources'] as $k => $info) {
+            if ($inventoryTruncated && $missingCandidates !== [] && count($missingCandidates) <= self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                $supp = $this->aggregateCandidatesInBatches($missingCandidates, $range, $sourceField, $streamsFilter, self::BATCH_CANDIDATE_CHUNK, $matchAny);
+                foreach ($supp['sources'] as $k => $info) {
+                    $sourceCounts[$k] = $info;
+                }
+                foreach ($supp['errors'] as $k => $cnt) {
+                    $errorCounts[$k] = $cnt;
+                }
+                foreach ($supp['api_errors'] as $apiErr) {
+                    $base['errors'][] = $apiErr;
+                }
+            } elseif (! $inventoryTruncated && $missingIpCandidates !== [] && count($missingIpCandidates) <= self::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                $suppIp = $this->aggregateCandidatesInBatches($missingIpCandidates, $range, 'gl2_remote_ip', $streamsFilter, self::BATCH_CANDIDATE_CHUNK, false);
+                foreach ($suppIp['sources'] as $k => $info) {
+                    if (! isset($sourceCounts[$k])) {
                         $sourceCounts[$k] = $info;
                     }
-                    foreach ($supp['errors'] as $k => $cnt) {
+                }
+                foreach ($suppIp['errors'] as $k => $cnt) {
+                    if (! isset($errorCounts[$k])) {
                         $errorCounts[$k] = $cnt;
                     }
-                    foreach ($supp['api_errors'] as $apiErr) {
-                        $base['errors'][] = $apiErr;
-                    }
+                }
+                foreach ($suppIp['api_errors'] as $apiErr) {
+                    $base['errors'][] = $apiErr;
                 }
             }
         }
@@ -392,7 +458,9 @@ final class GraylogDataService
         $totalErrors = 0;
 
         foreach ($devices as $device) {
-            $candidates = $deviceCandidates[$device->device_id] ?? [];
+            $id = (int) $device->device_id;
+            $matchMeta = $bulkMatches[$id] ?? ['candidates' => [], 'suppressed_aliases' => [], 'method' => 'none', 'confidence' => 'none'];
+            $candidates = $matchMeta['candidates'];
 
             $devMessages = 0;
             $devErrors = 0;
@@ -416,11 +484,17 @@ final class GraylogDataService
                     'messages' => $devMessages,
                     'errors' => $devErrors,
                     'matched_sources' => array_values(array_unique($matchedSources)),
+                    'match_method' => $matchMeta['method'],
+                    'match_confidence' => $matchMeta['confidence'],
+                    'suppressed_aliases' => $matchMeta['suppressed_aliases'],
                 ];
             } else {
                 $silentDevices[] = [
                     'device' => $device,
                     'candidates' => $candidates,
+                    'match_method' => $matchMeta['method'],
+                    'match_confidence' => $matchMeta['confidence'],
+                    'suppressed_aliases' => $matchMeta['suppressed_aliases'],
                 ];
             }
         }
@@ -526,7 +600,8 @@ final class GraylogDataService
         int $range,
         string $sourceField,
         array $streamsFilter = [],
-        int $chunkSize = self::BATCH_CANDIDATE_CHUNK
+        int $chunkSize = self::BATCH_CANDIDATE_CHUNK,
+        bool $includeRemoteIp = false
     ): array {
         $api = $this->api();
         $sources = [];
@@ -563,6 +638,30 @@ final class GraylogDataService
                         continue;
                     }
                     $errors[strtolower($src)] = (int) ($row['count'] ?? 0);
+                }
+            }
+        }
+
+        // Also match gl2_remote_ip for IP candidates not already matched on $sourceField.
+        if ($includeRemoteIp && $sourceField !== 'gl2_remote_ip') {
+            $unmatchedIps = array_values(array_filter(
+                $candidates,
+                static fn (string $c): bool => filter_var($c, FILTER_VALIDATE_IP) !== false && ! isset($sources[strtolower($c)])
+            ));
+            if ($unmatchedIps !== []) {
+                $ipRes = $this->aggregateCandidatesInBatches($unmatchedIps, $range, 'gl2_remote_ip', $streamsFilter, $chunkSize, false);
+                foreach ($ipRes['sources'] as $k => $info) {
+                    if (! isset($sources[$k])) {
+                        $sources[$k] = $info;
+                    }
+                }
+                foreach ($ipRes['errors'] as $k => $cnt) {
+                    if (! isset($errors[$k])) {
+                        $errors[$k] = $cnt;
+                    }
+                }
+                foreach ($ipRes['api_errors'] as $err) {
+                    $apiErrors[] = $err;
                 }
             }
         }
@@ -639,14 +738,12 @@ final class GraylogDataService
                 ->all();
         }
 
+        $ambiguousAliases = DeviceMatcher::detectAmbiguousAliases($devices);
+        $bulkMatches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny, $ambiguousAliases);
+
         $unmatchedCandidates = [];
         foreach ($devices as $device) {
-            $cands = DeviceMatcher::candidatesFromArray([
-                'device_id' => $device->device_id,
-                'hostname' => (string) $device->hostname,
-                'sysName' => (string) ($device->sysName ?? ''),
-                'ip' => (string) ($device->ip ?? ''),
-            ], $deviceMap, $matchAny);
+            $cands = $bulkMatches[(int) $device->device_id]['candidates'] ?? [];
 
             $matched = false;
             foreach ($cands as $c) {
@@ -664,7 +761,7 @@ final class GraylogDataService
         }
 
         if ($unmatchedCandidates !== []) {
-            $batched = $this->aggregateCandidatesInBatches($unmatchedCandidates, $range, $sourceField, $streamsFilter);
+            $batched = $this->aggregateCandidatesInBatches($unmatchedCandidates, $range, $sourceField, $streamsFilter, self::BATCH_CANDIDATE_CHUNK, $matchAny);
             foreach ($batched['sources'] as $k => $info) {
                 $sourceCounts[$k] = $info;
             }

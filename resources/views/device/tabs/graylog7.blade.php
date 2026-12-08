@@ -151,8 +151,23 @@
                     {{ $qf['label'] }}
                 </button>
             @endforeach
+            @php
+                $matchMethod = $matchMeta['method'] ?? 'auto';
+                $matchConf = $matchMeta['confidence'] ?? 'high';
+                $suppressedAliases = $matchMeta['suppressed_aliases'] ?? [];
+            @endphp
             <span class="text-muted" style="font-size: 11px; margin-left: auto;">
-                Matched {{ $sourceField }}: <code>{{ implode(', ', array_slice($candidates, 0, 5)) }}{{ count($candidates) > 5 ? '…' : '' }}</code>
+                Matched {{ $sourceField }} ({{ $matchMethod }}, {{ $matchConf }}):
+                @if (! empty($candidates))
+                    <code>{{ implode(', ', array_slice($candidates, 0, 5)) }}{{ count($candidates) > 5 ? '…' : '' }}</code>
+                @else
+                    <span class="label label-danger">unresolved</span>
+                @endif
+                @if (! empty($suppressedAliases))
+                    <span class="label label-warning" title="Short hostname/sysName duplicated on multiple LibreNMS devices and disabled to prevent cross-site log mixing">
+                        skipped ambiguous: {{ implode(', ', $suppressedAliases) }}
+                    </span>
+                @endif
             </span>
         </div>
 

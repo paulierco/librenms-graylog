@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 - 2026-12-08
+
+- **Security (P0 — Fail-Closed Empty Device Scope):** `DeviceMatcher::composeQuery()` and `GraylogDataService::searchForDevice()` now strictly fail closed (returning `''` / empty result set) when a device has no usable source candidates, preventing unresolved devices from ever executing `*` or unrestricted Graylog searches.
+- **Security (P0 — Lucene Query Boundary Hardening):** Added `DeviceMatcher::validateUserQuery()` to reject unbalanced parentheses/brackets/braces, unclosed quotes, trailing escapes, control characters, and leading/trailing boolean operators (`AND`/`OR`/`&&`/`||`) before composing device-scoped queries, blocking parenthesis-breakout injection attempts (`) OR * OR (`). Added adversarial unit tests.
+- **Security & Data Integrity (P1 — Duplicate Short Hostname Suppression):** Added fleet-wide `DeviceMatcher::detectAmbiguousAliases()` so short hostnames or `sysName`s shared by 2+ LibreNMS devices (e.g. `switch01.romania.*` vs `switch01.germany.*`) are automatically suppressed to prevent cross-site log mixing. Displays match method, confidence, and skipped ambiguous aliases in the Device tab.
+- **Canonical Matching Parity (P1 — Fleet Overview vs Device Tab):** Unified Fleet Overview, `graylog:sync-inventory`, and Device Tab on `DeviceMatcher::matchDevicesBulk()` / `matchDevice()`, bulk-loading discovered IPv4/IPv6 addresses (2 SQL queries, zero N+1) and matching `gl2_remote_ip` in Fleet Overview when `match_any_address` is enabled.
+
 ## 0.4.1 - 2026-12-08
 
 - **Bug Fix (P1 — Full-Window Server-Side Histogram):**
