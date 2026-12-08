@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
+require_once __DIR__.'/../src/Services/EventNormalizer.php';
+require_once __DIR__.'/../src/Services/PatternAnalyzer.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
 require_once __DIR__.'/../src/Services/SourceInventoryStore.php';
 require_once __DIR__.'/../src/Services/GraylogDataService.php';
 
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
+use LibreNMS\Plugins\Graylog\Services\EventNormalizer;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+use LibreNMS\Plugins\Graylog\Services\PatternAnalyzer;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Services\SourceInventoryStore;
 
@@ -368,5 +372,38 @@ check(DeviceMatcher::validateDeviceMapJson('{"42":"fw-01","sw1":["a","b"]}')['ok
 check(DeviceMatcher::validateDeviceMapJson('{bad json')['ok'] === false, 'validateDeviceMapJson rejects malformed JSON');
 check(DeviceMatcher::validateDeviceMapJson('["not","object"]')['ok'] === false, 'validateDeviceMapJson rejects JSON array');
 check(DeviceMatcher::validateDeviceMapJson('{"42":123}')['ok'] === false, 'validateDeviceMapJson rejects non-string map values');
+
+// 16. v0.7.0 EventNormalizer, Port-level variants, Remediation hints, and PatternAnalyzer
+check(EventNormalizer::classify('%LINK-3-UPDOWN: Interface GigabitEthernet1/0/48, changed state to down') === 'interface.down', 'classifies Cisco link down as interface.down');
+check(EventNormalizer::classify('%BGP-5-ADJCHANGE: neighbor 10.0.0.1 Down BGP Notification') === 'routing.bgp.down', 'classifies BGP Down as routing.bgp.down');
+check(EventNormalizer::classify('switch01 swlogd STP WARN: STP topology change detected on port 1/1/48') === 'security.loop.detected', 'classifies OmniSwitch STP event as security.loop.detected');
+check(EventNormalizer::classify('MACFLAP: MAC address 00:11:22:33:44:55 flapping between port 1/1/10 and 1/1/12') === 'security.mac.flap', 'classifies MAC flap as security.mac.flap');
+check(EventNormalizer::classify('FortiGate IPsec VPN tunnel phase1 failed peer-dead') === 'vpn.tunnel.down', 'classifies VPN failure as vpn.tunnel.down');
+check(EventNormalizer::extractInterface('%LINK-3-UPDOWN: Interface GigabitEthernet1/0/48, changed state to down') === 'GigabitEthernet1/0/48', 'extracts Cisco GigabitEthernet1/0/48');
+check(EventNormalizer::extractInterface('switch0-7 swlogd ipni dos WARN: DoS on port 2/1/23') === '2/1/23', 'extracts OmniSwitch 2/1/23');
+check(EventNormalizer::extractInterface('FortiGate link down on port12') === 'port12', 'extracts Fortinet port12');
+
+$ciscoPortVars = EventNormalizer::portSearchVariants('GigabitEthernet1/0/48');
+check(in_array('GigabitEthernet1/0/48', $ciscoPortVars, true) && in_array('Gi1/0/48', $ciscoPortVars, true) && in_array('1/0/48', $ciscoPortVars, true), 'generates Cisco long, short, and slot/port variants');
+check(str_contains(EventNormalizer::syslogRemediationHint('aos8'), 'swlog output socket'), 'returns OmniSwitch remediation hint');
+
+$tpl1 = PatternAnalyzer::fingerprint('switch0-7 swlogd ipni dos WARN: DoS from 10.1.2.3/bc:24:11:87:46:77 on port 2/1/23');
+$tpl2 = PatternAnalyzer::fingerprint('switch0-7 swlogd ipni dos WARN: DoS from 10.9.8.7/aa:bb:cc:dd:ee:ff on port 1/1/12');
+check($tpl1 === $tpl2, 'PatternAnalyzer::fingerprint normalizes IPs, MACs, and ports to identical template');
+
+$h = PatternAnalyzer::hash($tpl1);
+$anoms = PatternAnalyzer::analyze([
+    ['source' => 'sw1', 'level' => 4, 'timestamp' => '2026-12-08T10:00:00Z', 'message' => 'switch0-7 swlogd ipni dos WARN: DoS from 10.1.2.3/bc:24:11:87:46:77 on port 2/1/23'],
+    ['source' => 'sw2', 'level' => 4, 'timestamp' => '2026-12-08T10:01:00Z', 'message' => 'switch0-7 swlogd ipni dos WARN: DoS from 10.9.8.7/aa:bb:cc:dd:ee:ff on port 1/1/12'],
+    ['source' => 'sw3', 'level' => 4, 'timestamp' => '2026-12-08T10:02:00Z', 'message' => 'switch0-7 swlogd ipni dos WARN: DoS from 10.5.5.5/11:22:33:44:55:66 on port 1/1/14'],
+    ['source' => 'sw3', 'level' => 4, 'timestamp' => '2026-12-08T10:03:00Z', 'message' => 'switch0-7 swlogd ipni dos WARN: DoS from 10.5.5.6/11:22:33:44:55:67 on port 1/1/15'],
+], [$h => 1]);
+check(count($anoms) === 1 && $anoms[0]['change_pct'] === 300 && $anoms[0]['affected_sources'] === 3, 'PatternAnalyzer detects +300% multi-device anomaly spike');
+
+$ignored = PatternAnalyzer::analyze([
+    ['source' => 'sw1', 'level' => 4, 'timestamp' => '2026-12-08T10:00:00Z', 'message' => 'switch0-7 swlogd ipni dos WARN: DoS from 10.1.2.3/bc:24:11:87:46:77 on port 2/1/23'],
+    ['source' => 'sw2', 'level' => 4, 'timestamp' => '2026-12-08T10:01:00Z', 'message' => 'switch0-7 swlogd ipni dos WARN: DoS from 10.9.8.7/aa:bb:cc:dd:ee:ff on port 1/1/12'],
+], [$h => 1], [$h]);
+check($ignored === [], 'PatternAnalyzer respects ignored pattern hashes');
 
 echo "\nAll {$passed} unit assertions passed.\n";

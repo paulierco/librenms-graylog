@@ -1,0 +1,69 @@
+// Optional Graylog 7.x Pipeline Rules for server-side network event normalization.
+// Attach to your network syslog stream to populate `network_event` at ingest time.
+// The LibreNMS Graylog plugin automatically recognizes `network_event` and falls back
+// to PHP-side classification when this pipeline is not installed.
+
+rule "librenms_normalize_mac_flap"
+when
+  regex("(?i)\\b(MACFLAP|mac[\\s_-]?flap|flapping\\s+between|MAC\\s+address\\s+moved|hostflapping|mac-move)\\b", to_string($message.message)).matches
+then
+  set_field("network_event", "security.mac.flap");
+end
+
+rule "librenms_normalize_loop_detected"
+when
+  regex("(?i)\\b(loop\\s+detected|loopback[-_\\s]?detect|loop[-_\\s]?guard|bpdu[\\s_-]?guard|root[-_\\s]?guard|stp\\s+topology\\s+change)\\b", to_string($message.message)).matches
+then
+  set_field("network_event", "security.loop.detected");
+end
+
+rule "librenms_normalize_bgp_down"
+when
+  regex("(?i)\\b(bgp\\b.*(down|reset|idle|disconnected|notification)|BGP-\\d-ADJCHANGE.*\\bDown\\b)", to_string($message.message)).matches
+then
+  set_field("network_event", "routing.bgp.down");
+end
+
+rule "librenms_normalize_ospf_down"
+when
+  regex("(?i)\\b(ospf\\b.*(down|full\\s+to|adjacency\\s+lost|neighbor\\s+down)|OSPF-\\d-ADJCHG.*\\bDown\\b)", to_string($message.message)).matches
+then
+  set_field("network_event", "routing.ospf.down");
+end
+
+rule "librenms_normalize_vpn_down"
+when
+  regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(down|failed|deleted|peer[-_\\s]?dead)\\b", to_string($message.message)).matches
+then
+  set_field("network_event", "vpn.tunnel.down");
+end
+
+rule "librenms_normalize_power_failure"
+when
+  regex("(?i)\\b(power\\s+supply|psu|fan\\s+tray|overtemp|thermal)\\b.*\\b(fail|failed|fault|down|removed|critical)\\b", to_string($message.message)).matches
+then
+  set_field("network_event", "system.power.failure");
+end
+
+rule "librenms_normalize_config_changed"
+when
+  regex("(?i)(SYS-5-CONFIG_I|UI_COMMIT|configuration\\s+changed|config\\s+changed|configured\\s+from|write\\s+memory)", to_string($message.message)).matches
+then
+  set_field("network_event", "system.config.changed");
+end
+
+rule "librenms_normalize_interface_down"
+when
+  !has_field("network_event") &&
+  regex("(?i)\\b(changed\\s+state\\s+to\\s+down|link[\\s_-]?down|SNMP_TRAP_LINK_DOWN|operational\\s+status\\s+down)\\b", to_string($message.message)).matches
+then
+  set_field("network_event", "interface.down");
+end
+
+rule "librenms_normalize_interface_up"
+when
+  !has_field("network_event") &&
+  regex("(?i)\\b(changed\\s+state\\s+to\\s+up|link[\\s_-]?up|SNMP_TRAP_LINK_UP|operational\\s+status\\s+up)\\b", to_string($message.message)).matches
+then
+  set_field("network_event", "interface.up");
+end

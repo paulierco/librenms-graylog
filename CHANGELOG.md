@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 - 2026-12-08
+
+- **Global Network Log Explorer (`/plugin/graylog/explorer`):** Cross-device log investigation strictly scoped to the viewer's authorized LibreNMS devices, with filters for **Location**, **Vendor / OS**, **Device Group**, **Normalized Network Event**, **Time Range**, **Severity**, and validated **Lucene Query**, mapping every result back to its LibreNMS device.
+- **Unified Incident Timeline (`Timeline` tab on Device Graylog page):** Correlates Graylog syslog messages, LibreNMS Alerts (`alert_log`), and LibreNMS Eventlog (`eventlog` — interface state changes, reboots, Oxidized config changes) in one chronological timeline.
+- **Port-Level Graylog Integration:** Added a **Port filter dropdown** on the Device Graylog tab using vendor-smart interface search variants (`GigabitEthernet1/0/48` / `Gi1/0/48` / `1/0/48`, `Ethernet1/48` / `Eth1/48`, OmniSwitch/Aruba `1/1/48`, Fortinet `port12`, Juniper `ge-0/0/1`), plus automatic interface extraction on every log row.
+- **Vendor-Specific Event Normalization (`EventNormalizer` + `docs/graylog-pipeline-rules.txt`):** Classifies Cisco, ALE/OmniSwitch, Aruba, Juniper, Fortinet, and Palo Alto messages into canonical events (`interface.down`, `interface.up`, `routing.bgp.down`, `routing.ospf.down`, `security.auth.failure`, `security.mac.flap`, `security.loop.detected`, `system.config.changed`, `system.stack.member.lost`, `system.power.failure`, `vpn.tunnel.down`), respecting pre-normalized Graylog pipeline fields with PHP fallback.
+- **Statistical Log-Pattern Anomaly Detection (`PatternAnalyzer`):** Fingerprints warning/error patterns (normalizing IPs, MACs, ports, PIDs, hex, timestamps) to surface **First seen** patterns, **+X% volume spikes**, and **Multi-device** outbreaks on Fleet Overview.
+- **Fleet Logging Compliance & Onboarding Helper:** Added a **Fleet Logging Compliance** progress bar (Logging normally / Reachable but not logging / Unreachable / Mapping unresolved), **Logging Coverage by Location** table, and vendor-specific syslog remediation commands on silent devices.
+
 ## 0.6.0 - 2026-12-08
 
 - **P1 — Cache Fingerprinting:** Included Graylog server URL, configured default stream filters, and `source_field` hash fingerprint in all cache keys (`GraylogDataService::cacheFingerprint()`).

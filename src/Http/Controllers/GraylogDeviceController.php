@@ -39,6 +39,14 @@ final class GraylogDeviceController extends Controller
         return response()->json($service->searchForDevice($device, $request));
     }
 
+    public function timeline(Device $device, Request $request, GraylogDataService $service): JsonResponse
+    {
+        abort_unless(GraylogServiceProvider::isEnabled(), 404);
+        Gate::authorize('view', $device);
+
+        return response()->json($service->deviceTimeline($device, $request));
+    }
+
     public function export(Device $device, Request $request, GraylogDataService $service): StreamedResponse|JsonResponse
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);

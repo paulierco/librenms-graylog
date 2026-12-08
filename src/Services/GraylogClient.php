@@ -771,6 +771,8 @@ final class GraylogClient
             'level_name' => self::severityName($level),
             'facility' => $facility,
             'subsystem' => self::extractSubsystem($message, $extra),
+            'normalized_event' => class_exists(EventNormalizer::class) ? EventNormalizer::classify($message, $extra) : null,
+            'interface' => class_exists(EventNormalizer::class) ? EventNormalizer::extractInterface($message, $extra) : null,
             'message' => $message,
             'streams' => is_array($raw['streams'] ?? null) ? $raw['streams'] : [],
             'fields' => $extra,

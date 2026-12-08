@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogExplorerController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogSettingsController;
 
@@ -19,10 +20,21 @@ Route::middleware(['web', 'auth'])->prefix('plugin/graylog')->name('graylog_plug
     Route::get('/', [GraylogOverviewController::class, 'index'])
         ->name('overview');
 
-    // Device JSON search, histogram, export & optional read-write actions
+    // Global Network Log Explorer (Location / OS / Device Group / Normalized Event search)
+    Route::get('/explorer', [GraylogExplorerController::class, 'index'])
+        ->name('explorer');
+
+    Route::get('/explorer/search', [GraylogExplorerController::class, 'search'])
+        ->name('explorer.search');
+
+    // Device JSON search, unified incident timeline, histogram, export & optional read-write actions
     Route::get('/device/{device}/search', [GraylogDeviceController::class, 'search'])
         ->whereNumber('device')
         ->name('device.search');
+
+    Route::get('/device/{device}/timeline', [GraylogDeviceController::class, 'timeline'])
+        ->whereNumber('device')
+        ->name('device.timeline');
 
     Route::get('/device/{device}/export', [GraylogDeviceController::class, 'export'])
         ->whereNumber('device')

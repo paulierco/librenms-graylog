@@ -32,8 +32,11 @@
                        class="btn {{ $range === $sec ? 'btn-primary' : 'btn-default' }}">{{ $label }}</a>
                 @endforeach
             </div>
+            <a href="{{ route('graylog_plugin.explorer') }}" class="btn btn-primary btn-sm" style="margin-left: 6px;">
+                <i class="fa fa-search" aria-hidden="true"></i> Log Explorer
+            </a>
             <a href="{{ route('graylog_plugin.overview', ['range' => $range, 'refresh' => '1']) }}"
-               class="btn btn-default btn-sm" style="margin-left: 6px;">
+               class="btn btn-default btn-sm" style="margin-left: 4px;">
                 <i class="fa fa-refresh" aria-hidden="true"></i> Refresh
             </a>
             @if ($publicUrl !== '')
@@ -137,6 +140,41 @@
             </div>
         </div>
 
+        {{-- Fleet Logging Compliance Progress Strip --}}
+        @php
+            $compTotal = max(1, (int) ($totals['authorized_devices'] ?? 0));
+            $compLog = (int) ($compliance['logging_normally'] ?? 0);
+            $compReachSilent = (int) ($compliance['reachable_not_logging'] ?? 0);
+            $compUnreach = (int) ($compliance['unreachable'] ?? 0);
+            $compUnres = (int) ($compliance['mapping_unresolved'] ?? 0);
+            $pctLog = round(($compLog / $compTotal) * 100, 1);
+            $pctReachSilent = round(($compReachSilent / $compTotal) * 100, 1);
+            $pctUnreach = round(($compUnreach / $compTotal) * 100, 1);
+            $pctUnres = round(($compUnres / $compTotal) * 100, 1);
+        @endphp
+        @if (($totals['authorized_devices'] ?? 0) > 0 && ($auditStatus ?? 'ok') !== 'graylog_unavailable')
+            <div class="panel panel-default" style="margin-bottom: 14px;">
+                <div class="panel-body" style="padding: 10px 14px;">
+                    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; font-size: 12px; margin-bottom: 6px; gap: 8px;">
+                        <strong>Fleet Logging Compliance</strong>
+                        <span>
+                            <span class="text-success"><strong>{{ number_format($compLog) }}</strong> Logging normally ({{ $pctLog }}%)</span> &nbsp;·&nbsp;
+                            <span class="text-danger"><strong>{{ number_format($compReachSilent) }}</strong> Reachable, not logging</span> &nbsp;·&nbsp;
+                            <span class="text-muted"><strong>{{ number_format($compUnreach) }}</strong> Unreachable</span>
+                            @if ($compUnres > 0)
+                                &nbsp;·&nbsp; <span class="text-warning"><strong>{{ number_format($compUnres) }}</strong> Mapping unresolved</span>
+                            @endif
+                        </span>
+                    </div>
+                    <div class="progress" style="height: 10px; margin-bottom: 0;">
+                        <div class="progress-bar progress-bar-success" style="width: {{ $pctLog }}%;" title="Logging normally: {{ $compLog }}"></div>
+                        <div class="progress-bar progress-bar-danger" style="width: {{ $pctReachSilent }}%;" title="Reachable but not logging: {{ $compReachSilent }}"></div>
+                        <div class="progress-bar progress-bar-warning" style="width: {{ $pctUnres }}%;" title="Mapping unresolved: {{ $compUnres }}"></div>
+                    </div>
+                </div>
+            </div>
+        @endif
+
         <div class="row">
             {{-- Top Noisy Devices --}}
             <div class="col-md-7">
@@ -202,21 +240,27 @@
                                 <thead>
                                     <tr>
                                         <th>Device</th>
-                                        <th>OS</th>
-                                        <th>IP</th>
+                                        <th>State</th>
+                                        <th>Syslog Onboarding Hint</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     @forelse (array_slice($silentDevices, 0, 50) as $sItem)
                                         @php
                                             $sDev = $sItem['device'];
+                                            $sReach = ! empty($sItem['reachable']);
                                         @endphp
                                         <tr>
                                             <td>
                                                 <a href="{{ route('device.graylog7', ['device' => $sDev->device_id]) }}">{{ $sDev->hostname }}</a>
+                                                <div class="text-muted" style="font-size: 10px;">{{ $sDev->os ?? '' }} · <code>{{ $sDev->ip ?? '' }}</code></div>
                                             </td>
-                                            <td>{{ $sDev->os ?? '' }}</td>
-                                            <td><code>{{ $sDev->ip ?? '' }}</code></td>
+                                            <td>
+                                                <span class="label {{ $sReach ? 'label-danger' : 'label-default' }}">
+                                                    {{ $sReach ? 'Up / Silent' : 'Down' }}
+                                                </span>
+                                            </td>
+                                            <td><code style="font-size: 10px; word-break: break-word;">{{ $sItem['remediation'] ?? '' }}</code></td>
                                         </tr>
                                     @empty
                                         <tr>
@@ -299,6 +343,101 @@
                 @endif
             </div>
         </div>
+
+        {{-- Detected Log Anomalies & Location Logging Coverage --}}
+        @if (! empty($anomalies) || ! empty($locationCoverage))
+        <div class="row">
+            @if (! empty($anomalies))
+            <div class="col-md-7">
+                <div class="panel panel-default">
+                    <div class="panel-heading">
+                        <strong><i class="fa fa-bolt" aria-hidden="true"></i> Detected Log Anomalies</strong>
+                        <span class="badge pull-right">{{ count($anomalies) }}</span>
+                    </div>
+                    <div class="table-responsive" style="max-height: 250px; overflow-y: auto;">
+                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                            <thead>
+                                <tr>
+                                    <th>Pattern / Event</th>
+                                    <th class="text-right">Count</th>
+                                    <th class="text-right">Sources</th>
+                                    <th class="text-right">Signal</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach ($anomalies as $an)
+                                    <tr>
+                                        <td style="font-family: monospace; font-size: 11px; word-break: break-word;">
+                                            @if (! empty($an['normalized_event']))
+                                                <span class="label label-info">{{ $an['normalized_event'] }}</span>
+                                            @endif
+                                            {{ \Illuminate\Support\Str::limit((string) ($an['template'] ?? ''), 120) }}
+                                        </td>
+                                        <td class="text-right">{{ number_format((int) ($an['count'] ?? 0)) }}</td>
+                                        <td class="text-right">{{ number_format((int) ($an['affected_sources'] ?? 0)) }}</td>
+                                        <td class="text-right" style="white-space: nowrap;">
+                                            @if (! empty($an['is_new']))
+                                                <span class="label label-primary">First seen</span>
+                                            @elseif (($an['change_pct'] ?? null) !== null && $an['change_pct'] >= 100)
+                                                <span class="label label-danger">+{{ number_format((int) $an['change_pct']) }}%</span>
+                                            @elseif (($an['affected_sources'] ?? 0) >= 2)
+                                                <span class="label label-warning">Multi-device</span>
+                                            @else
+                                                <span class="label label-default">Recurring</span>
+                                            @endif
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            @endif
+
+            @if (! empty($locationCoverage))
+            <div class="{{ ! empty($anomalies) ? 'col-md-5' : 'col-md-12' }}">
+                <div class="panel panel-default">
+                    <div class="panel-heading">
+                        <strong><i class="fa fa-map-marker" aria-hidden="true"></i> Logging Coverage by Location</strong>
+                    </div>
+                    <div class="table-responsive" style="max-height: 250px; overflow-y: auto;">
+                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                            <thead>
+                                <tr>
+                                    <th>Location</th>
+                                    <th class="text-right">Logging</th>
+                                    <th class="text-right">Up/Silent</th>
+                                    <th class="text-right">Coverage</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach ($locationCoverage as $lc)
+                                    <tr>
+                                        <td>{{ $lc['location'] }}</td>
+                                        <td class="text-right">{{ $lc['logging'] }} / {{ $lc['total'] }}</td>
+                                        <td class="text-right">
+                                            @if ($lc['reachable_silent'] > 0)
+                                                <span class="label label-danger">{{ $lc['reachable_silent'] }}</span>
+                                            @else
+                                                <span class="text-muted">0</span>
+                                            @endif
+                                        </td>
+                                        <td class="text-right">
+                                            <span class="label {{ $lc['coverage_pct'] >= 90 ? 'label-success' : ($lc['coverage_pct'] >= 50 ? 'label-warning' : 'label-danger') }}">
+                                                {{ $lc['coverage_pct'] }}%
+                                            </span>
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            @endif
+        </div>
+        @endif
 
         <div class="row">
             @if (! empty($canViewGlobal))

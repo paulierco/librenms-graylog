@@ -34,14 +34,22 @@
 .gl-sub-badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px; border: 1px solid rgba(128,128,128,0.35); font-family: monospace; white-space: nowrap; }
 .gl-cnt-badge { display: inline-block; min-width: 30px; text-align: center; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 10px; background: #337ab7; color: #fff; }
 .gl-group-list { margin: 6px 0 0 0; padding-left: 18px; font-family: monospace; font-size: 11px; max-height: 200px; overflow-y: auto; }
+.gl-tl-item { border-left: 3px solid #5bc0de; padding: 6px 12px; margin-bottom: 8px; background: rgba(128,128,128,.04); border-radius: 0 4px 4px 0; }
+.gl-tl-danger { border-left-color: #d9534f; }
+.gl-tl-warning { border-left-color: #f0ad4e; }
+.gl-tl-success { border-left-color: #5cb85c; }
+.gl-ev-tag { display: inline-block; font-size: 10px; font-family: monospace; padding: 1px 5px; border-radius: 3px; background: rgba(91,192,222,.18); border: 1px solid rgba(91,192,222,.4); margin-top: 2px; }
 </style>
 
 <div class="gl-wrap" id="gl-device-app"
      data-search-url="{{ route('graylog_plugin.device.search', ['device' => $device->device_id]) }}"
+     data-timeline-url="{{ route('graylog_plugin.device.timeline', ['device' => $device->device_id]) }}"
      data-export-url="{{ route('graylog_plugin.device.export', ['device' => $device->device_id]) }}"
      data-rule-url="{{ route('graylog_plugin.device.stream_rule', ['device' => $device->device_id]) }}"
      data-default-range="{{ $defaultRange }}"
      data-default-limit="{{ $defaultLimit }}"
+     data-initial-q="{{ $initialQuery ?? '' }}"
+     data-initial-port="{{ (int) ($selectedPortId ?? 0) }}"
      data-csrf="{{ csrf_token() }}">
 
     @if (! $configured)
@@ -71,6 +79,7 @@
             <div class="btn-group btn-group-xs" id="gl-view-group" role="group" aria-label="View mode">
                 <button type="button" class="btn btn-primary gl-view-btn" data-view="raw" title="Chronological log stream">Raw</button>
                 <button type="button" class="btn btn-default gl-view-btn" data-view="grouped" title="Collapse repeated log patterns with occurrence counts">Grouped</button>
+                <button type="button" class="btn btn-default gl-view-btn" data-view="timeline" title="Unified Incident Timeline: Graylog + LibreNMS Alerts + Eventlog">Timeline</button>
             </div>
 
             <div style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
@@ -98,18 +107,28 @@
 
         {{-- Search & Filter Bar --}}
         <form id="gl-search-form" class="row" style="margin-bottom: 10px;">
-            <div class="col-md-5" style="margin-bottom: 6px;">
+            <div class="col-md-4" style="margin-bottom: 6px;">
                 <div class="input-group input-group-sm">
                     <span class="input-group-addon"><i class="fa fa-search" aria-hidden="true"></i></span>
-                    <input type="text" id="gl-query" class="form-control"
-                           placeholder="Lucene query (e.g. NOT &quot;flashManager&quot;, action:deny AND dstport:443)">
+                    <input type="text" id="gl-query" class="form-control" value="{{ $initialQuery ?? '' }}"
+                           placeholder="Lucene query (e.g. NOT &quot;flashManager&quot;, action:deny)">
                     <span class="input-group-btn">
                         <button type="submit" class="btn btn-primary">Search</button>
                         <button type="button" id="gl-clear-btn" class="btn btn-default" title="Clear query &amp; filters">&times;</button>
                     </span>
                 </div>
             </div>
-            <div class="col-md-3" style="margin-bottom: 6px;">
+            <div class="col-md-2" style="margin-bottom: 6px;">
+                <select id="gl-port" class="form-control input-sm" title="Filter logs to a specific LibreNMS port">
+                    <option value="">All Ports ({{ count($devicePorts ?? []) }})</option>
+                    @foreach (($devicePorts ?? []) as $dp)
+                        <option value="{{ $dp['port_id'] }}" {{ ((int) ($selectedPortId ?? 0)) === $dp['port_id'] ? 'selected' : '' }}>
+                            {{ $dp['name'] }}{{ $dp['alias'] !== '' ? ' — '.$dp['alias'] : '' }}
+                        </option>
+                    @endforeach
+                </select>
+            </div>
+            <div class="col-md-2" style="margin-bottom: 6px;">
                 <select id="gl-stream" class="form-control input-sm">
                     <option value="">All Streams</option>
                     @foreach ($streams as $st)
@@ -192,8 +211,19 @@
             <div id="gl-histogram" style="height: 84px; width: 100%;"></div>
         </div>
 
+        {{-- Unified Incident Timeline Panel (toggled via Timeline button) --}}
+        <div id="gl-timeline-panel" class="panel panel-default" style="display: none;">
+            <div class="panel-heading" style="display: flex; justify-content: space-between; align-items: center;">
+                <strong><i class="fa fa-clock-o" aria-hidden="true"></i> Unified Incident Timeline (Graylog + LibreNMS Alerts + Eventlog)</strong>
+                <span id="gl-timeline-counts" class="text-muted" style="font-size: 11px;"></span>
+            </div>
+            <div id="gl-timeline-body" class="panel-body" style="max-height: 540px; overflow-y: auto;">
+                <div class="text-muted text-center">Loading correlated incident timeline…</div>
+            </div>
+        </div>
+
         {{-- Messages Table --}}
-        <div class="panel panel-default">
+        <div id="gl-messages-panel" class="panel panel-default">
             <div class="table-responsive">
                 <table class="table table-condensed table-hover" style="margin-bottom: 0;">
                     <thead>
@@ -258,6 +288,7 @@
     if (!root) return;
 
     var searchUrl = root.getAttribute('data-search-url');
+    var timelineUrl = root.getAttribute('data-timeline-url');
     var exportUrl = root.getAttribute('data-export-url');
     var ruleUrl = root.getAttribute('data-rule-url');
     var csrf = root.getAttribute('data-csrf');
@@ -266,15 +297,21 @@
         range: parseInt(root.getAttribute('data-default-range') || '3600', 10),
         limit: parseInt(root.getAttribute('data-default-limit') || '50', 10),
         page: 1,
-        q: '',
+        q: root.getAttribute('data-initial-q') || '',
+        portId: root.getAttribute('data-initial-port') || '',
         stream: '',
         level: '',
         viewMode: 'raw',
         lastRows: [],
         timer: null
     };
+    if (state.portId === '0') state.portId = '';
 
     var tbody = document.getElementById('gl-tbody');
+    var msgPanel = document.getElementById('gl-messages-panel');
+    var tlPanel = document.getElementById('gl-timeline-panel');
+    var tlBody = document.getElementById('gl-timeline-body');
+    var tlCounts = document.getElementById('gl-timeline-counts');
     var errBox = document.getElementById('gl-error-box');
     var histoEl = document.getElementById('gl-histogram');
     var subBar = document.getElementById('gl-sub-bar');
@@ -287,6 +324,7 @@
     var csvLink = document.getElementById('gl-export-csv');
     var jsonLink = document.getElementById('gl-export-json');
     var queryInput = document.getElementById('gl-query');
+    var portSelect = document.getElementById('gl-port');
     var streamSelect = document.getElementById('gl-stream');
     var levelSelect = document.getElementById('gl-level');
     var limitSelect = document.getElementById('gl-limit');
@@ -312,6 +350,7 @@
         p.set('limit', String(state.limit));
         p.set('page', String(state.page));
         if (state.q) p.set('q', state.q);
+        if (state.portId) p.set('port_id', state.portId);
         if (state.stream) p.set('stream', state.stream);
         if (state.level !== '') p.set('level', state.level);
         return p;
@@ -591,10 +630,14 @@
         rows.forEach(function (row) {
             var tr = document.createElement('tr');
             tr.className = 'gl-row';
+            var subHtml = row.subsystem ? '<span class="gl-sub-badge">' + esc(row.subsystem) + '</span>' : '<code>' + esc(row.source || row.gl2_remote_ip) + '</code>';
+            if (row.normalized_event) {
+                subHtml += '<div><span class="gl-ev-tag">' + esc(row.normalized_event) + '</span></div>';
+            }
             tr.innerHTML =
                 '<td style="white-space:nowrap;font-size:12px;">' + esc(row.timestamp) + '</td>' +
                 '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
-                '<td>' + (row.subsystem ? '<span class="gl-sub-badge">' + esc(row.subsystem) + '</span>' : '<code>' + esc(row.source || row.gl2_remote_ip) + '</code>') + '</td>' +
+                '<td>' + subHtml + '</td>' +
                 '<td style="font-size:12px;">' + esc(row.facility) + '</td>' +
                 '<td class="gl-msg-cell">' + esc(row.message) + '</td>';
 
@@ -615,7 +658,48 @@
         });
     }
 
+    function loadTimeline() {
+        if (!tlBody || !timelineUrl) return;
+        tlBody.innerHTML = '<div class="text-muted text-center" style="padding: 16px;">Loading correlated incident timeline…</div>';
+        fetch(timelineUrl + '?range=' + encodeURIComponent(String(state.range)), { headers: { 'Accept': 'application/json' } })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                var evs = d.events || [];
+                var c = d.counts || {};
+                if (tlCounts) {
+                    tlCounts.textContent = 'Graylog: ' + (c.graylog || 0) + ' · Alerts: ' + (c.alert || 0) + ' · Eventlog: ' + (c.eventlog || 0);
+                }
+                if (!evs.length) {
+                    tlBody.innerHTML = '<div class="text-muted text-center" style="padding: 16px;">No correlated incidents, alerts, or notable logs in this window.</div>';
+                    return;
+                }
+                tlBody.innerHTML = evs.map(function (ev) {
+                    var cls = 'gl-tl-item' + (ev.severity === 'danger' ? ' gl-tl-danger' : (ev.severity === 'warning' ? ' gl-tl-warning' : (ev.severity === 'success' ? ' gl-tl-success' : '')));
+                    var badgeHtml = ev.badge ? ' <span class="gl-ev-tag">' + esc(ev.badge) + '</span>' : '';
+                    var ifHtml = ev.interface ? ' <code style="font-size:11px;">' + esc(ev.interface) + '</code>' : '';
+                    return '<div class="' + cls + '">' +
+                        '<div style="font-size:11px;" class="text-muted">' +
+                            '<strong>' + esc(ev.timestamp) + '</strong> · <span class="label label-default">' + esc(ev.source_label) + '</span>' + badgeHtml + ifHtml +
+                        '</div>' +
+                        '<div style="font-weight:600;margin-top:2px;">' + esc(ev.title) + '</div>' +
+                        '<div class="gl-msg-cell" style="margin-top:2px;">' + esc(ev.message) + '</div>' +
+                    '</div>';
+                }).join('');
+            })
+            .catch(function (e) {
+                tlBody.innerHTML = '<div class="alert alert-danger">Timeline failed: ' + esc(e.message) + '</div>';
+            });
+    }
+
     function renderTable() {
+        if (state.viewMode === 'timeline') {
+            if (msgPanel) msgPanel.style.display = 'none';
+            if (tlPanel) tlPanel.style.display = '';
+            loadTimeline();
+            return;
+        }
+        if (tlPanel) tlPanel.style.display = 'none';
+        if (msgPanel) msgPanel.style.display = '';
         var col4 = document.getElementById('gl-col4-head');
         if (col4) {
             col4.textContent = state.viewMode === 'grouped' ? 'Count' : 'Facility';
@@ -684,10 +768,12 @@
 
     document.getElementById('gl-clear-btn').addEventListener('click', function () {
         state.q = '';
+        state.portId = '';
         state.level = '';
         state.stream = '';
         state.page = 1;
         queryInput.value = '';
+        if (portSelect) portSelect.value = '';
         levelSelect.value = '';
         streamSelect.value = '';
         document.querySelectorAll('#gl-quick-pills .gl-pill').forEach(function (p, i) {
@@ -696,8 +782,10 @@
         loadLogs();
     });
 
-    [streamSelect, levelSelect, limitSelect].forEach(function (el) {
+    [portSelect, streamSelect, levelSelect, limitSelect].forEach(function (el) {
+        if (!el) return;
         el.addEventListener('change', function () {
+            state.portId = portSelect ? portSelect.value : '';
             state.stream = streamSelect.value;
             state.level = levelSelect.value;
             state.limit = parseInt(limitSelect.value, 10) || 50;

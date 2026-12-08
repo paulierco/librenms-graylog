@@ -8,6 +8,7 @@ use App\Models\Device;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Throwable;
 
@@ -70,6 +71,32 @@ final class GraylogDataService
         $defaultRange = (int) $request->query('range', (int) ($settings['default_range'] ?? 3600));
         $defaultLimit = (int) ($settings['default_limit'] ?? 50);
 
+        $devicePorts = [];
+        if (class_exists(DB::class)) {
+            try {
+                $pRows = DB::table('ports')
+                    ->where('device_id', $device->device_id)
+                    ->where('deleted', 0)
+                    ->orderBy('ifIndex')
+                    ->limit(300)
+                    ->select(['port_id', 'ifName', 'ifDescr', 'ifAlias', 'ifOperStatus'])
+                    ->get();
+                foreach ($pRows as $pr) {
+                    $name = trim((string) ($pr->ifName ?: $pr->ifDescr));
+                    if ($name !== '') {
+                        $devicePorts[] = [
+                            'port_id' => (int) $pr->port_id,
+                            'name' => $name,
+                            'alias' => trim((string) ($pr->ifAlias ?? '')),
+                            'oper' => (string) ($pr->ifOperStatus ?? ''),
+                        ];
+                    }
+                }
+            } catch (Throwable) {
+                // Ignore if ports table unavailable
+            }
+        }
+
         return [
             'device' => $device,
             'configured' => $api->isConfigured(),
@@ -81,6 +108,9 @@ final class GraylogDataService
             'sourceField' => $sourceField,
             'streams' => $streams,
             'streamsError' => $streamsError,
+            'devicePorts' => $devicePorts,
+            'selectedPortId' => (int) $request->query('port_id', 0),
+            'initialQuery' => trim((string) $request->query('q', '')),
             'defaultRange' => max(300, min(2592000, $defaultRange)),
             'defaultLimit' => max(10, min(250, $defaultLimit)),
             'defaultStreams' => self::parseStreamList((string) ($settings['default_streams'] ?? '')),
@@ -154,7 +184,35 @@ final class GraylogDataService
         $levelRaw = $request->query('level', '');
         $maxLevel = ($levelRaw !== '' && is_numeric($levelRaw)) ? max(0, min(7, (int) $levelRaw)) : null;
 
-        $composedQuery = DeviceMatcher::composeQuery($deviceClause, $validatedQuery['query'], $maxLevel);
+        // Optional Port-Level filter (strictly verified to belong to this device).
+        $extraQueryParts = [];
+        if ($validatedQuery['query'] !== '') {
+            $extraQueryParts[] = '('.$validatedQuery['query'].')';
+        }
+        $portId = (int) $request->query('port_id', 0);
+        if ($portId > 0 && class_exists(DB::class)) {
+            try {
+                $portRow = DB::table('ports')
+                    ->where('port_id', $portId)
+                    ->where('device_id', $device->device_id)
+                    ->select(['ifName', 'ifDescr'])
+                    ->first();
+                if ($portRow !== null) {
+                    $portClause = EventNormalizer::buildPortLuceneClause(
+                        (string) ($portRow->ifName ?? ''),
+                        (string) ($portRow->ifDescr ?? '')
+                    );
+                    if ($portClause !== '') {
+                        $extraQueryParts[] = $portClause;
+                    }
+                }
+            } catch (Throwable) {
+                // Ignore if ports query fails
+            }
+        }
+
+        $effectiveUserQuery = implode(' AND ', $extraQueryParts);
+        $composedQuery = DeviceMatcher::composeQuery($deviceClause, $effectiveUserQuery, $maxLevel);
         if ($composedQuery === '') {
             return [
                 'ok' => false,
@@ -280,6 +338,15 @@ final class GraylogDataService
             'silentDevices' => [],
             'unknownDevices' => [],
             'shadowSources' => [],
+            'locationCoverage' => [],
+            'anomalies' => [],
+            'compliance' => [
+                'logging_normally' => 0,
+                'reachable_not_logging' => 0,
+                'unreachable' => 0,
+                'mapping_unresolved' => 0,
+                'other_unknown' => 0,
+            ],
             'streams' => [],
             'inputs' => [],
             'events' => [],
@@ -547,6 +614,8 @@ final class GraylogDataService
                 $silentDevices[] = [
                     'device' => $device,
                     'candidates' => $candidates,
+                    'reachable' => ((int) ($device->status ?? 0)) === 1,
+                    'remediation' => EventNormalizer::syslogRemediationHint($device->os ?? null),
                     'match_method' => $matchMeta['method'],
                     'match_confidence' => $matchMeta['confidence'],
                     'suppressed_aliases' => $matchMeta['suppressed_aliases'],
@@ -599,6 +668,87 @@ final class GraylogDataService
             }));
         }
 
+        // Compute Logging Compliance breakdown & Location Logging Coverage (Section 4).
+        $reachableNotLogging = 0;
+        $unreachableSilent = 0;
+        foreach ($silentDevices as $sItem) {
+            if (! empty($sItem['reachable'])) {
+                $reachableNotLogging++;
+            } else {
+                $unreachableSilent++;
+            }
+        }
+        $mappingUnresolved = 0;
+        $otherUnknown = 0;
+        foreach ($unknownDevices as $uItem) {
+            if (($uItem['audit_state'] ?? '') === self::AUDIT_MAPPING_MISSING) {
+                $mappingUnresolved++;
+            } else {
+                $otherUnknown++;
+            }
+        }
+
+        // Location coverage breakdown
+        $locNames = [];
+        $locIds = array_values(array_unique(array_filter(array_map(
+            static fn (Device $d): int => (int) ($d->location_id ?? 0),
+            $devices
+        ), static fn (int $id): bool => $id > 0)));
+        if ($locIds !== [] && class_exists(DB::class)) {
+            try {
+                foreach (DB::table('locations')->whereIn('id', $locIds)->select(['id', 'location'])->get() as $lr) {
+                    $locNames[(int) $lr->id] = (string) $lr->location;
+                }
+            } catch (Throwable) {
+                // Ignore if locations table unavailable
+            }
+        }
+        $activeDeviceIds = [];
+        foreach ($topDevices as $td) {
+            $activeDeviceIds[(int) $td['device']->device_id] = true;
+        }
+        $locStats = [];
+        foreach ($devices as $d) {
+            $lid = (int) ($d->location_id ?? 0);
+            $lname = $lid > 0 ? ($locNames[$lid] ?? "Location #{$lid}") : 'Unassigned';
+            if (! isset($locStats[$lname])) {
+                $locStats[$lname] = ['location' => $lname, 'total' => 0, 'logging' => 0, 'reachable_silent' => 0];
+            }
+            $locStats[$lname]['total']++;
+            if (isset($activeDeviceIds[(int) $d->device_id])) {
+                $locStats[$lname]['logging']++;
+            } elseif (! $sourceCollectionFailed && ! $incompleteAudit && ((int) ($d->status ?? 0)) === 1) {
+                $locStats[$lname]['reachable_silent']++;
+            }
+        }
+        $locationCoverage = [];
+        foreach ($locStats as $ls) {
+            $ls['coverage_pct'] = $ls['total'] > 0 ? (int) round(($ls['logging'] / $ls['total']) * 100) : 0;
+            $locationCoverage[] = $ls;
+        }
+        usort($locationCoverage, static fn (array $a, array $b): int => $a['coverage_pct'] <=> $b['coverage_pct'] ?: $b['total'] <=> $a['total']);
+
+        // Statistical log-pattern anomaly detection across recent warnings/errors (Section 3.5).
+        $anomalies = [];
+        if (! $sourceCollectionFailed && class_exists(PatternAnalyzer::class)) {
+            $anomQuery = $canViewGlobal
+                ? 'level:<=4'
+                : DeviceMatcher::composeQuery(
+                    DeviceMatcher::buildDeviceQuery(array_slice($allAuthorizedCandidates, 0, 100), $sourceField, $matchAny),
+                    '',
+                    4
+                );
+            if ($anomQuery !== '') {
+                $anomKey = $canViewGlobal
+                    ? "anom:global:{$range}"
+                    : 'anom:user:'.((int) ($user->user_id ?? $user->getKey() ?? 0)).":{$range}";
+                $anomRes = $fetch($anomKey, static fn (): array => $api->searchMessages($anomQuery, ['type' => 'relative', 'from' => $range], 150, 0, $streamsFilter));
+                if (empty($anomRes['error']) && ! empty($anomRes['rows'])) {
+                    $anomalies = PatternAnalyzer::analyze($anomRes['rows'], PatternAnalyzer::loadBaseline());
+                }
+            }
+        }
+
         $base['auditStatus'] = match (true) {
             $sourceCollectionFailed => self::AUDIT_GRAYLOG_UNAVAILABLE,
             $incompleteAudit => self::AUDIT_INCOMPLETE_RESULTS,
@@ -615,6 +765,15 @@ final class GraylogDataService
         $base['silentDevices'] = $silentDevices;
         $base['unknownDevices'] = $unknownDevices;
         $base['shadowSources'] = $shadowSources;
+        $base['locationCoverage'] = array_slice($locationCoverage, 0, 20);
+        $base['anomalies'] = $anomalies;
+        $base['compliance'] = [
+            'logging_normally' => count($topDevices),
+            'reachable_not_logging' => $reachableNotLogging,
+            'unreachable' => $unreachableSilent,
+            'mapping_unresolved' => $mappingUnresolved,
+            'other_unknown' => $otherUnknown,
+        ];
         $base['totals'] = [
             'authorized_devices' => count($devices),
             'active_logging_devices' => count($topDevices),
@@ -1369,7 +1528,17 @@ final class GraylogDataService
             // Invoke LibreNMS's Eloquent scopeHasAccess() directly (never guard with method_exists on Builder).
             return Device::hasAccess($user)
                 ->where('devices.disabled', 0)
-                ->select(['devices.device_id', 'devices.hostname', 'devices.sysName', 'devices.ip', 'devices.os', 'devices.status', 'devices.disabled'])
+                ->select([
+                    'devices.device_id',
+                    'devices.hostname',
+                    'devices.sysName',
+                    'devices.ip',
+                    'devices.os',
+                    'devices.type',
+                    'devices.status',
+                    'devices.disabled',
+                    'devices.location_id',
+                ])
                 ->orderBy('devices.hostname')
                 ->get()
                 ->all();
@@ -1377,5 +1546,405 @@ final class GraylogDataService
             // Fail closed if authorization query cannot be established.
             return [];
         }
+    }
+
+    /**
+     * Load filter facets (Locations, OSes, Device Groups, Normalized Events) strictly
+     * scoped to the viewer's authorized LibreNMS devices for the Network Log Explorer.
+     *
+     * @return array<string, mixed>
+     */
+    public function explorerFacets(?User $user): array
+    {
+        $api = $this->api();
+        $devices = $this->authorizedDevices($user);
+
+        $osSet = [];
+        $locationIds = [];
+        $deviceIds = [];
+
+        foreach ($devices as $dev) {
+            $deviceIds[] = (int) $dev->device_id;
+            $os = trim((string) ($dev->os ?? ''));
+            if ($os !== '') {
+                $osSet[$os] = true;
+            }
+            $locId = (int) ($dev->location_id ?? 0);
+            if ($locId > 0) {
+                $locationIds[$locId] = true;
+            }
+        }
+
+        $oses = array_keys($osSet);
+        sort($oses, SORT_NATURAL | SORT_FLAG_CASE);
+
+        $locations = [];
+        if ($locationIds !== [] && class_exists(DB::class)) {
+            try {
+                $rows = DB::table('locations')
+                    ->whereIn('id', array_keys($locationIds))
+                    ->select(['id', 'location'])
+                    ->orderBy('location')
+                    ->get();
+                foreach ($rows as $r) {
+                    $locations[] = ['id' => (int) $r->id, 'name' => (string) $r->location];
+                }
+            } catch (Throwable) {
+                // Ignore if locations table unavailable
+            }
+        }
+
+        $deviceGroups = [];
+        if ($deviceIds !== [] && class_exists(DB::class)) {
+            try {
+                $rows = DB::table('device_groups')
+                    ->join('device_group_device', 'device_groups.id', '=', 'device_group_device.device_group_id')
+                    ->whereIn('device_group_device.device_id', array_slice($deviceIds, 0, 5000))
+                    ->select(['device_groups.id', 'device_groups.name'])
+                    ->distinct()
+                    ->orderBy('device_groups.name')
+                    ->get();
+                foreach ($rows as $r) {
+                    $deviceGroups[] = ['id' => (int) $r->id, 'name' => (string) $r->name];
+                }
+            } catch (Throwable) {
+                // Ignore if device_groups table unavailable
+            }
+        }
+
+        return [
+            'configured' => $api->isConfigured(),
+            'publicUrl' => $this->publicBaseUrl(),
+            'locations' => $locations,
+            'oses' => $oses,
+            'deviceGroups' => $deviceGroups,
+            'eventCatalog' => EventNormalizer::catalog(),
+        ];
+    }
+
+    /**
+     * Global Network Log Explorer search across authorized LibreNMS devices filtered
+     * by Location, Vendor/OS, Device Group, Normalized Event Type, Severity, and Lucene query.
+     *
+     * @return array<string, mixed>
+     */
+    public function searchFleet(?User $user, Request $request): array
+    {
+        $api = $this->api();
+        if (! $api->isConfigured() || $user === null) {
+            return ['ok' => false, 'error' => 'Graylog 7 plugin is not configured or user is unauthorized.', 'rows' => [], 'total' => 0, 'matched_devices_count' => 0, 'deep_link' => ''];
+        }
+
+        $settings = SettingsStore::all();
+        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
+        $streams = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+
+        $devices = $this->authorizedDevices($user);
+
+        // Apply Location, OS, and Device Group filters strictly within the user's authorized device set.
+        $locationId = (int) $request->query('location_id', 0);
+        $osFilter = trim((string) $request->query('os', ''));
+        $groupId = (int) $request->query('group_id', 0);
+
+        $groupDeviceIds = null;
+        if ($groupId > 0 && class_exists(DB::class)) {
+            try {
+                $groupDeviceIds = array_flip(
+                    DB::table('device_group_device')
+                        ->where('device_group_id', $groupId)
+                        ->pluck('device_id')
+                        ->map(static fn (mixed $v): int => (int) $v)
+                        ->all()
+                );
+            } catch (Throwable) {
+                $groupDeviceIds = [];
+            }
+        }
+
+        $filteredDevices = array_values(array_filter($devices, static function (Device $d) use ($locationId, $osFilter, $groupDeviceIds): bool {
+            if ($locationId > 0 && (int) ($d->location_id ?? 0) !== $locationId) {
+                return false;
+            }
+            if ($osFilter !== '' && strcasecmp((string) ($d->os ?? ''), $osFilter) !== 0) {
+                return false;
+            }
+            if ($groupDeviceIds !== null && ! isset($groupDeviceIds[(int) $d->device_id])) {
+                return false;
+            }
+
+            return true;
+        }));
+
+        if ($filteredDevices === []) {
+            return [
+                'ok' => true,
+                'error' => null,
+                'rows' => [],
+                'total' => 0,
+                'matched_devices_count' => 0,
+                'deep_link' => '',
+            ];
+        }
+
+        $userQuery = trim((string) $request->query('q', ''));
+        $validatedQuery = DeviceMatcher::validateUserQuery($userQuery);
+        if (! $validatedQuery['ok']) {
+            return [
+                'ok' => false,
+                'error' => (string) ($validatedQuery['error'] ?? 'Invalid search query.'),
+                'rows' => [],
+                'total' => 0,
+                'matched_devices_count' => count($filteredDevices),
+                'deep_link' => '',
+            ];
+        }
+
+        $eventType = trim((string) $request->query('event_type', ''));
+        $eventLucene = $eventType !== '' ? EventNormalizer::luceneForEvent($eventType) : '';
+
+        $combinedUserParts = [];
+        if ($validatedQuery['query'] !== '') {
+            $combinedUserParts[] = '('.$validatedQuery['query'].')';
+        }
+        if ($eventLucene !== '') {
+            $combinedUserParts[] = '('.$eventLucene.')';
+        }
+        $combinedUserQuery = implode(' AND ', $combinedUserParts);
+
+        $levelRaw = $request->query('level', '');
+        $maxLevel = ($levelRaw !== '' && is_numeric($levelRaw)) ? max(0, min(7, (int) $levelRaw)) : null;
+
+        $range = max(300, min(self::MAX_WINDOW_SECONDS, (int) $request->query('range', 3600)));
+        $timerange = ['type' => 'relative', 'from' => $range];
+        $limit = max(10, min(250, (int) $request->query('limit', 50)));
+        $maxPage = max(1, (int) floor(self::MAX_SEARCH_OFFSET / $limit) + 1);
+        $page = max(1, min($maxPage, (int) $request->query('page', 1)));
+        $offset = min(self::MAX_SEARCH_OFFSET, ($page - 1) * $limit);
+
+        $bulkMatches = DeviceMatcher::matchDevicesBulk($filteredDevices, $deviceMap, $matchAny);
+        $sourceToDevice = [];
+        $allCandidates = [];
+        foreach ($filteredDevices as $dev) {
+            $cands = $bulkMatches[(int) $dev->device_id]['candidates'] ?? [];
+            foreach ($cands as $c) {
+                $k = strtolower($c);
+                if (! isset($sourceToDevice[$k])) {
+                    $sourceToDevice[$k] = $dev;
+                    $allCandidates[] = $c;
+                }
+            }
+        }
+
+        $hasDeviceFilter = $locationId > 0 || $osFilter !== '' || $groupId > 0;
+        $canViewGlobal = self::canViewGlobalFleet($user);
+
+        if (! $hasDeviceFilter && $canViewGlobal && count($allCandidates) > 150) {
+            // Global admin with no device filter on large fleet: search '*' and correlate rows back to LibreNMS devices.
+            $parts = [];
+            if ($combinedUserQuery !== '') {
+                $parts[] = '('.$combinedUserQuery.')';
+            }
+            if ($maxLevel !== null) {
+                $parts[] = 'level:<='.$maxLevel;
+            }
+            $query = $parts !== [] ? implode(' AND ', $parts) : '*';
+        } else {
+            // Strictly scope to matching authorized devices (up to 150 candidates per Lucene clause).
+            $scopeCands = array_slice($allCandidates, 0, 150);
+            $deviceClause = DeviceMatcher::buildDeviceQuery($scopeCands, $sourceField, $matchAny);
+            if ($deviceClause === '') {
+                return [
+                    'ok' => false,
+                    'error' => 'No unambiguous Graylog source identifiers could be resolved for the selected devices.',
+                    'rows' => [],
+                    'total' => 0,
+                    'matched_devices_count' => count($filteredDevices),
+                    'deep_link' => '',
+                ];
+            }
+            $query = DeviceMatcher::composeQuery($deviceClause, $combinedUserQuery, $maxLevel);
+            if ($query === '') {
+                return [
+                    'ok' => false,
+                    'error' => 'Refused to execute an unscoped Graylog query.',
+                    'rows' => [],
+                    'total' => 0,
+                    'matched_devices_count' => count($filteredDevices),
+                    'deep_link' => '',
+                ];
+            }
+        }
+
+        $res = $api->searchMessages($query, $timerange, $limit, $offset, $streams);
+        $enrichedRows = [];
+        foreach ($res['rows'] as $row) {
+            $srcKey = strtolower(trim((string) ($row['source'] ?? '')));
+            $ipKey = strtolower(trim((string) ($row['gl2_remote_ip'] ?? '')));
+            $matchedDev = $sourceToDevice[$srcKey] ?? ($ipKey !== '' ? ($sourceToDevice[$ipKey] ?? null) : null);
+
+            $row['device_id'] = $matchedDev !== null ? (int) $matchedDev->device_id : null;
+            $row['device_hostname'] = $matchedDev !== null ? (string) $matchedDev->hostname : null;
+            $row['device_os'] = $matchedDev !== null ? (string) ($matchedDev->os ?? '') : null;
+            $enrichedRows[] = $row;
+        }
+
+        return [
+            'ok' => $res['error'] === null,
+            'error' => $res['error'],
+            'rows' => $enrichedRows,
+            'total' => $res['total'],
+            'matched_devices_count' => count($filteredDevices),
+            'page' => $page,
+            'limit' => $limit,
+            'query' => $query,
+            'deep_link' => self::buildDeepLink($this->publicBaseUrl(), $query, $timerange, $streams),
+        ];
+    }
+
+    /**
+     * Build a Unified Incident Timeline for a single authorized LibreNMS device,
+     * correlating Graylog syslog messages with LibreNMS alerts, eventlog entries,
+     * interface state changes, and device reboots in chronological order.
+     *
+     * @return array{ok: bool, error: string|null, events: array<int, array<string, mixed>>, counts: array<string, int>}
+     */
+    public function deviceTimeline(Device $device, Request $request): array
+    {
+        $range = max(300, min(self::MAX_WINDOW_SECONDS, (int) $request->query('range', 3600)));
+        $sinceIso = gmdate('Y-m-d H:i:s', time() - $range);
+        $timeline = [];
+        $counts = ['graylog' => 0, 'alert' => 0, 'eventlog' => 0];
+        $error = null;
+
+        // 1. Graylog syslog messages (prioritize errors/warnings & normalized events, up to 100 rows)
+        $api = $this->api();
+        if ($api->isConfigured()) {
+            $settings = SettingsStore::all();
+            $matchInfo = DeviceMatcher::matchDevice($device);
+            $sourceField = (string) ($settings['source_field'] ?? 'source');
+            $matchAny = (bool) ($settings['match_any_address'] ?? true);
+            $deviceClause = DeviceMatcher::buildDeviceQuery($matchInfo['candidates'], $sourceField, $matchAny);
+            $streams = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+
+            if ($deviceClause !== '') {
+                $onlyNotable = $request->boolean('notable', true);
+                $maxLvl = $onlyNotable ? 4 : null;
+                $query = DeviceMatcher::composeQuery($deviceClause, '', $maxLvl);
+                if ($query !== '') {
+                    $glRes = $api->searchMessages($query, ['type' => 'relative', 'from' => $range], 100, 0, $streams);
+                    if ($glRes['error'] !== null) {
+                        $error = $glRes['error'];
+                    }
+                    foreach ($glRes['rows'] as $row) {
+                        $ts = strtotime((string) ($row['timestamp'] ?? '')) ?: 0;
+                        $lvl = $row['level'] ?? null;
+                        $sev = (is_int($lvl) && $lvl <= 3) ? 'danger' : ((is_int($lvl) && $lvl === 4) ? 'warning' : 'info');
+                        $timeline[] = [
+                            'ts' => $ts,
+                            'timestamp' => (string) ($row['timestamp'] ?? ''),
+                            'source_type' => 'graylog',
+                            'source_label' => 'Graylog',
+                            'severity' => $sev,
+                            'title' => $row['normalized_event']
+                                ? (EventNormalizer::catalog()[$row['normalized_event']]['label'] ?? $row['normalized_event'])
+                                : ($row['subsystem'] !== '' ? $row['subsystem'] : ($row['level_name'] ?? 'Syslog')),
+                            'badge' => $row['normalized_event'] ?: ($row['subsystem'] ?: null),
+                            'interface' => $row['interface'] ?? null,
+                            'message' => (string) ($row['message'] ?? ''),
+                        ];
+                        $counts['graylog']++;
+                    }
+                }
+            }
+        }
+
+        // 2. LibreNMS Alert Log (`alert_log` + `alert_rules`)
+        if (class_exists(DB::class)) {
+            try {
+                $alerts = DB::table('alert_log')
+                    ->leftJoin('alert_rules', 'alert_rules.id', '=', 'alert_log.rule_id')
+                    ->where('alert_log.device_id', $device->device_id)
+                    ->where('alert_log.time_logged', '>=', $sinceIso)
+                    ->orderByDesc('alert_log.time_logged')
+                    ->limit(50)
+                    ->select(['alert_log.time_logged', 'alert_log.state', 'alert_rules.name', 'alert_rules.severity'])
+                    ->get();
+
+                foreach ($alerts as $al) {
+                    $stateInt = (int) ($al->state ?? 0);
+                    $stateLabel = match ($stateInt) {
+                        1 => 'Alert Raised',
+                        0 => 'Alert Recovered',
+                        2 => 'Alert Acknowledged',
+                        default => 'Alert State '.$stateInt,
+                    };
+                    $sev = $stateInt === 0 ? 'success' : ($stateInt === 1 ? 'danger' : 'warning');
+                    $ts = strtotime((string) $al->time_logged) ?: 0;
+                    $timeline[] = [
+                        'ts' => $ts,
+                        'timestamp' => gmdate('Y-m-d\TH:i:s\Z', $ts),
+                        'source_type' => 'alert',
+                        'source_label' => 'LibreNMS Alert',
+                        'severity' => $sev,
+                        'title' => (string) ($al->name ?? 'LibreNMS Alert'),
+                        'badge' => $stateLabel,
+                        'interface' => null,
+                        'message' => $stateLabel.': '.(string) ($al->name ?? 'Alert rule'),
+                    ];
+                    $counts['alert']++;
+                }
+            } catch (Throwable) {
+                // Ignore if alert_log schema differs
+            }
+
+            // 3. LibreNMS Eventlog (`eventlog` — interface up/down, reboots, Oxidized, config/plugin events)
+            try {
+                $evLogs = DB::table('eventlog')
+                    ->where('device_id', $device->device_id)
+                    ->where('datetime', '>=', $sinceIso)
+                    ->orderByDesc('datetime')
+                    ->limit(80)
+                    ->select(['datetime', 'type', 'severity', 'message'])
+                    ->get();
+
+                foreach ($evLogs as $ev) {
+                    $ts = strtotime((string) $ev->datetime) ?: 0;
+                    $type = (string) ($ev->type ?? 'system');
+                    $evSev = (int) ($ev->severity ?? 1);
+                    $sev = $evSev >= 4 ? 'danger' : ($evSev === 3 ? 'warning' : 'info');
+                    $srcLabel = match (strtolower($type)) {
+                        'oxidized' => 'Oxidized',
+                        'interface' => 'LibreNMS Interface',
+                        'reboot' => 'LibreNMS Reboot',
+                        default => 'LibreNMS Eventlog',
+                    };
+                    $timeline[] = [
+                        'ts' => $ts,
+                        'timestamp' => gmdate('Y-m-d\TH:i:s\Z', $ts),
+                        'source_type' => 'eventlog',
+                        'source_label' => $srcLabel,
+                        'severity' => $sev,
+                        'title' => ucfirst($type),
+                        'badge' => $type,
+                        'interface' => EventNormalizer::extractInterface((string) ($ev->message ?? '')),
+                        'message' => (string) ($ev->message ?? ''),
+                    ];
+                    $counts['eventlog']++;
+                }
+            } catch (Throwable) {
+                // Ignore if eventlog table unavailable
+            }
+        }
+
+        usort($timeline, static fn (array $a, array $b): int => $b['ts'] <=> $a['ts']);
+
+        return [
+            'ok' => true,
+            'error' => $error,
+            'events' => array_slice($timeline, 0, 150),
+            'counts' => $counts,
+        ];
     }
 }
