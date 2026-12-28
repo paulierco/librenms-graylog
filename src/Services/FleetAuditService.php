@@ -678,8 +678,7 @@ final class FleetAuditService
                 ->all();
         }
 
-        $ambiguousAliases = DeviceMatcher::detectAmbiguousAliases($devices);
-        $bulkMatches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny, $ambiguousAliases);
+        $bulkMatches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny);
 
         $unmatchedCandidates = [];
         foreach ($devices as $device) {

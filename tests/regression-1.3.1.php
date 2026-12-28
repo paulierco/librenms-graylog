@@ -61,6 +61,7 @@ $kernel->bootstrap();
 // Load plugin default config into Laravel config repository
 $pluginConfig = require __DIR__.'/../config/graylog_plugin.php';
 $app['config']->set('graylog_plugin', $pluginConfig);
+$app['view']->addNamespace('graylog_plugin', __DIR__.'/../resources/views');
 require __DIR__.'/../routes/web.php';
 $app['router']->getRoutes()->refreshNameLookups();
 
@@ -74,10 +75,12 @@ use Illuminate\Support\Facades\Http;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogIdentityController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogMcpController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogSettingsController;
 use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
+use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\FleetAuditService;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
@@ -743,6 +746,106 @@ try {
     $errsClear = $resClear->getSession()?->get('errors');
     $afterClear = SettingsStore::all(true);
     regCheck(($errsClear === null || ! $errsClear->any()) && $afterClear['url'] === 'https://graylog-c.example.test:9000' && empty($afterClear['has_db_token']), 'Task 5: changed origin with clear_token succeeds and clears token');
+
+    // =========================================================================
+    // TASK 6: Duplicate-IP DB failure fails closed + Identity/Device parity
+    // =========================================================================
+    $fwA = new Device();
+    $fwA->hostname = 'fw-t6-a.example.test';
+    $fwA->sysName = 'fw-t6-a';
+    $fwA->ip = '10.254.252.1';
+    $fwA->status = 1;
+    $fwA->status_reason = '';
+    $fwA->disabled = 0;
+    $fwA->os = 'fortigate';
+    $fwA->save();
+
+    $fwB = new Device();
+    $fwB->hostname = 'fw-t6-b.example.test';
+    $fwB->sysName = 'fw-t6-b';
+    $fwB->ip = '10.254.252.2';
+    $fwB->status = 1;
+    $fwB->status_reason = '';
+    $fwB->disabled = 0;
+    $fwB->os = 'fortigate';
+    $fwB->save();
+
+    $portA = DB::table('ports')->insertGetId(['device_id' => $fwA->device_id, 'ifIndex' => 1, 'ifName' => 'port1', 'ifDescr' => 'port1']);
+    $portB = DB::table('ports')->insertGetId(['device_id' => $fwB->device_id, 'ifIndex' => 1, 'ifName' => 'port1', 'ifDescr' => 'port1']);
+    DB::table('ipv4_addresses')->insert([
+        ['ipv4_address' => '192.168.99.1', 'ipv4_prefixlen' => 24, 'port_id' => $portA],
+        ['ipv4_address' => '192.168.99.1', 'ipv4_prefixlen' => 24, 'port_id' => $portB],
+        ['ipv4_address' => '10.254.252.11', 'ipv4_prefixlen' => 32, 'port_id' => $portA],
+    ]);
+
+    SettingsStore::save([
+        'url' => 'https://graylog.example.test:9000',
+        'token' => 'test-secret-token',
+        'match_any_address' => true,
+        'device_map' => '{}',
+    ]);
+    CacheManager::invalidateAll();
+
+    // 6b. Identity page and Device tab both suppress shared interface IP 192.168.99.1 (while keeping unique 10.254.252.11)
+    $devTabMatchA = DeviceMatcher::matchDevice($fwA, '{}', true);
+    regCheck(
+        ! in_array('192.168.99.1', $devTabMatchA['candidates'], true)
+            && in_array('192.168.99.1', $devTabMatchA['suppressed_aliases'], true)
+            && in_array('10.254.252.11', $devTabMatchA['candidates'], true),
+        'Task 6b: device tab suppresses shared interface IP 192.168.99.1 and keeps unique 10.254.252.11'
+    );
+
+    $idCtrl = new GraylogIdentityController();
+    $idReq = Request::create('/plugin/graylog/identity', 'GET', ['q' => 'fw-t6-a']);
+    $idReq->setUserResolver(static fn () => $admin);
+    $idView = $idCtrl->index($idReq);
+    $idRows = $idView->getData()['rows'] ?? [];
+    $idRowA = null;
+    foreach ($idRows as $r) {
+        if ((int) $r['device']->device_id === (int) $fwA->device_id) {
+            $idRowA = $r;
+            break;
+        }
+    }
+    regCheck(
+        $idRowA !== null
+            && ! in_array('192.168.99.1', $idRowA['candidates'], true)
+            && in_array('192.168.99.1', $idRowA['suppressed_aliases'], true),
+        'Task 6b: Identity page suppresses shared interface IP 192.168.99.1 identically to device tab'
+    );
+
+    // 6a. Simulated DB error during bulkExtraIps() makes fleetAmbiguousAliases(true) return null -> zero interface-IP candidates
+    $origDb = DB::getFacadeRoot();
+    $failingDb = new class ($origDb) {
+        public function __construct(private readonly object $inner) {}
+        public function table(string $table, ...$args): mixed
+        {
+            if ($table === 'ipv4_addresses' || $table === 'ipv6_addresses') {
+                throw new \RuntimeException('Simulated DB error on '.$table);
+            }
+
+            return $this->inner->table($table, ...$args);
+        }
+        public function __call(string $name, array $args): mixed
+        {
+            return $this->inner->$name(...$args);
+        }
+    };
+    try {
+        CacheManager::invalidateAll();
+        DB::swap($failingDb);
+        regCheck(DeviceMatcher::bulkExtraIps([(int) $fwA->device_id]) === null, 'Task 6a: bulkExtraIps() returns null on DB error');
+        regCheck(DeviceMatcher::fleetAmbiguousAliases(true) === null, 'Task 6a: fleetAmbiguousAliases(true) returns null when bulkExtraIps() fails');
+        $failMatchA = DeviceMatcher::matchDevice($fwA, '{}', true);
+        regCheck(
+            ! in_array('192.168.99.1', $failMatchA['candidates'], true)
+                && ! in_array('10.254.252.11', $failMatchA['candidates'], true),
+            'Task 6a: simulated DB failure produces zero interface-IP candidates'
+        );
+    } finally {
+        DB::swap($origDb);
+        CacheManager::invalidateAll();
+    }
 } catch (\Throwable $e) {
     DB::rollBack();
     fwrite(STDERR, "UNCAUGHT ERROR: ".get_class($e).': '.$e->getMessage()." at {$e->getFile()}:{$e->getLine()}\n");

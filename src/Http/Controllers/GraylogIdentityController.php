@@ -41,8 +41,7 @@ final class GraylogIdentityController extends Controller
             ->get()
             ->all();
 
-        $ambiguous = DeviceMatcher::detectAmbiguousAliases($devices);
-        $matches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny, $ambiguous);
+        $matches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny);
 
         $search = strtolower(trim((string) $request->query('q', '')));
         $statusFilter = strtolower(trim((string) $request->query('status', 'all')));

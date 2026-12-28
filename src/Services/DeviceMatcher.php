@@ -238,6 +238,9 @@ final class DeviceMatcher
                 if ($includeExtraIps && $rows !== []) {
                     $ids = array_map(static fn (Device $d): int => (int) $d->device_id, $rows);
                     $extraIps = self::bulkExtraIps($ids);
+                    if ($extraIps === null) {
+                        return null;
+                    }
                 }
 
                 return self::detectAmbiguousAliases($rows, $extraIps);
@@ -260,11 +263,12 @@ final class DeviceMatcher
     /**
      * Bulk-load discovered IPv4 and IPv6 addresses for a set of LibreNMS device IDs
      * in two batched SQL queries (zero N+1 queries).
+     * Returns `null` on database failure so callers fail closed.
      *
      * @param array<int, int> $deviceIds
-     * @return array<int, array<int, string>> device_id => list of IPs
+     * @return array<int, array<int, string>>|null device_id => list of IPs, or null on DB error
      */
-    public static function bulkExtraIps(array $deviceIds): array
+    public static function bulkExtraIps(array $deviceIds): ?array
     {
         $ids = array_values(array_unique(array_filter(array_map('intval', $deviceIds), static fn (int $id): bool => $id > 0)));
         if ($ids === [] || ! class_exists(DB::class)) {
@@ -299,7 +303,7 @@ final class DeviceMatcher
                 }
             }
         } catch (Throwable) {
-            return [];
+            return null;
         }
 
         return $out;
@@ -531,7 +535,15 @@ final class DeviceMatcher
     ): array {
         $ambiguous = $ambiguousAliases ?? self::fleetAmbiguousAliases($matchAnyAddress);
         $deviceIds = array_map(static fn (Device $d): int => (int) $d->device_id, $devices);
-        $extraIpsByDevice = ($matchAnyAddress && $ambiguous !== null) ? self::bulkExtraIps($deviceIds) : [];
+        $extraIpsByDevice = [];
+        if ($matchAnyAddress && $ambiguous !== null) {
+            $loaded = self::bulkExtraIps($deviceIds);
+            if ($loaded === null) {
+                $ambiguous = null;
+            } else {
+                $extraIpsByDevice = $loaded;
+            }
+        }
 
         $out = [];
         foreach ($devices as $device) {
