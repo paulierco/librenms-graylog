@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.2 - 2026-12-28
+
+### Bug Fixes
+- **Settings Token Origin Guard Hardening:** Closed empty-URL and `.env` `clear_token` bypasses in `GraylogSettingsController::save()` and `testConnection()`. Effective URLs (DB value, or `.env` fallback when DB URL is empty) are compared before and after save; empty previous URL with an existing token is treated as a changed origin; saving an empty URL removes any stored DB token; `clear_token` only satisfies an origin change if no `.env` token remains in effect; `testConnection()` refuses to send stored tokens when the saved URL is empty.
+- **Accurate Silent vs Ambiguous Classification:** Refined `FleetAuditService::fleetOverview()` so devices with suppressed aliases are only classified as `mapping_ambiguous` when at least one suppressed alias actually received logs in the current window (or when the viewer's data cannot observe suppressed sources, such as restricted users in live mode). Genuinely silent devices with unused duplicate short names now properly report as `silent` (or `mapping_missing` if no candidates remain).
+- **Device Tab Ambiguous Notice Accuracy:** Updated `resources/views/device/tabs/partials/scripts.blade.php` to show `#gl-ambiguous-notice` only when query, severity, port, and stream filters are all empty, with clearer wording (`"No logs found. Some identifiers are shared with other devices and were skipped, so this device's logs may be hidden."`).
+- **24-Hour `First seen` Pattern Baseline Window:** Updated `PatternAnalyzer` and `FleetAuditService::syncSourceInventory()` to store an immutable `first_seen` timestamp per pattern (preserving `"First seen"` for 24 hours across syncs, marking initial baseline and converted v1.3.1 patterns as already known, keeping the 2,000 most recently seen patterns, preserving numeric hash keys, and preserving range/global-fleet scoping).
+- **Exception-Safe Integration Tests:** Updated `tests/regression-1.3.1.php` (and added `tests/regression-1.3.2.php` + `tests/test-cleanup-safety.php`) to throw exceptions instead of calling `exit(1)` and to use isolated temporary storage paths so failed tests always roll back DB transactions and never modify real LibreNMS storage files.
+
 ## 1.3.1 - 2026-12-28
 
 ### Upgrade Notice (Action Required for Existing Installations)
