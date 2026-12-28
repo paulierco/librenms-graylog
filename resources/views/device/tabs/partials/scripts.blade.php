@@ -1,5 +1,40 @@
 <script>
 (function () {
+    function esc(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function shouldShowAmbiguousNotice(data, filters) {
+        if (!data || !data.ok) return false;
+        var rows = Array.isArray(data.rows) ? data.rows : [];
+        var suppressed = Array.isArray(data.suppressed_aliases) ? data.suppressed_aliases : [];
+        if (rows.length > 0 || suppressed.length === 0) return false;
+        var f = filters || {};
+        var q = String(f.q == null ? '' : f.q).trim();
+        var level = String(f.level == null ? '' : f.level).trim();
+        var portId = String(f.portId == null ? '' : f.portId).trim();
+        var stream = String(f.stream == null ? '' : f.stream).trim();
+        return q === '' && level === '' && portId === '' && stream === '';
+    }
+
+    function buildAmbiguousNoticeHtml(suppressed, idUrl) {
+        var msg = 'No logs found. Some identifiers are shared with other devices and were skipped, so this device\'s logs may be hidden. '
+            + 'Skipped: <code>' + esc(suppressed.join(', ')) + '</code>.';
+        if (idUrl) {
+            msg += ' <a href="' + esc(idUrl) + '" class="alert-link">Open Device Identity Mapping &rarr;</a>';
+        }
+        return msg;
+    }
+
+    if (typeof window !== 'undefined') {
+        window.__glDeviceNotice = {
+            shouldShowAmbiguousNotice: shouldShowAmbiguousNotice,
+            buildAmbiguousNoticeHtml: buildAmbiguousNoticeHtml
+        };
+    }
+
     var root = document.getElementById('gl-device-app');
     if (!root) return;
 
@@ -55,12 +90,6 @@
     var moreMenu = document.getElementById('gl-more-menu');
     var moreBadge = document.getElementById('gl-more-badge');
     var tsColHead = document.getElementById('gl-ts-col-head');
-
-    function esc(str) {
-        return String(str == null ? '' : str)
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
 
     function copyTextWithFallback(text, onDone) {
         function fallback() {
@@ -620,15 +649,8 @@
                 state.lastRows = data.rows || [];
                 var suppressed = Array.isArray(data.suppressed_aliases) ? data.suppressed_aliases : [];
                 if (ambigBox) {
-                    if (data.ok && state.lastRows.length === 0 && suppressed.length > 0) {
-                        var msg = '<strong>No logs matched because ambiguous identifier(s) were suppressed:</strong> <code>'
-                            + esc(suppressed.join(', '))
-                            + '</code> match multiple LibreNMS devices and were skipped to prevent cross-device log mixing. '
-                            + 'Add an explicit device mapping to match this device\'s logs.';
-                        if (identityUrl) {
-                            msg += ' <a href="' + esc(identityUrl) + '" class="alert-link">Open Device Identity Mapping &rarr;</a>';
-                        }
-                        ambigBox.innerHTML = msg;
+                    if (shouldShowAmbiguousNotice(data, state)) {
+                        ambigBox.innerHTML = buildAmbiguousNoticeHtml(suppressed, identityUrl);
                         ambigBox.style.display = 'block';
                     } else {
                         ambigBox.style.display = 'none';
