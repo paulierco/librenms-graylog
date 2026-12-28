@@ -45,8 +45,9 @@ if (preg_match('/<script\b[^>]*>.*?@include\(/is', $deviceTabSrc)) {
 }
 echo "PASS no @include inside <script> blocks in graylog7.blade.php\n";
 
-$lnmsAutoload = '/opt/librenms/vendor/autoload.php';
-$lnmsBootstrap = '/opt/librenms/bootstrap/app.php';
+$lnmsPath = rtrim((string) (getenv('LIBRENMS_PATH') ?: '/opt/librenms'), '/');
+$lnmsAutoload = $lnmsPath.'/vendor/autoload.php';
+$lnmsBootstrap = $lnmsPath.'/bootstrap/app.php';
 if (is_file($lnmsAutoload) && is_file($lnmsBootstrap)) {
     require_once $lnmsAutoload;
     $app = require $lnmsBootstrap;

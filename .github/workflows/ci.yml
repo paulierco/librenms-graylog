@@ -28,3 +28,73 @@ jobs:
         run: php -d zend.assertions=1 -d assert.exception=1 tests/scale-and-contract.php
       - name: Run Blade static checks
         run: php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php
+
+  librenms-integration:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MYSQL_ROOT_PASSWORD: rootpassword
+          MYSQL_DATABASE: librenms
+          MYSQL_USER: librenms
+          MYSQL_PASSWORD: librenmspassword
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: plugin
+      - name: Clone LibreNMS
+        uses: actions/checkout@v4
+        with:
+          repository: librenms/librenms
+          path: librenms
+          fetch-depth: 1
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql, mysqli, curl, gd, gmp, xml, zip, snmp, ldap, bcmath
+          tools: composer
+      - name: Configure and install LibreNMS
+        working-directory: librenms
+        run: |
+          cp .env.example .env
+          sed -i 's/^DB_HOST=.*/DB_HOST=127.0.0.1/' .env
+          sed -i 's/^DB_PORT=.*/DB_PORT=3306/' .env
+          sed -i 's/^DB_DATABASE=.*/DB_DATABASE=librenms/' .env
+          sed -i 's/^DB_USERNAME=.*/DB_USERNAME=librenms/' .env
+          sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=librenmspassword/' .env
+          echo "APP_KEY=base64:$(php -r 'echo base64_encode(random_bytes(32));')" >> .env
+          composer install --no-dev --no-interaction --prefer-dist --no-progress
+          php artisan migrate --seed --force
+      - name: Install plugin dev dependencies (PHPStan)
+        working-directory: plugin
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Run PHPStan with LibreNMS & Laravel classes
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+        run: vendor/bin/phpstan analyse --memory-limit=1G --no-progress
+      - name: Run Blade compilation against LibreNMS
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php
+      - name: Run LibreNMS RBAC integration tests (fail if missing)
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+          REQUIRE_LIBRENMS: '1'
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/integration-auth.php
+      - name: Run v1.3.1 regression test suite against LibreNMS
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+          REQUIRE_LIBRENMS: '1'
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/regression-1.3.1.php

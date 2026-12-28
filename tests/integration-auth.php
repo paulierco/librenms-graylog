@@ -12,19 +12,27 @@ declare(strict_types=1);
  * Runs entirely inside a rolled-back DB transaction so no test records persist.
  */
 
-$lnmsAutoload = '/opt/librenms/vendor/autoload.php';
-$lnmsBootstrap = '/opt/librenms/bootstrap/app.php';
+$lnmsPath = rtrim((string) (getenv('LIBRENMS_PATH') ?: '/opt/librenms'), '/');
+$lnmsAutoload = $lnmsPath.'/vendor/autoload.php';
+$lnmsBootstrap = $lnmsPath.'/bootstrap/app.php';
 
 if (! is_file($lnmsAutoload) || ! is_file($lnmsBootstrap)) {
-    echo "SKIP: /opt/librenms not present; skipping LibreNMS integration auth test.\n";
+    if (getenv('REQUIRE_LIBRENMS') === '1') {
+        fwrite(STDERR, "FAIL: LIBRENMS_PATH ({$lnmsPath}) not present and REQUIRE_LIBRENMS=1.\n");
+        exit(1);
+    }
+    echo "SKIP: {$lnmsPath} not present; skipping LibreNMS integration auth test.\n";
     exit(0);
 }
 
 require_once $lnmsAutoload;
+require_once __DIR__.'/../src/GraylogServiceProvider.php';
 require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/CacheManager.php';
 require_once __DIR__.'/../src/Services/PluginAuthorizer.php';
 require_once __DIR__.'/../src/Services/EventNormalizer.php';
+require_once __DIR__.'/../src/Services/PatternAnalyzer.php';
+require_once __DIR__.'/../src/Services/AiEvidenceService.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
 require_once __DIR__.'/../src/Services/ServerRegistry.php';
@@ -47,8 +55,12 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Http;
+use LibreNMS\Plugins\Graylog\Services\CacheManager;
+use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
+use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 
 $passed = 0;
 function assertTrue(bool $cond, string $label): void
@@ -144,6 +156,75 @@ try {
     assertTrue(Gate::forUser($restricted)->allows('view', $deniedDev) === false, 'Gate denies view on unauthorized Germany device');
     assertTrue(PluginAuthorizer::canViewHealth($restricted) === false, 'restricted user cannot view Graylog infrastructure health');
     assertTrue(PluginAuthorizer::canManageIdentity($restricted) === false, 'restricted user cannot manage device identity mappings');
+
+    // 3c. Shared interface IP isolation: two devices share an interface IP; user allowed only one must not get the shared IP or the other device's identifiers in any query
+    $portAllowed = DB::table('ports')->insertGetId(['device_id' => $allowedDev->device_id, 'ifIndex' => 1, 'ifName' => 'eth0', 'ifDescr' => 'eth0']);
+    $portDenied = DB::table('ports')->insertGetId(['device_id' => $deniedDev->device_id, 'ifIndex' => 1, 'ifName' => 'eth0', 'ifDescr' => 'eth0']);
+    DB::table('ipv4_addresses')->insert([
+        ['ipv4_address' => '192.168.88.1', 'ipv4_prefixlen' => 24, 'port_id' => $portAllowed],
+        ['ipv4_address' => '192.168.88.1', 'ipv4_prefixlen' => 24, 'port_id' => $portDenied],
+        ['ipv4_address' => '10.99.88.1', 'ipv4_prefixlen' => 32, 'port_id' => $portAllowed],
+        ['ipv4_address' => '10.99.88.2', 'ipv4_prefixlen' => 32, 'port_id' => $portDenied],
+    ]);
+    CacheManager::invalidateAll();
+
+    $matchAllowed = DeviceMatcher::matchDevice($allowedDev, '{}', true);
+    $deviceQueryAllowed = DeviceMatcher::buildDeviceQuery($matchAllowed['candidates'], 'source', true);
+    assertTrue(
+        ! in_array('192.168.88.1', $matchAllowed['candidates'], true)
+            && in_array('192.168.88.1', $matchAllowed['suppressed_aliases'], true)
+            && in_array('10.99.88.1', $matchAllowed['candidates'], true),
+        'shared interface IP 192.168.88.1 is suppressed while unique IP 10.99.88.1 is kept'
+    );
+    assertTrue(
+        ! str_contains($deviceQueryAllowed, '192.168.88.1')
+            && ! str_contains($deviceQueryAllowed, '10.99.88.2')
+            && ! str_contains($deviceQueryAllowed, (string) $deniedDev->hostname),
+        'device query for restricted user excludes shared interface IP and unauthorized device identifiers'
+    );
+
+    $capturedFleetQueries = [];
+    $pluginRow = \App\Models\Plugin::query()->where('plugin_name', \LibreNMS\Plugins\Graylog\GraylogServiceProvider::NAME)->first();
+    if ($pluginRow === null) {
+        $pluginRow = new \App\Models\Plugin();
+        $pluginRow->plugin_name = \LibreNMS\Plugins\Graylog\GraylogServiceProvider::NAME;
+        $pluginRow->version = 2;
+        $pluginRow->plugin_active = 1;
+        $pluginRow->settings = [];
+        $pluginRow->save();
+    }
+    SettingsStore::save([
+        'url' => 'https://graylog.example.test:9000',
+        'token' => 'test-token',
+        'match_any_address' => true,
+        'device_map' => '{}',
+    ]);
+    CacheManager::invalidateAll();
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (\Illuminate\Http\Client\Request $req) use (&$capturedFleetQueries) {
+        if (str_contains($req->url(), '/api/search/messages')) {
+            $capturedFleetQueries[] = (string) ($req->data()['query'] ?? '');
+
+            return Http::response([
+                'schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']],
+                'datarows' => [],
+                'metadata' => ['total_results' => 0],
+            ], 200);
+        }
+
+        return Http::response(['schema' => [], 'datarows' => []], 200);
+    });
+
+    $service->searchFleet($restricted, Request::create('/plugin/graylog/explorer/search', 'GET', ['range' => 3600]));
+    $fleetQ = $capturedFleetQueries[0] ?? '';
+    assertTrue(
+        $fleetQ !== ''
+            && str_contains($fleetQ, '10.99.88.1')
+            && ! str_contains($fleetQ, '192.168.88.1')
+            && ! str_contains($fleetQ, '10.99.88.2')
+            && ! str_contains($fleetQ, (string) $deniedDev->hostname),
+        'Explorer fleet query for restricted user includes allowed unique IP and excludes shared IP and denied device identifiers'
+    );
 
     // 4. Admin user sees both devices and has global fleet access
     $admin = new User();

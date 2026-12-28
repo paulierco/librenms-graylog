@@ -1,0 +1,15 @@
+parameters:
+    level: 2
+    paths:
+        - src
+        - config
+        - routes
+    bootstrapFiles:
+        - phpstan-bootstrap.php
+    ignoreErrors:
+        # Eloquent magic attributes and dynamic scopes on LibreNMS core models
+        - '#Access to an undefined property App\\Models\\Device::\$(device_id|hostname)\.#'
+        - '#Access to an undefined property App\\Models\\Plugin::\$settings\.#'
+        - '#Call to an undefined static method App\\Models\\Device::hasAccess\(\)\.#'
+        # Laravel auth() helper returns Factory|Guard union in phpdoc
+        - '#Call to an undefined method Illuminate\\Contracts\\Auth\\Factory::user\(\)\.#'
