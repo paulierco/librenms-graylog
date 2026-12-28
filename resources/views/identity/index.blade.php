@@ -3,18 +3,17 @@
 @section('title', 'Graylog 7 — Device Identity Mapping')
 
 @section('content')
-<div class="container-fluid">
-    <div class="row" style="margin-bottom: 12px;">
-        <div class="col-md-7">
-            <h3 style="margin-top: 6px;">
-                <i class="fa fa-id-card-o" aria-hidden="true"></i> Graylog Source Identity Mapping
-            </h3>
-        </div>
-        <div class="col-md-5 text-right" style="padding-top: 6px;">
+@include('graylog_plugin::hooks.styles')
+<div class="container-fluid gl-wrap">
+    <div class="gl-head">
+        <h3>
+            <i class="fa fa-id-card-o gl-head-icon" aria-hidden="true"></i> Device Identity
+        </h3>
+        <div class="gl-head-actions">
             <a href="{{ route('graylog_plugin.overview') }}" class="btn btn-default btn-sm">
                 <i class="fa fa-dashboard" aria-hidden="true"></i> Fleet Overview
             </a>
-            <a href="{{ route('graylog_plugin.identity.export') }}" class="btn btn-default btn-sm" style="margin-left: 4px;">
+            <a href="{{ route('graylog_plugin.identity.export') }}" class="btn btn-default btn-sm">
                 <i class="fa fa-download" aria-hidden="true"></i> Export CSV
             </a>
         </div>
@@ -66,7 +65,7 @@
             <span class="text-muted pull-right" style="font-size: 11px;">Enter comma-separated Graylog <code>{{ $sourceField }}</code> aliases to override auto-matching (leave blank for auto)</span>
         </div>
         <div class="table-responsive">
-            <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+            <table class="table table-condensed table-hover gl-stripes">
                 <thead>
                     <tr>
                         <th>Device</th>

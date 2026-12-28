@@ -150,6 +150,20 @@
         });
     }
 
+    function sevKey(level) {
+        if (level === null || level === undefined) return 'unknown';
+        if (level <= 3) return 'err';
+        if (level === 4) return 'warn';
+        return level <= 6 ? 'info' : 'debug';
+    }
+
+    function emptyRowHtml() {
+        return '<tr><td colspan="5" style="padding:14px;"><div class="gl-empty">' +
+            '<div class="gl-empty-icon"><i class="fa fa-inbox" aria-hidden="true"></i></div>' +
+            '<div><div class="gl-empty-title">No logs found</div>' +
+            '<div class="gl-empty-body">Try a longer time range, or clear the search and filters.</div></div></div></td></tr>';
+    }
+
     function sevBadge(level, name) {
         var cls = 'gl-sev-debug';
         if (level !== null && level <= 3) cls = 'gl-sev-err';
@@ -316,19 +330,19 @@
             }
             if (hUnk > 0) {
                 y -= hUnk;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hUnk.toFixed(1) + '" fill="#999999"><title>' + esc(b.bucket) + ': ' + (b.unknown || 0) + ' unknown severity</title></rect>');
+                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hUnk.toFixed(1) + '" style="fill:var(--gl-idle)"><title>' + esc(b.bucket) + ': ' + (b.unknown || 0) + ' unknown severity</title></rect>');
             }
             if (hInfo > 0) {
                 y -= hInfo;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hInfo.toFixed(1) + '" fill="#0b6b8a"><title>' + esc(b.bucket) + ': ' + b.total + ' total (' + b.error + ' err, ' + b.warning + ' warn, ' + b.info + ' info' + ((b.unknown || 0) > 0 ? ', ' + b.unknown + ' unk' : '') + ')</title></rect>');
+                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hInfo.toFixed(1) + '" style="fill:var(--gl-info)"><title>' + esc(b.bucket) + ': ' + b.total + ' total (' + b.error + ' err, ' + b.warning + ' warn, ' + b.info + ' info' + ((b.unknown || 0) > 0 ? ', ' + b.unknown + ' unk' : '') + ')</title></rect>');
             }
             if (hWarn > 0) {
                 y -= hWarn;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hWarn.toFixed(1) + '" fill="#b86b00"><title>' + esc(b.bucket) + ': ' + b.warning + ' warning</title></rect>');
+                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hWarn.toFixed(1) + '" style="fill:var(--gl-warn)"><title>' + esc(b.bucket) + ': ' + b.warning + ' warning</title></rect>');
             }
             if (hErr > 0) {
                 y -= hErr;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hErr.toFixed(1) + '" fill="#c9302c"><title>' + esc(b.bucket) + ': ' + b.error + ' error</title></rect>');
+                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hErr.toFixed(1) + '" style="fill:var(--gl-err)"><title>' + esc(b.bucket) + ': ' + b.error + ' error</title></rect>');
             }
             if (b.start_iso && b.end_iso) {
                 svg.push('<rect class="gl-histo-zoom" data-start-iso="' + esc(b.start_iso) + '" data-end-iso="' + esc(b.end_iso) + '" x="' + x.toFixed(1) + '" y="0" width="' + barW + '" height="' + plotH + '" fill="transparent" style="cursor:pointer;"><title>' + esc(b.bucket) + ': ' + b.total + ' total (click to zoom)</title></rect>');
@@ -452,7 +466,7 @@
 
     function renderGroupedRows(rows) {
         if (!rows || !rows.length) {
-            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">No messages matched this query.</td></tr>';
+            tbody.innerHTML = emptyRowHtml();
             return;
         }
         var groups = {};
@@ -481,6 +495,7 @@
 
             var tr = document.createElement('tr');
             tr.className = 'gl-row';
+            tr.setAttribute('data-sev', sevKey(row.level));
             tr.innerHTML =
                 '<td style="white-space:nowrap;font-size:12px;">' + tsHtml + '</td>' +
                 '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
@@ -521,13 +536,14 @@
 
     function renderRawRows(rows) {
         if (!rows || !rows.length) {
-            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">No messages matched this query.</td></tr>';
+            tbody.innerHTML = emptyRowHtml();
             return;
         }
         tbody.innerHTML = '';
         rows.forEach(function (row) {
             var tr = document.createElement('tr');
             tr.className = 'gl-row';
+            tr.setAttribute('data-sev', sevKey(row.level));
             var subHtml = row.subsystem ? '<span class="gl-sub-badge">' + esc(row.subsystem) + '</span>' : '<code>' + esc(row.source || row.gl2_remote_ip) + '</code>';
             if (row.normalized_event) {
                 subHtml += '<div><span class="gl-ev-tag">' + esc(row.normalized_event) + '</span></div>';
@@ -663,12 +679,12 @@
                 var st = data.severity_totals;
                 if (st && winTotalsEl) {
                     var unkHtml = Number(st.unknown || 0) > 0
-                        ? ' &nbsp; <span style="color:#666;">&#9632; Unknown: <strong>' + Number(st.unknown).toLocaleString() + '</strong></span>'
+                        ? ' &nbsp; <span class="gl-key-unk">&#9632; Unknown: <strong>' + Number(st.unknown).toLocaleString() + '</strong></span>'
                         : '';
                     winTotalsEl.innerHTML =
-                        '<span style="color:#c9302c;">&#9632; Error (&le;3): <strong>' + Number(st.error || 0).toLocaleString() + '</strong></span> &nbsp; ' +
-                        '<span style="color:#b86b00;">&#9632; Warning (4): <strong>' + Number(st.warning || 0).toLocaleString() + '</strong></span> &nbsp; ' +
-                        '<span style="color:#0b6b8a;">&#9632; Info/Debug (5-7): <strong>' + Number(st.info || 0).toLocaleString() + '</strong></span>' +
+                        '<span class="gl-key-err">&#9632; Error (&le;3): <strong>' + Number(st.error || 0).toLocaleString() + '</strong></span> &nbsp; ' +
+                        '<span class="gl-key-warn">&#9632; Warning (4): <strong>' + Number(st.warning || 0).toLocaleString() + '</strong></span> &nbsp; ' +
+                        '<span class="gl-key-info">&#9632; Info/Debug (5-7): <strong>' + Number(st.info || 0).toLocaleString() + '</strong></span>' +
                         unkHtml;
                 }
 

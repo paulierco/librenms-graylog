@@ -3,30 +3,35 @@
 @section('title', 'Graylog 7 — Infrastructure Health')
 
 @section('content')
-<div class="container-fluid">
-    <div class="row" style="margin-bottom: 12px;">
-        <div class="col-md-7">
-            <h3 style="margin-top: 6px;">
-                <i class="fa fa-heartbeat" aria-hidden="true"></i> Graylog Infrastructure Health
-                @php
-                    $st = $health['status'] ?? 'unavailable';
-                    $stClass = $st === 'healthy' ? 'label-success' : ($st === 'degraded' ? 'label-warning' : 'label-danger');
-                @endphp
-                <span class="label {{ $stClass }}" style="font-size: 11px; vertical-align: middle;">{{ ucfirst($st) }}</span>
-            </h3>
-        </div>
-        <div class="col-md-5 text-right" style="padding-top: 6px;">
+@include('graylog_plugin::hooks.styles')
+<div class="container-fluid gl-wrap">
+    <div class="gl-head">
+        <h3>
+            <i class="fa fa-heartbeat gl-head-icon" aria-hidden="true"></i> Graylog Health
+            @php
+                $st = $health['status'] ?? 'unavailable';
+                $stClass = $st === 'healthy' ? 'label-success' : ($st === 'degraded' ? 'label-warning' : 'label-danger');
+            @endphp
+            <span class="label {{ $stClass }}"><span class="gl-dot" aria-hidden="true"></span>{{ ucfirst($st) }}</span>
+        </h3>
+        <div class="gl-head-actions">
             <a href="{{ route('graylog_plugin.overview') }}" class="btn btn-default btn-sm">
                 <i class="fa fa-dashboard" aria-hidden="true"></i> Fleet Overview
             </a>
-            <a href="{{ route('graylog_plugin.health.metrics') }}" target="_blank" class="btn btn-default btn-sm" style="margin-left: 4px;">
+            <a href="{{ route('graylog_plugin.health.metrics') }}" target="_blank" class="btn btn-default btn-sm">
                 <i class="fa fa-code" aria-hidden="true"></i> JSON Metrics
             </a>
         </div>
     </div>
 
     @if (! $configured)
-        <div class="alert alert-warning">Graylog 7 plugin is not configured yet.</div>
+        <div class="gl-empty">
+            <div class="gl-empty-icon"><i class="fa fa-plug" aria-hidden="true"></i></div>
+            <div>
+                <div class="gl-empty-title">Graylog isn't connected yet</div>
+                <div class="gl-empty-body">Add the Graylog URL and API token on the plugin's Settings page.</div>
+            </div>
+        </div>
     @elseif (empty($health['ok']))
         <div class="alert alert-danger">
             <strong>Graylog unavailable:</strong> {{ $health['error'] ?? 'Could not reach Graylog cluster API.' }}
@@ -38,45 +43,28 @@
             </div>
         @endif
 
-        <div class="row" style="margin-bottom: 14px;">
-            <div class="col-xs-6 col-md-3">
-                <div class="panel panel-default text-center">
-                    <div class="panel-body" style="padding: 12px;">
-                        <div class="text-muted" style="font-size: 11px;">Incoming Messages</div>
-                        <div style="font-size: 24px; font-weight: 600;">{{ number_format((int) ($health['throughput_per_sec'] ?? 0)) }}/s</div>
-                    </div>
-                </div>
+        @php
+            $nRun = (int) ($health['nodes_running'] ?? 0);
+            $nTot = (int) ($health['nodes_total'] ?? 0);
+            $idxSt = strtolower((string) ($health['indexer']['status'] ?? 'unknown'));
+            $idxFail = (int) ($health['indexer']['failures'] ?? 0);
+        @endphp
+        <div class="gl-kpis">
+            <div class="gl-kpi">
+                <div class="gl-kpi-label">Incoming</div>
+                <div class="gl-kpi-value">{{ number_format((int) ($health['throughput_per_sec'] ?? 0)) }} <span class="gl-kpi-unit">msg/s</span></div>
             </div>
-            <div class="col-xs-6 col-md-3">
-                <div class="panel panel-default text-center">
-                    <div class="panel-body" style="padding: 12px;">
-                        <div class="text-muted" style="font-size: 11px;">Graylog Nodes</div>
-                        <div style="font-size: 24px; font-weight: 600;">{{ $health['nodes_running'] ?? 0 }} / {{ $health['nodes_total'] ?? 0 }}</div>
-                    </div>
-                </div>
+            <div class="gl-kpi {{ $nRun < $nTot ? 'is-warn' : 'is-ok' }}">
+                <div class="gl-kpi-label">Nodes running</div>
+                <div class="gl-kpi-value">{{ $nRun }} <span class="gl-kpi-unit">of {{ $nTot }}</span></div>
             </div>
-            <div class="col-xs-6 col-md-3">
-                <div class="panel panel-default text-center">
-                    <div class="panel-body" style="padding: 12px;">
-                        <div class="text-muted" style="font-size: 11px;">Indexer Cluster</div>
-                        @php
-                            $idxSt = strtolower((string) ($health['indexer']['status'] ?? 'unknown'));
-                            $idxCls = $idxSt === 'green' ? 'text-success' : ($idxSt === 'yellow' ? 'text-warning' : 'text-danger');
-                        @endphp
-                        <div class="{{ $idxCls }}" style="font-size: 24px; font-weight: 600;">{{ strtoupper($idxSt) }}</div>
-                    </div>
-                </div>
+            <div class="gl-kpi {{ $idxSt === 'green' ? 'is-ok' : ($idxSt === 'yellow' ? 'is-warn' : 'is-err') }}">
+                <div class="gl-kpi-label">Indexer</div>
+                <div class="gl-kpi-value">{{ ucfirst($idxSt) }}</div>
             </div>
-            <div class="col-xs-6 col-md-3">
-                <div class="panel panel-default text-center">
-                    <div class="panel-body" style="padding: 12px;">
-                        <div class="text-muted" style="font-size: 11px;">Indexing Failures</div>
-                        @php
-                            $idxFail = (int) ($health['indexer']['failures'] ?? 0);
-                        @endphp
-                        <div class="{{ $idxFail > 0 ? 'text-danger' : 'text-success' }}" style="font-size: 24px; font-weight: 600;">{{ number_format($idxFail) }}</div>
-                    </div>
-                </div>
+            <div class="gl-kpi {{ $idxFail > 0 ? 'is-err' : '' }}">
+                <div class="gl-kpi-label">Indexing failures</div>
+                <div class="gl-kpi-value">{{ number_format($idxFail) }}</div>
             </div>
         </div>
 
@@ -111,7 +99,7 @@
         <div class="panel panel-default">
             <div class="panel-heading"><strong>Graylog Cluster Nodes</strong></div>
             <div class="table-responsive">
-                <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                <table class="table table-condensed table-hover gl-stripes">
                     <thead>
                         <tr>
                             <th>Hostname</th>

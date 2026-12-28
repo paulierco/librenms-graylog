@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New look, matching the Semaphore plugin: coloured severity stripes, softer badges, clearer summary cards and empty states.
+- Fixed dark mode for the More menu, alerts, code chips and form fields.
+
 ## 1.3.2 - 2026-12-28
 
 ### Bug Fixes
