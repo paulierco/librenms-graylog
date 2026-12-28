@@ -83,6 +83,9 @@ Route::middleware(['web', 'auth'])->prefix('plugin/graylog')->name('graylog_plug
         ->name('device.stream_rule');
 
     // Read-write stream & input management (requires access_mode=read_write + admin)
+    Route::post('/streams/rule', [GraylogOverviewController::class, 'addStreamRule'])
+        ->name('streams.rule');
+
     Route::post('/streams/{streamId}/toggle', [GraylogOverviewController::class, 'toggleStream'])
         ->where('streamId', '[A-Za-z0-9_-]{8,64}')
         ->name('streams.toggle');

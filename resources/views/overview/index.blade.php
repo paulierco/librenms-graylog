@@ -452,7 +452,7 @@
         <div class="row">
             @if (! empty($canViewGlobal))
             {{-- Streams --}}
-            <div class="col-md-6">
+            <div class="col-md-6" id="gl-streams-panel">
                 <div class="panel panel-default">
                     <div class="panel-heading">
                         <strong>Graylog Streams</strong>
@@ -514,6 +514,27 @@
                             </tbody>
                         </table>
                     </div>
+                    @if ($isReadWrite && $isAdmin && ! empty($streams))
+                        <div class="panel-footer">
+                            <div style="font-size: 11px; font-weight: 600; margin-bottom: 6px;">
+                                <i class="fa fa-wrench" aria-hidden="true"></i> Add Exact-Match Stream Routing Rule
+                            </div>
+                            <form id="gl-overview-rule-form" class="form-inline" style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+                                <select id="gl-overview-rule-stream" class="form-control input-sm" required>
+                                    @foreach ($streams as $st)
+                                        @if (empty($st['is_default']))
+                                            <option value="{{ $st['id'] ?? '' }}">{{ $st['title'] ?? ($st['id'] ?? '') }}</option>
+                                        @endif
+                                    @endforeach
+                                </select>
+                                <input type="text" id="gl-overview-rule-field" class="form-control input-sm" style="width: 110px;"
+                                       value="{{ $sourceField ?? 'source' }}" placeholder="Field" required>
+                                <input type="text" id="gl-overview-rule-value" class="form-control input-sm" style="flex: 1 1 140px;"
+                                       placeholder="Hostname or IP value" required>
+                                <button type="submit" class="btn btn-warning btn-sm">Add Rule</button>
+                            </form>
+                        </div>
+                    @endif
                 </div>
             </div>
             @endif
@@ -666,6 +687,33 @@
             .finally(function () { btn.disabled = false; });
         });
     });
+    var ovRuleForm = document.getElementById('gl-overview-rule-form');
+    if (ovRuleForm) {
+        ovRuleForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var body = new URLSearchParams();
+            body.append('_token', '{{ csrf_token() }}');
+            body.append('stream_id', document.getElementById('gl-overview-rule-stream').value);
+            body.append('field', document.getElementById('gl-overview-rule-field').value);
+            body.append('value', document.getElementById('gl-overview-rule-value').value);
+
+            fetch('{{ route('graylog_plugin.streams.rule') }}', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: body.toString()
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d.ok) {
+                    showFeedback(true, 'Stream rule added (ID: ' + (d.rule_id || 'ok') + ').');
+                    document.getElementById('gl-overview-rule-value').value = '';
+                } else {
+                    showFeedback(false, d.error || 'Failed to add stream rule.');
+                }
+            })
+            .catch(function (err) { showFeedback(false, err.message); });
+        });
+    }
 })();
 </script>
 @endif

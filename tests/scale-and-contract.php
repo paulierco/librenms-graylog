@@ -16,6 +16,11 @@ require_once __DIR__.'/../src/Services/AiEvidenceService.php';
 require_once __DIR__.'/../src/Services/PatternAnalyzer.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
 require_once __DIR__.'/../src/Services/SourceInventoryStore.php';
+require_once __DIR__.'/../src/Services/HistogramBuilder.php';
+require_once __DIR__.'/../src/Services/DeviceLogService.php';
+require_once __DIR__.'/../src/Services/TimelineService.php';
+require_once __DIR__.'/../src/Services/FleetAuditService.php';
+require_once __DIR__.'/../src/Services/FleetExplorerService.php';
 require_once __DIR__.'/../src/Services/GraylogDataService.php';
 
 use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;

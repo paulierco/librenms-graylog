@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.0 - 2026-12-28
+
+- **Modular Service Architecture:** Split the 2,175-line `GraylogDataService` into 5 focused, single-responsibility services while keeping `GraylogDataService` as a thin, 100% backwards-compatible facade (~306 lines):
+  - `HistogramBuilder` — server-side & fallback severity histograms, absolute timerange validation, cache fingerprints, subsystem summaries, and Graylog deep links.
+  - `DeviceLogService` — device tab payload, device-scoped search + concurrency limit + histogram orchestration, and RBAC-filtered LLDP/CDP neighbor discovery.
+  - `TimelineService` — Unified Incident Timeline correlating Graylog syslog, LibreNMS alerts, eventlog, and post-change alert correlation.
+  - `FleetAuditService` — fleet overview, logging compliance, location coverage, batched source aggregation, shadow sources, anomaly detection, and `graylog:sync-inventory`.
+  - `FleetExplorerService` — Global Network Log Explorer facets and round-robin device-scoped search.
+- **Modular Device Tab Blade Partials & Streamlined UX:**
+  - Split the 1,273-line `resources/views/device/tabs/graylog7.blade.php` into a 39-line orchestrator with dedicated partials (`partials/styles.blade.php`, `partials/toolbar.blade.php`, `partials/panels.blade.php`, `partials/scripts.blade.php`).
+  - Reduced the Device tab header from ~8 stacked rows down to a **2-row layout** keeping **Search**, **Time Range**, **Severity**, **View Mode**, **Refresh**, and **Quick Filter Pills** immediately visible, while tucking secondary controls (Port, Stream, Page Size, Auto-Refresh, Quick Diagnosis / AI Investigation, UTC/Local TZ, Share Link, Bookmark, CSV/JSON Export, Open in Graylog, Neighbor Logs, Companion Plugin Links, and Source Identity) into a clean **`More ▾`** popover with an active-filter badge.
+  - Added plain-HTTP clipboard fallback (`<textarea>` + `document.execCommand('copy')`) for the Share button on internal HTTP LibreNMS deployments.
+- **Admin Stream Routing Rules Moved to Fleet Overview:** Removed the stream-rule creation box from the bottom of every device's logs and added an admin-only **Add Exact-Match Stream Routing Rule** form (`POST /plugin/graylog/streams/rule`) inside the **Graylog Streams** panel on Fleet Overview (keeping the existing `/device/{device}/stream-rule` endpoint backwards-compatible).
+- **Tests:** Added modular service & facade parity assertions (`153` unit assertions total) and Blade partial single-include & `<script>`-safety checks in `tests/blade-compile.php`.
+
 ## 1.2.2 - 2026-12-28
 
 - **Critical Fix #1 — Settings Wipe & TLS Reset on Partial Save:** Refactored `SettingsStore::save()` around `SettingsStore::mergeSettings()` so partial saves (e.g. `device_map` edits or CSV imports from `/plugin/graylog/identity`) ONLY update explicitly supplied keys and never wipe `url`, `default_streams`, `access_mode`, or reset `verify_ssl` to `false`.

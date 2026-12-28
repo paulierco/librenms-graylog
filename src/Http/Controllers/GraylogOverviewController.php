@@ -114,4 +114,46 @@ final class GraylogOverviewController extends Controller
 
         return response()->json($res, $res['ok'] ? 200 : 502);
     }
+
+    public function addStreamRule(Request $request): JsonResponse
+    {
+        abort_unless(GraylogServiceProvider::isEnabled(), 404);
+        if (! PluginAuthorizer::isAdmin($request->user())) {
+            PluginAuthorizer::audit($request->user(), 'stream.add_rule', false, 'Forbidden: non-admin attempt');
+            abort(403, 'Admin privileges required.');
+        }
+
+        if (! SettingsStore::isReadWrite()) {
+            PluginAuthorizer::audit($request->user(), 'stream.add_rule', false, 'Blocked in read_only mode');
+
+            return response()->json([
+                'ok' => false,
+                'error' => 'Graylog plugin is in read-only mode. Switch to read-write mode in Settings to add stream rules.',
+            ], 403);
+        }
+
+        $streamId = trim((string) $request->input('stream_id', ''));
+        $field = trim((string) $request->input('field', (string) SettingsStore::get('source_field', 'source')));
+        $value = trim((string) $request->input('value', ''));
+
+        if ($streamId === '' || $value === '' || ! preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $field)) {
+            PluginAuthorizer::audit($request->user(), 'stream.add_rule', false, "Invalid params stream={$streamId} field={$field}");
+
+            return response()->json(['ok' => false, 'error' => 'Valid stream_id, field, and value are required.'], 422);
+        }
+
+        $client = new GraylogClient();
+        $res = $client->addExactStreamRule($streamId, $field, $value, 'Added via LibreNMS Graylog Overview');
+        if ($res['ok']) {
+            CacheManager::invalidateAll();
+        }
+        PluginAuthorizer::audit(
+            $request->user(),
+            'stream.add_rule',
+            (bool) $res['ok'],
+            "stream={$streamId} {$field}={$value}".(! empty($res['error']) ? ' err='.$res['error'] : '')
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 502);
+    }
 }

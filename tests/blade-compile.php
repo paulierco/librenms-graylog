@@ -27,6 +27,24 @@ foreach ($files as $file) {
     echo "PASS no nested parens in inline @php(...) in {$rel}\n";
 }
 
+// Verify each device tab partial is included cleanly once in graylog7.blade.php and never inside <script> tags.
+$deviceTabFile = $viewsDir.'/device/tabs/graylog7.blade.php';
+$deviceTabSrc = (string) file_get_contents($deviceTabFile);
+foreach (['styles', 'toolbar', 'panels', 'scripts'] as $partial) {
+    $needle = "@include('graylog_plugin::device.tabs.partials.{$partial}')";
+    $count = substr_count($deviceTabSrc, $needle);
+    if ($count !== 1) {
+        fwrite(STDERR, "FAIL expected exactly 1 occurrence of {$needle} in graylog7.blade.php (found {$count})\n");
+        exit(1);
+    }
+    echo "PASS partial included once: {$partial}\n";
+}
+if (preg_match('/<script\b[^>]*>.*?@include\(/is', $deviceTabSrc)) {
+    fwrite(STDERR, "FAIL @include found inside <script> tag in graylog7.blade.php\n");
+    exit(1);
+}
+echo "PASS no @include inside <script> blocks in graylog7.blade.php\n";
+
 $lnmsAutoload = '/opt/librenms/vendor/autoload.php';
 $lnmsBootstrap = '/opt/librenms/bootstrap/app.php';
 if (is_file($lnmsAutoload) && is_file($lnmsBootstrap)) {

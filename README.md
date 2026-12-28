@@ -12,7 +12,7 @@ A native LibreNMS plugin for **Graylog 7.x** log investigation, structured field
 - **Zero Route Conflicts:** Uses a dedicated device tab route (`/device/{device}/graylog7`, labeled **Graylog**) so it coexists cleanly with LibreNMS's built-in `Logs → Graylog` subtab.
 
 ### Native Device `Graylog` Tab
-- **Search, Time Windows, Absolute Range & Live Refresh:** Preset pills (`15m`, `1h`, `6h`, `24h`, `7d`), custom **Absolute Date/Time** selector, **Histogram Click-to-Zoom**, **UTC / Local TZ** toggle, **Shareable Investigation URLs**, **Saved Search Bookmarks**, **Search Term Highlighting**, stream/severity/port selectors, and auto-refresh (`15s` / `30s` / `60s`).
+- **Streamlined 2-Row Layout & `More ▾` Menu:** Keeps **Lucene Search**, **Time Range** (`15m`, `1h`, `6h`, `24h`, `7d`, `Custom`), **Severity**, **View Mode**, **Refresh**, and **OS-Aware Quick Filter Pills** immediately visible, while tucking secondary controls (Port filter, Stream selector, Page Size, Auto-Refresh, Quick Diagnosis / AI Investigation, UTC/Local TZ toggle, plain-HTTP-safe Share Link, Bookmarks, CSV/JSON Export, Open in Graylog, Neighbor Logs, and Companion Plugin Links) into a compact **`More ▾`** menu with an active-filter badge.
 - **`Raw` vs `Grouped` vs `Timeline` Views:** Toggle between chronological logs, deduplicated patterns with `×N` badges, and a **Unified Incident Timeline** correlating Graylog syslog, LibreNMS Alerts, LibreNMS Eventlog (interface changes, reboots, Oxidized config changes), and post-change alert correlation.
 - **Port-Level Filtering & Neighbor Logs:** Filter logs to any LibreNMS port using vendor-smart interface variants (`GigabitEthernet1/0/48`/`Gi1/0/48`/`1/0/48`, `Ethernet1/48`, OmniSwitch/Aruba `1/1/48`, Fortinet `port12`, Juniper `ge-0/0/1`), and jump directly to authorized LLDP/CDP **Neighbor Logs** or sibling plugins (**Oxidized**, **Akvorado**, **Semaphore**, **WebSSH**, **Nautobot**, **MTR**, **AI**).
 - **Read-Only AI Investigation:** Built-in **Investigate with AI** panel producing bounded, secret-redacted evidence bundles with timestamped **Evidence**, **Hypotheses**, and **Recommended Read-Only Checks** (supports local Ollama/OpenAI-compatible LLMs or deterministic offline mode).
@@ -45,8 +45,7 @@ Requires LibreNMS 26.x+ with Composer plugins and PHP 8.2+. Run as the `librenms
 
 ```bash
 composer config --global repositories.librenms-graylog '{"type":"vcs","url":"https://github.com/paulierco/librenms-graylog.git","no-api":true}'
-./lnms plugin:add community/librenms-graylog 1.2.2
-php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-graylog 1.3.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **graylog** in LibreNMS under **Plugins → Plugin Admin**, then configure it at **Overview → Plugins → Graylog — Overview → Settings** (or via `/opt/librenms/.env`).
@@ -83,7 +82,7 @@ GRAYLOG_PLUGIN_ACCESS_MODE=read_only   # read_only (default) or read_write
 # GRAYLOG_PLUGIN_DEFAULT_RANGE=3600
 # GRAYLOG_PLUGIN_DEFAULT_LIMIT=50
 # GRAYLOG_PLUGIN_SOURCE_FIELD=source
-# GRAYLOG_PLUGIN_MATCH_ANY_ADDRESS=true
+# GRAYLOG_PLUGIN_MATCH_ANY_ADDRESS=false
 # GRAYLOG_PLUGIN_DEFAULT_STREAMS=
 # GRAYLOG_PLUGIN_DEVICE_MAP='{"42":"fw-edge-01"}'
 ```

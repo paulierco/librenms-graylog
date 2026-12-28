@@ -1,0 +1,836 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\Graylog\Services;
+
+use App\Models\Device;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Throwable;
+
+/**
+ * Fleet-wide logging compliance, silent-logger audit, shadow source detection,
+ * location coverage, pattern anomaly analysis, and background inventory sync.
+ */
+final class FleetAuditService
+{
+    public function __construct(
+        private readonly ?GraylogClient $client = null,
+        private readonly ?GraylogDataService $dataService = null
+    ) {
+    }
+
+    private function api(): GraylogClient
+    {
+        return $this->client ?? new GraylogClient();
+    }
+
+    /**
+     * Build the Fleet Overview payload strictly scoped to the viewer's authorized devices.
+     *
+     * @return array<string, mixed>
+     */
+    public function fleetOverview(?User $user, int $rangeSeconds = 3600, bool $refresh = false): array
+    {
+        $api = $this->api();
+        $settings = SettingsStore::all();
+        $range = max(300, min(604800, $rangeSeconds));
+        $canViewGlobal = GraylogDataService::canViewGlobalFleet($user);
+
+        $base = [
+            'configured' => $api->isConfigured(),
+            'accessMode' => (string) ($settings['access_mode'] ?? SettingsStore::MODE_READ_ONLY),
+            'isReadWrite' => $api->isReadWrite(),
+            'canViewGlobal' => $canViewGlobal,
+            'range' => $range,
+            'sourceField' => (string) ($settings['source_field'] ?? 'source'),
+            'publicUrl' => HistogramBuilder::publicBaseUrl(),
+            'topDevices' => [],
+            'silentDevices' => [],
+            'unknownDevices' => [],
+            'shadowSources' => [],
+            'locationCoverage' => [],
+            'anomalies' => [],
+            'compliance' => [
+                'logging_normally' => 0,
+                'reachable_not_logging' => 0,
+                'unreachable' => 0,
+                'mapping_unresolved' => 0,
+                'other_unknown' => 0,
+            ],
+            'streams' => [],
+            'inputs' => [],
+            'events' => [],
+            'auditStatus' => $user === null ? GraylogDataService::AUDIT_PERMISSION_DENIED : GraylogDataService::AUDIT_UNKNOWN,
+            'inventoryMeta' => [
+                'mode' => 'live',
+                'synced_at_iso' => null,
+                'age_seconds' => null,
+                'truncated' => false,
+                'sources_indexed' => 0,
+            ],
+            'totals' => [
+                'authorized_devices' => 0,
+                'active_logging_devices' => 0,
+                'silent_devices' => 0,
+                'unknown_devices' => 0,
+                'shadow_sources' => 0,
+                'total_messages' => 0,
+                'total_errors' => 0,
+            ],
+            'errors' => [],
+        ];
+
+        if (! $api->isConfigured() || $user === null) {
+            return $base;
+        }
+
+        $cacheTtl = $refresh ? 0 : (int) ($settings['cache_ttl'] ?? 30);
+        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $streamsFilter = HistogramBuilder::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        $fp = HistogramBuilder::cacheFingerprint($api->baseUrl(), $streamsFilter, $sourceField);
+
+        $fetch = static function (string $key, callable $fn) use ($cacheTtl, $fp): mixed {
+            return CacheManager::remember("{$fp}:{$key}", $cacheTtl, $fn);
+        };
+
+        $devices = $this->dataService !== null
+            ? $this->dataService->authorizedDevices($user)
+            : (new GraylogDataService($this->client))->authorizedDevices($user);
+
+        $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
+
+        $bulkMatches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny);
+        $deviceCandidates = [];
+        $allAuthorizedCandidates = [];
+        $authorizedCandidateKeys = [];
+
+        foreach ($devices as $device) {
+            $id = (int) $device->device_id;
+            $candidates = $bulkMatches[$id]['candidates'] ?? [];
+            $deviceCandidates[$id] = $candidates;
+
+            foreach ($candidates as $cand) {
+                $k = strtolower($cand);
+                if (! isset($authorizedCandidateKeys[$k])) {
+                    $authorizedCandidateKeys[$k] = true;
+                    $allAuthorizedCandidates[] = $cand;
+                }
+            }
+        }
+
+        $sourceCounts = [];
+        $errorCounts = [];
+        $inventoryTruncated = false;
+        $sourceCollectionFailed = false;
+        $incompleteAudit = false;
+        $inventoryMode = 'live';
+        $syncedAtIso = null;
+        $ageSeconds = null;
+
+        $cachedInventory = ! $refresh ? SourceInventoryStore::read($range) : null;
+        if (
+            is_array($cachedInventory)
+            && ((string) ($cachedInventory['source_field'] ?? 'source')) === $sourceField
+        ) {
+            $sourceCounts = is_array($cachedInventory['sources'] ?? null) ? $cachedInventory['sources'] : [];
+            $errorCounts = is_array($cachedInventory['errors'] ?? null) ? $cachedInventory['errors'] : [];
+            $inventoryTruncated = ! empty($cachedInventory['truncated']);
+            $inventoryMode = 'cached';
+            $syncedAtIso = isset($cachedInventory['synced_at_iso']) ? (string) $cachedInventory['synced_at_iso'] : null;
+            $ageSeconds = isset($cachedInventory['age_seconds']) ? (int) $cachedInventory['age_seconds'] : 0;
+        } elseif (! $canViewGlobal) {
+            $userId = (int) ($user->user_id ?? $user->getKey() ?? 0);
+            $batchInput = $allAuthorizedCandidates;
+            if (count($batchInput) > GraylogDataService::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                $batchInput = array_slice($batchInput, 0, GraylogDataService::LIVE_SUPPLEMENT_MAX_CANDIDATES);
+                $inventoryTruncated = true;
+                $incompleteAudit = true;
+            }
+            $batched = $fetch(
+                "graylog_plugin:agg:user:{$userId}:{$range}:{$sourceField}:".($matchAny ? '1' : '0'),
+                fn (): array => $this->aggregateCandidatesInBatches($batchInput, $range, $sourceField, $streamsFilter, GraylogDataService::BATCH_CANDIDATE_CHUNK, $matchAny)
+            );
+            $sourceCounts = $batched['sources'] ?? [];
+            $errorCounts = $batched['errors'] ?? [];
+            if (! empty($batched['api_errors'])) {
+                $sourceCollectionFailed = true;
+                foreach ($batched['api_errors'] as $apiErr) {
+                    $base['errors'][] = $apiErr;
+                }
+            }
+        } else {
+            $sourcesAgg = $fetch(
+                "graylog_plugin:agg:sources:{$range}:{$sourceField}:".GraylogDataService::LIVE_GLOBAL_LIMIT,
+                static fn (): array => $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, GraylogDataService::LIVE_GLOBAL_LIMIT)
+            );
+            $errorsAgg = $fetch(
+                "graylog_plugin:agg:errors:{$range}:{$sourceField}:".GraylogDataService::LIVE_GLOBAL_LIMIT,
+                static fn (): array => $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, GraylogDataService::LIVE_GLOBAL_LIMIT)
+            );
+
+            if (! empty($sourcesAgg['error'])) {
+                $sourceCollectionFailed = true;
+                $base['errors'][] = 'Sources: '.$sourcesAgg['error'];
+            }
+            if (! empty($errorsAgg['error'])) {
+                $base['errors'][] = 'Errors: '.$errorsAgg['error'];
+            }
+
+            foreach ($sourcesAgg['rows'] ?? [] as $row) {
+                $src = trim((string) ($row[$sourceField] ?? ''));
+                if ($src !== '') {
+                    self::mergeSourceCount($sourceCounts, $src, (int) ($row['count'] ?? 0));
+                }
+            }
+
+            foreach ($errorsAgg['rows'] ?? [] as $row) {
+                $src = trim((string) ($row[$sourceField] ?? ''));
+                if ($src !== '') {
+                    self::mergeErrorCount($errorCounts, $src, (int) ($row['count'] ?? 0));
+                }
+            }
+
+            if (! $sourceCollectionFailed && count($sourcesAgg['rows'] ?? []) >= GraylogDataService::LIVE_GLOBAL_LIMIT) {
+                $inventoryTruncated = true;
+                $incompleteAudit = true;
+            }
+
+            if (! $sourceCollectionFailed) {
+                $missingCandidates = [];
+                $missingIpCandidates = [];
+                foreach ($devices as $device) {
+                    $cands = $deviceCandidates[(int) $device->device_id] ?? [];
+                    $matched = false;
+                    foreach ($cands as $c) {
+                        if (isset($sourceCounts[strtolower($c)])) {
+                            $matched = true;
+                            break;
+                        }
+                    }
+                    if (! $matched) {
+                        foreach ($cands as $c) {
+                            if ($inventoryTruncated) {
+                                $missingCandidates[] = $c;
+                            }
+                            if ($matchAny && $sourceField !== 'gl2_remote_ip' && filter_var($c, FILTER_VALIDATE_IP) !== false) {
+                                $missingIpCandidates[] = $c;
+                            }
+                        }
+                    }
+                }
+
+                if ($inventoryTruncated && $missingCandidates !== [] && count($missingCandidates) <= GraylogDataService::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                    $supp = $this->aggregateCandidatesInBatches($missingCandidates, $range, $sourceField, $streamsFilter, GraylogDataService::BATCH_CANDIDATE_CHUNK, $matchAny);
+                    foreach ($supp['sources'] as $k => $info) {
+                        $sourceCounts[$k] = $info;
+                    }
+                    foreach ($supp['errors'] as $k => $cnt) {
+                        $errorCounts[$k] = $cnt;
+                    }
+                    if (! empty($supp['api_errors'])) {
+                        $sourceCollectionFailed = true;
+                        foreach ($supp['api_errors'] as $apiErr) {
+                            $base['errors'][] = $apiErr;
+                        }
+                    } else {
+                        $incompleteAudit = false;
+                    }
+                } elseif (! $inventoryTruncated && $missingIpCandidates !== [] && count($missingIpCandidates) <= GraylogDataService::LIVE_SUPPLEMENT_MAX_CANDIDATES) {
+                    $suppIp = $this->aggregateCandidatesInBatches($missingIpCandidates, $range, 'gl2_remote_ip', $streamsFilter, GraylogDataService::BATCH_CANDIDATE_CHUNK, false);
+                    foreach ($suppIp['sources'] as $k => $info) {
+                        if (! isset($sourceCounts[$k])) {
+                            $sourceCounts[$k] = $info;
+                        }
+                    }
+                    foreach ($suppIp['errors'] as $k => $cnt) {
+                        if (! isset($errorCounts[$k])) {
+                            $errorCounts[$k] = $cnt;
+                        }
+                    }
+                    if (! empty($suppIp['api_errors'])) {
+                        $sourceCollectionFailed = true;
+                        foreach ($suppIp['api_errors'] as $apiErr) {
+                            $base['errors'][] = $apiErr;
+                        }
+                    }
+                }
+            }
+        }
+
+        $eventsRes = $fetch("graylog_plugin:events:{$range}", static fn (): array => $api->searchEvents($range, 20));
+        $streamsRes = $canViewGlobal ? $fetch('graylog_plugin:streams', static fn (): array => $api->listStreams()) : ['streams' => [], 'error' => null];
+        $inputsRes = $canViewGlobal ? $fetch('graylog_plugin:inputs', static fn (): array => $api->listInputs()) : ['inputs' => [], 'error' => null];
+
+        foreach (['streams' => $streamsRes, 'inputs' => $inputsRes, 'events' => $eventsRes] as $label => $res) {
+            if (! empty($res['error'])) {
+                $base['errors'][] = ucfirst($label).': '.$res['error'];
+            }
+        }
+
+        $base['streams'] = $canViewGlobal ? ($streamsRes['streams'] ?? []) : [];
+        $base['inputs'] = $canViewGlobal ? ($inputsRes['inputs'] ?? []) : [];
+
+        $matchedSourceKeys = [];
+        $topDevices = [];
+        $silentDevices = [];
+        $unknownDevices = [];
+        $totalMessages = 0;
+        $totalErrors = 0;
+
+        foreach ($devices as $device) {
+            $id = (int) $device->device_id;
+            $matchMeta = $bulkMatches[$id] ?? ['candidates' => [], 'suppressed_aliases' => [], 'method' => 'none', 'confidence' => 'none'];
+            $candidates = $matchMeta['candidates'];
+
+            $devMessages = 0;
+            $devErrors = 0;
+            $matchedSources = [];
+
+            foreach ($candidates as $cand) {
+                $k = strtolower($cand);
+                if (isset($sourceCounts[$k])) {
+                    $devMessages += (int) ($sourceCounts[$k]['count'] ?? 0);
+                    $devErrors += (int) ($errorCounts[$k] ?? 0);
+                    $matchedSources[] = (string) ($sourceCounts[$k]['source'] ?? $cand);
+                    $matchedSourceKeys[$k] = true;
+                }
+            }
+
+            $classification = self::classifyDeviceAuditState($devMessages, $candidates, $sourceCollectionFailed, $incompleteAudit);
+
+            if ($classification['state'] === GraylogDataService::AUDIT_ACTIVE) {
+                $totalMessages += $devMessages;
+                $totalErrors += $devErrors;
+                $topDevices[] = [
+                    'device' => $device,
+                    'messages' => $devMessages,
+                    'errors' => $devErrors,
+                    'matched_sources' => array_values(array_unique($matchedSources)),
+                    'match_method' => $matchMeta['method'],
+                    'match_confidence' => $matchMeta['confidence'],
+                    'suppressed_aliases' => $matchMeta['suppressed_aliases'],
+                    'audit_state' => $classification['state'],
+                    'audit_label' => $classification['label'],
+                ];
+            } elseif ($classification['state'] === GraylogDataService::AUDIT_SILENT) {
+                $silentDevices[] = [
+                    'device' => $device,
+                    'candidates' => $candidates,
+                    'reachable' => ((int) ($device->status ?? 0)) === 1,
+                    'remediation' => EventNormalizer::syslogRemediationHint($device->os ?? null),
+                    'match_method' => $matchMeta['method'],
+                    'match_confidence' => $matchMeta['confidence'],
+                    'suppressed_aliases' => $matchMeta['suppressed_aliases'],
+                    'audit_state' => $classification['state'],
+                    'audit_label' => $classification['label'],
+                ];
+            } else {
+                $unknownDevices[] = [
+                    'device' => $device,
+                    'candidates' => $candidates,
+                    'match_method' => $matchMeta['method'],
+                    'match_confidence' => $matchMeta['confidence'],
+                    'suppressed_aliases' => $matchMeta['suppressed_aliases'],
+                    'audit_state' => $classification['state'],
+                    'audit_label' => $classification['label'],
+                ];
+            }
+        }
+
+        usort($topDevices, static fn (array $a, array $b): int => $b['messages'] <=> $a['messages']);
+
+        // Shadow sources are global-only (never leak unauthorized hostnames/IPs to restricted users).
+        $shadowSources = [];
+        if ($canViewGlobal) {
+            foreach ($sourceCounts as $k => $info) {
+                if (! isset($matchedSourceKeys[$k])) {
+                    $shadowSources[] = [
+                        'source' => (string) ($info['source'] ?? $k),
+                        'messages' => (int) ($info['count'] ?? 0),
+                        'errors' => (int) ($errorCounts[$k] ?? 0),
+                    ];
+                }
+            }
+            usort($shadowSources, static fn (array $a, array $b): int => $b['messages'] <=> $a['messages']);
+        }
+
+        // Scope Graylog events to authorized devices for restricted users.
+        $rawEvents = $eventsRes['events'] ?? [];
+        if ($canViewGlobal) {
+            $base['events'] = $rawEvents;
+        } else {
+            $base['events'] = array_values(array_filter($rawEvents, static function (mixed $evWrap) use ($authorizedCandidateKeys): bool {
+                if (! is_array($evWrap)) {
+                    return false;
+                }
+                $ev = is_array($evWrap['event'] ?? null) ? $evWrap['event'] : $evWrap;
+                $src = strtolower(trim((string) ($ev['source'] ?? '')));
+
+                return $src !== '' && isset($authorizedCandidateKeys[$src]);
+            }));
+        }
+
+        $reachableNotLogging = 0;
+        $unreachableSilent = 0;
+        foreach ($silentDevices as $sItem) {
+            if (! empty($sItem['reachable'])) {
+                $reachableNotLogging++;
+            } else {
+                $unreachableSilent++;
+            }
+        }
+        $mappingUnresolved = 0;
+        $otherUnknown = 0;
+        foreach ($unknownDevices as $uItem) {
+            if (($uItem['audit_state'] ?? '') === GraylogDataService::AUDIT_MAPPING_MISSING) {
+                $mappingUnresolved++;
+            } else {
+                $otherUnknown++;
+            }
+        }
+
+        $locationCoverage = $this->buildLocationCoverage($devices, $topDevices, $sourceCollectionFailed, $incompleteAudit);
+
+        // Statistical log-pattern anomaly detection across recent warnings/errors (redacted).
+        $anomalies = [];
+        if (! $sourceCollectionFailed && class_exists(PatternAnalyzer::class)) {
+            $anomQuery = $canViewGlobal
+                ? 'level:<=4'
+                : DeviceMatcher::composeQuery(
+                    DeviceMatcher::buildDeviceQuery(array_slice($allAuthorizedCandidates, 0, 100), $sourceField, $matchAny),
+                    '',
+                    4
+                );
+            if ($anomQuery !== '') {
+                $anomKey = $canViewGlobal
+                    ? "anom:global:{$range}"
+                    : 'anom:user:'.((int) ($user->user_id ?? $user->getKey() ?? 0)).":{$range}";
+                $anomRes = $fetch($anomKey, static fn (): array => $api->searchMessages($anomQuery, ['type' => 'relative', 'from' => $range], 150, 0, $streamsFilter));
+                if (empty($anomRes['error']) && ! empty($anomRes['rows'])) {
+                    $safeAnomRows = class_exists(AiEvidenceService::class)
+                        ? AiEvidenceService::sanitizeRowsForEvidence($anomRes['rows'], 150)
+                        : $anomRes['rows'];
+                    $anomalies = PatternAnalyzer::analyze($safeAnomRows, PatternAnalyzer::loadBaseline());
+                }
+            }
+        }
+
+        $base['auditStatus'] = match (true) {
+            $sourceCollectionFailed => GraylogDataService::AUDIT_GRAYLOG_UNAVAILABLE,
+            $incompleteAudit => GraylogDataService::AUDIT_INCOMPLETE_RESULTS,
+            default => 'ok',
+        };
+        $base['inventoryMeta'] = [
+            'mode' => $inventoryMode,
+            'synced_at_iso' => $syncedAtIso,
+            'age_seconds' => $ageSeconds,
+            'truncated' => $inventoryTruncated,
+            'sources_indexed' => count($sourceCounts),
+        ];
+        $base['topDevices'] = $topDevices;
+        $base['silentDevices'] = $silentDevices;
+        $base['unknownDevices'] = $unknownDevices;
+        $base['shadowSources'] = $shadowSources;
+        $base['locationCoverage'] = array_slice($locationCoverage, 0, 20);
+        $base['anomalies'] = $anomalies;
+        $base['compliance'] = [
+            'logging_normally' => count($topDevices),
+            'reachable_not_logging' => $reachableNotLogging,
+            'unreachable' => $unreachableSilent,
+            'mapping_unresolved' => $mappingUnresolved,
+            'other_unknown' => $otherUnknown,
+        ];
+        $base['totals'] = [
+            'authorized_devices' => count($devices),
+            'active_logging_devices' => count($topDevices),
+            'silent_devices' => count($silentDevices),
+            'unknown_devices' => count($unknownDevices),
+            'shadow_sources' => count($shadowSources),
+            'total_messages' => $totalMessages,
+            'total_errors' => $totalErrors,
+        ];
+
+        return $base;
+    }
+
+    /**
+     * Classify a device's logging audit state without ever falsely marking it silent
+     * when Graylog collection failed, results were incomplete, or device mapping is missing.
+     *
+     * @param array<int, string> $candidates
+     * @return array{state: string, label: string}
+     */
+    public static function classifyDeviceAuditState(
+        int $messages,
+        array $candidates,
+        bool $sourceCollectionFailed = false,
+        bool $incompleteResults = false
+    ): array {
+        if ($messages > 0) {
+            return ['state' => GraylogDataService::AUDIT_ACTIVE, 'label' => 'Logging'];
+        }
+        if ($sourceCollectionFailed) {
+            return ['state' => GraylogDataService::AUDIT_GRAYLOG_UNAVAILABLE, 'label' => 'Graylog unavailable'];
+        }
+        if ($candidates === []) {
+            return ['state' => GraylogDataService::AUDIT_MAPPING_MISSING, 'label' => 'Device mapping missing'];
+        }
+        if ($incompleteResults) {
+            return ['state' => GraylogDataService::AUDIT_INCOMPLETE_RESULTS, 'label' => 'Incomplete search results'];
+        }
+
+        return ['state' => GraylogDataService::AUDIT_SILENT, 'label' => 'No logs received'];
+    }
+
+    /**
+     * Deduplicate (case-insensitively) and chunk source candidates into batches
+     * suitable for Graylog `source:(...)` aggregation queries.
+     *
+     * @param array<int, string> $candidates
+     * @return array<int, array<int, string>>
+     */
+    public static function chunkCandidates(array $candidates, int $chunkSize = GraylogDataService::BATCH_CANDIDATE_CHUNK): array
+    {
+        $size = max(1, $chunkSize);
+        $seen = [];
+        $unique = [];
+        foreach ($candidates as $cand) {
+            $clean = trim($cand);
+            if ($clean === '') {
+                continue;
+            }
+            $k = strtolower($clean);
+            if (! isset($seen[$k])) {
+                $seen[$k] = true;
+                $unique[] = $clean;
+            }
+        }
+
+        return $unique === [] ? [] : array_chunk($unique, $size);
+    }
+
+    /**
+     * Aggregate source counts + error counts for a list of known candidates in chunks.
+     *
+     * @param array<int, string> $candidates
+     * @param array<int, string> $streamsFilter
+     * @return array{
+     *     sources: array<string, array{source: string, count: int}>,
+     *     errors: array<string, int>,
+     *     api_errors: array<int, string>
+     * }
+     */
+    public function aggregateCandidatesInBatches(
+        array $candidates,
+        int $range,
+        string $sourceField,
+        array $streamsFilter = [],
+        int $chunkSize = GraylogDataService::BATCH_CANDIDATE_CHUNK,
+        bool $includeRemoteIp = false
+    ): array {
+        $api = $this->api();
+        $sources = [];
+        $errors = [];
+        $apiErrors = [];
+
+        foreach (self::chunkCandidates($candidates, $chunkSize) as $chunk) {
+            $clause = DeviceMatcher::buildDeviceQuery($chunk, $sourceField, false);
+            if ($clause === '') {
+                continue;
+            }
+
+            $limit = max(500, count($chunk) * 2);
+            $agg = $api->aggregate($clause, $range, [$sourceField], ['count'], $streamsFilter, $limit);
+            if (! empty($agg['error'])) {
+                $apiErrors[] = 'Batched sources: '.$agg['error'];
+            } else {
+                foreach ($agg['rows'] ?? [] as $row) {
+                    $src = trim((string) ($row[$sourceField] ?? ''));
+                    if ($src !== '') {
+                        self::mergeSourceCount($sources, $src, (int) ($row['count'] ?? 0));
+                    }
+                }
+            }
+
+            $errAgg = $api->aggregate('('.$clause.') AND level:<=3', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+            if (! empty($errAgg['error'])) {
+                $apiErrors[] = 'Batched errors: '.$errAgg['error'];
+            } else {
+                foreach ($errAgg['rows'] ?? [] as $row) {
+                    $src = trim((string) ($row[$sourceField] ?? ''));
+                    if ($src !== '') {
+                        self::mergeErrorCount($errors, $src, (int) ($row['count'] ?? 0));
+                    }
+                }
+            }
+        }
+
+        if ($includeRemoteIp && $sourceField !== 'gl2_remote_ip') {
+            $unmatchedIps = array_values(array_filter(
+                $candidates,
+                static fn (string $c): bool => filter_var($c, FILTER_VALIDATE_IP) !== false && ! isset($sources[strtolower($c)])
+            ));
+            if ($unmatchedIps !== []) {
+                $ipRes = $this->aggregateCandidatesInBatches($unmatchedIps, $range, 'gl2_remote_ip', $streamsFilter, $chunkSize, false);
+                foreach ($ipRes['sources'] as $k => $info) {
+                    if (! isset($sources[$k])) {
+                        $sources[$k] = $info;
+                    }
+                }
+                foreach ($ipRes['errors'] as $k => $cnt) {
+                    if (! isset($errors[$k])) {
+                        $errors[$k] = $cnt;
+                    }
+                }
+                foreach ($ipRes['api_errors'] as $err) {
+                    $apiErrors[] = $err;
+                }
+            }
+        }
+
+        return [
+            'sources' => $sources,
+            'errors' => $errors,
+            'api_errors' => array_values(array_unique($apiErrors)),
+        ];
+    }
+
+    /**
+     * Background sync job (called by `php artisan graylog:sync-inventory`) that populates
+     * the local cached source inventory and updates the rolling anomaly baseline.
+     *
+     * @return array<string, mixed>
+     */
+    public function syncSourceInventory(int $rangeSeconds = 3600, int $globalLimit = 5000, ?string $storePath = null): array
+    {
+        $api = $this->api();
+        if (! $api->isConfigured()) {
+            return [
+                'ok' => false,
+                'error' => 'Graylog 7 plugin is not configured yet.',
+            ];
+        }
+
+        $settings = SettingsStore::all();
+        $range = max(300, min(604800, $rangeSeconds));
+        $limit = max(500, min(10000, $globalLimit));
+        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $streamsFilter = HistogramBuilder::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
+
+        $errors = [];
+        $sourceCounts = [];
+        $errorCounts = [];
+
+        $globalSources = $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+        if (! empty($globalSources['error'])) {
+            return [
+                'ok' => false,
+                'written' => false,
+                'error' => 'Graylog unavailable during global source sync: '.$globalSources['error'],
+                'errors' => ['Global sources: '.$globalSources['error']],
+            ];
+        }
+        foreach ($globalSources['rows'] ?? [] as $row) {
+            $src = trim((string) ($row[$sourceField] ?? ''));
+            if ($src !== '') {
+                self::mergeSourceCount($sourceCounts, $src, (int) ($row['count'] ?? 0));
+            }
+        }
+
+        $globalErrors = $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+        if (! empty($globalErrors['error'])) {
+            $errors[] = 'Global errors: '.$globalErrors['error'];
+        }
+        foreach ($globalErrors['rows'] ?? [] as $row) {
+            $src = trim((string) ($row[$sourceField] ?? ''));
+            if ($src !== '') {
+                self::mergeErrorCount($errorCounts, $src, (int) ($row['count'] ?? 0));
+            }
+        }
+
+        $truncated = count($globalSources['rows'] ?? []) >= $limit;
+
+        $devices = [];
+        if (class_exists(Device::class)) {
+            $devices = Device::query()
+                ->where('disabled', 0)
+                ->select(['device_id', 'hostname', 'sysName', 'ip'])
+                ->orderBy('hostname')
+                ->get()
+                ->all();
+        }
+
+        $ambiguousAliases = DeviceMatcher::detectAmbiguousAliases($devices);
+        $bulkMatches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny, $ambiguousAliases);
+
+        $unmatchedCandidates = [];
+        foreach ($devices as $device) {
+            $cands = $bulkMatches[(int) $device->device_id]['candidates'] ?? [];
+            $matched = false;
+            foreach ($cands as $c) {
+                if (isset($sourceCounts[strtolower($c)])) {
+                    $matched = true;
+                    break;
+                }
+            }
+            if (! $matched) {
+                foreach ($cands as $c) {
+                    $unmatchedCandidates[] = $c;
+                }
+            }
+        }
+
+        if ($unmatchedCandidates !== []) {
+            $batched = $this->aggregateCandidatesInBatches($unmatchedCandidates, $range, $sourceField, $streamsFilter, GraylogDataService::BATCH_CANDIDATE_CHUNK, $matchAny);
+            foreach ($batched['sources'] as $k => $info) {
+                $sourceCounts[$k] = $info;
+            }
+            foreach ($batched['errors'] as $k => $cnt) {
+                $errorCounts[$k] = $cnt;
+            }
+            foreach ($batched['api_errors'] as $err) {
+                $errors[] = $err;
+            }
+        }
+
+        $written = SourceInventoryStore::write($range, $sourceField, $sourceCounts, $errorCounts, $truncated, $storePath);
+        if (! $written) {
+            $errors[] = 'Failed to write source inventory file to '.($storePath ?? SourceInventoryStore::defaultPath());
+        }
+
+        // Update rolling PatternAnalyzer baseline (redacted) so First-seen and +X% spikes work.
+        if (class_exists(PatternAnalyzer::class)) {
+            $sampleRes = $api->searchMessages('level:<=4', ['type' => 'relative', 'from' => $range], 150, 0, $streamsFilter);
+            if (empty($sampleRes['error']) && ! empty($sampleRes['rows'])) {
+                $safeSample = class_exists(AiEvidenceService::class)
+                    ? AiEvidenceService::sanitizeRowsForEvidence($sampleRes['rows'], 150)
+                    : $sampleRes['rows'];
+                $prevBase = PatternAnalyzer::loadBaseline();
+                $curCounts = [];
+                foreach ($safeSample as $row) {
+                    $tpl = PatternAnalyzer::fingerprint((string) ($row['message'] ?? ''));
+                    if ($tpl === '') {
+                        continue;
+                    }
+                    $h = PatternAnalyzer::hash($tpl);
+                    $curCounts[$h] = ($curCounts[$h] ?? 0) + 1;
+                }
+                foreach ($curCounts as $h => $cnt) {
+                    $prevBase[$h] = isset($prevBase[$h])
+                        ? max(1, (int) round(($prevBase[$h] * 0.7) + ($cnt * 0.3)))
+                        : $cnt;
+                }
+                PatternAnalyzer::saveBaseline($prevBase);
+            }
+        }
+
+        return [
+            'ok' => $written && $errors === [],
+            'written' => $written,
+            'range' => $range,
+            'devices_total' => count($devices),
+            'sources_indexed' => count($sourceCounts),
+            'batched_candidates' => count($unmatchedCandidates),
+            'truncated' => $truncated,
+            'path' => $storePath ?? SourceInventoryStore::defaultPath(),
+            'errors' => $errors,
+        ];
+    }
+
+    /**
+     * Merge case-insensitive Graylog source counts instead of overwriting existing entries.
+     *
+     * @param array<string, array{source: string, count: int, variants?: array<int, string>}> $sourceCounts
+     */
+    public static function mergeSourceCount(array &$sourceCounts, string $src, int $count): void
+    {
+        $clean = trim($src);
+        if ($clean === '') {
+            return;
+        }
+        $k = strtolower($clean);
+        if (! isset($sourceCounts[$k])) {
+            $sourceCounts[$k] = ['source' => $clean, 'count' => max(0, $count)];
+
+            return;
+        }
+
+        $sourceCounts[$k]['count'] = (int) ($sourceCounts[$k]['count'] ?? 0) + max(0, $count);
+        if (($sourceCounts[$k]['source'] ?? '') !== $clean) {
+            $variants = $sourceCounts[$k]['variants'] ?? [$sourceCounts[$k]['source']];
+            if (! in_array($clean, $variants, true)) {
+                $variants[] = $clean;
+            }
+            $sourceCounts[$k]['variants'] = $variants;
+        }
+    }
+
+    /**
+     * Merge case-insensitive Graylog error counts instead of overwriting existing entries.
+     *
+     * @param array<string, int> $errorCounts
+     */
+    public static function mergeErrorCount(array &$errorCounts, string $src, int $count): void
+    {
+        $clean = trim($src);
+        if ($clean === '') {
+            return;
+        }
+        $k = strtolower($clean);
+        $errorCounts[$k] = (int) ($errorCounts[$k] ?? 0) + max(0, $count);
+    }
+
+    /**
+     * @param array<int, Device> $devices
+     * @param array<int, array<string, mixed>> $topDevices
+     * @return array<int, array{location: string, total: int, logging: int, reachable_silent: int, coverage_pct: int}>
+     */
+    private function buildLocationCoverage(array $devices, array $topDevices, bool $sourceCollectionFailed, bool $incompleteAudit): array
+    {
+        $locNames = [];
+        $locIds = array_values(array_unique(array_filter(array_map(
+            static fn (Device $d): int => (int) ($d->location_id ?? 0),
+            $devices
+        ), static fn (int $id): bool => $id > 0)));
+        if ($locIds !== [] && class_exists(DB::class)) {
+            try {
+                foreach (DB::table('locations')->whereIn('id', $locIds)->select(['id', 'location'])->get() as $lr) {
+                    $locNames[(int) $lr->id] = (string) $lr->location;
+                }
+            } catch (Throwable) {
+                // Ignore if locations table unavailable
+            }
+        }
+        $activeDeviceIds = [];
+        foreach ($topDevices as $td) {
+            $activeDeviceIds[(int) $td['device']->device_id] = true;
+        }
+        $locStats = [];
+        foreach ($devices as $d) {
+            $lid = (int) ($d->location_id ?? 0);
+            $lname = $lid > 0 ? ($locNames[$lid] ?? "Location #{$lid}") : 'Unassigned';
+            if (! isset($locStats[$lname])) {
+                $locStats[$lname] = ['location' => $lname, 'total' => 0, 'logging' => 0, 'reachable_silent' => 0];
+            }
+            $locStats[$lname]['total']++;
+            if (isset($activeDeviceIds[(int) $d->device_id])) {
+                $locStats[$lname]['logging']++;
+            } elseif (! $sourceCollectionFailed && ! $incompleteAudit && ((int) ($d->status ?? 0)) === 1) {
+                $locStats[$lname]['reachable_silent']++;
+            }
+        }
+        $locationCoverage = [];
+        foreach ($locStats as $ls) {
+            $ls['coverage_pct'] = $ls['total'] > 0 ? (int) round(($ls['logging'] / $ls['total']) * 100) : 0;
+            $locationCoverage[] = $ls;
+        }
+        usort($locationCoverage, static fn (array $a, array $b): int => $a['coverage_pct'] <=> $b['coverage_pct'] ?: $b['total'] <=> $a['total']);
+
+        return $locationCoverage;
+    }
+}

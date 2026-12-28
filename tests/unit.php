@@ -13,20 +13,30 @@ require_once __DIR__.'/../src/Services/PatternAnalyzer.php';
 require_once __DIR__.'/../src/Services/GraylogClient.php';
 require_once __DIR__.'/../src/Services/ServerRegistry.php';
 require_once __DIR__.'/../src/Services/SourceInventoryStore.php';
+require_once __DIR__.'/../src/Services/HistogramBuilder.php';
+require_once __DIR__.'/../src/Services/DeviceLogService.php';
+require_once __DIR__.'/../src/Services/TimelineService.php';
+require_once __DIR__.'/../src/Services/FleetAuditService.php';
+require_once __DIR__.'/../src/Services/FleetExplorerService.php';
 require_once __DIR__.'/../src/Services/GraylogDataService.php';
 
 use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
 use LibreNMS\Plugins\Graylog\Services\CacheManager;
+use LibreNMS\Plugins\Graylog\Services\DeviceLogService;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\EventIngestionService;
 use LibreNMS\Plugins\Graylog\Services\EventNormalizer;
+use LibreNMS\Plugins\Graylog\Services\FleetAuditService;
+use LibreNMS\Plugins\Graylog\Services\FleetExplorerService;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+use LibreNMS\Plugins\Graylog\Services\HistogramBuilder;
 use LibreNMS\Plugins\Graylog\Services\PatternAnalyzer;
 use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 use LibreNMS\Plugins\Graylog\Services\ServerRegistry;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Services\SourceInventoryStore;
+use LibreNMS\Plugins\Graylog\Services\TimelineService;
 
 $passed = 0;
 function check(bool $cond, string $label): void
@@ -587,5 +597,32 @@ check(
 // 21e. Lucene unquoted regex literal rejection without breaking up/down
 check(DeviceMatcher::validateUserQuery('/[(]/ ) OR (*')['ok'] === false, 'validateUserQuery rejects unquoted Lucene regex literal /[(]/');
 check(DeviceMatcher::validateUserQuery('(link OR interface OR up/down)')['ok'] === true, 'validateUserQuery still allows up/down inside built-in quick filter');
+
+// 22. v1.3.0 Modular services & facade parity
+check(
+    HistogramBuilder::cacheFingerprint('https://gl.local:9000', ['b', 'a'], 'source')
+        === GraylogDataService::cacheFingerprint('https://gl.local:9000', ['a', 'b'], 'source'),
+    'HistogramBuilder::cacheFingerprint matches GraylogDataService facade'
+);
+check(
+    FleetAuditService::classifyDeviceAuditState(0, ['sw1'], true, false)['state']
+        === GraylogDataService::AUDIT_GRAYLOG_UNAVAILABLE,
+    'FleetAuditService::classifyDeviceAuditState directly handles outage state'
+);
+check(
+    count(FleetAuditService::chunkCandidates(['a', 'A', 'b', 'c'], 2)) === 2,
+    'FleetAuditService::chunkCandidates deduplicates and chunks directly'
+);
+$facadeSvc = new GraylogDataService(
+    null,
+    new DeviceLogService(),
+    new TimelineService(),
+    new FleetAuditService(),
+    new FleetExplorerService()
+);
+check(
+    $facadeSvc->fleetOverview(null)['auditStatus'] === GraylogDataService::AUDIT_PERMISSION_DENIED,
+    'GraylogDataService facade cleanly delegates to injected FleetAuditService'
+);
 
 echo "\nAll {$passed} unit assertions passed.\n";
