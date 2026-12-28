@@ -117,7 +117,7 @@ final class AiEvidenceService
     public static function sanitizeRowsForEvidence(array $rows, int $limit = self::MAX_LOG_SAMPLES): array
     {
         $out = [];
-        foreach (array_slice($rows, 0, max(1, min(50, $limit))) as $row) {
+        foreach (array_slice($rows, 0, max(1, min(250, $limit))) as $row) {
             $out[] = [
                 'timestamp' => (string) ($row['timestamp'] ?? ''),
                 'source' => (string) ($row['source'] ?? ''),
@@ -153,8 +153,8 @@ final class AiEvidenceService
         $timelineRes = $this->data()->deviceTimeline($device, Request::create('/internal', 'GET', ['range' => $range]));
         $rawRows = is_array($search['rows'] ?? null) ? $search['rows'] : [];
         $sanitizedRows = self::sanitizeRowsForEvidence($rawRows, self::MAX_LOG_SAMPLES);
-        // Always feed already-redacted rows to PatternAnalyzer so sample/template never leak secrets.
-        $anomalies = array_slice(PatternAnalyzer::analyze($sanitizedRows, PatternAnalyzer::loadBaseline()), 0, self::MAX_ANOMALIES);
+        // Always feed already-redacted rows and an empty baseline for single-device analysis.
+        $anomalies = array_slice(PatternAnalyzer::analyze($sanitizedRows, []), 0, self::MAX_ANOMALIES);
 
         $timeline = [];
         foreach (array_slice((array) ($timelineRes['events'] ?? []), 0, self::MAX_TIMELINE_ITEMS) as $ev) {

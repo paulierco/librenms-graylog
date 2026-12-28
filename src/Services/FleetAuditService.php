@@ -420,7 +420,8 @@ final class FleetAuditService
                     $safeAnomRows = class_exists(AiEvidenceService::class)
                         ? AiEvidenceService::sanitizeRowsForEvidence($anomRes['rows'], 150)
                         : $anomRes['rows'];
-                    $anomalies = PatternAnalyzer::analyze($safeAnomRows, PatternAnalyzer::loadBaseline());
+                    $baseline = $canViewGlobal ? PatternAnalyzer::loadBaseline(null, $range) : [];
+                    $anomalies = PatternAnalyzer::analyze($safeAnomRows, $baseline);
                 }
             }
         }
@@ -722,7 +723,7 @@ final class FleetAuditService
                 $safeSample = class_exists(AiEvidenceService::class)
                     ? AiEvidenceService::sanitizeRowsForEvidence($sampleRes['rows'], 150)
                     : $sampleRes['rows'];
-                $prevBase = PatternAnalyzer::loadBaseline();
+                $prevBase = PatternAnalyzer::loadBaseline(null, $range);
                 $curCounts = [];
                 foreach ($safeSample as $row) {
                     $tpl = PatternAnalyzer::fingerprint((string) ($row['message'] ?? ''));
@@ -733,11 +734,13 @@ final class FleetAuditService
                     $curCounts[$h] = ($curCounts[$h] ?? 0) + 1;
                 }
                 foreach ($curCounts as $h => $cnt) {
-                    $prevBase[$h] = isset($prevBase[$h])
+                    $updated = isset($prevBase[$h])
                         ? max(1, (int) round(($prevBase[$h] * 0.7) + ($cnt * 0.3)))
                         : $cnt;
+                    unset($prevBase[$h]);
+                    $prevBase[$h] = $updated;
                 }
-                PatternAnalyzer::saveBaseline($prevBase);
+                PatternAnalyzer::saveBaseline($prevBase, null, $range);
             }
         }
 

@@ -72,10 +72,13 @@ use Illuminate\Support\Facades\Http;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogMcpController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
+use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\FleetAuditService;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+use LibreNMS\Plugins\Graylog\Services\PatternAnalyzer;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -499,6 +502,166 @@ try {
         $failRes->getStatusCode() >= 400 && $failRes instanceof \Illuminate\Http\JsonResponse && (($failRes->getData(true)['ok'] ?? true) === false),
         'Task 3: failure on page 2 returns error response instead of partial file'
     );
+
+    // =========================================================================
+    // TASK 4: Anomaly detection — 4a cap 250, 4b range/scope baseline, 4c LRU 2000 + numeric keys
+    // =========================================================================
+
+    // 4a. sanitizeRowsForEvidence() honors 150 rows (cap 250), while AI evidence stays <=30 and MCP <=50
+    $manyRows = [];
+    for ($i = 0; $i < 260; $i++) {
+        $manyRows[] = [
+            'timestamp' => '2026-12-28T10:00:00Z',
+            'source' => 'sw1',
+            'level' => 3,
+            'level_name' => 'Error',
+            'subsystem' => 'bgp',
+            'message' => "BGP error {$i}",
+        ];
+    }
+    regCheck(count(AiEvidenceService::sanitizeRowsForEvidence($manyRows, 150)) === 150, 'Task 4a: sanitizeRowsForEvidence honors limit=150');
+    regCheck(count(AiEvidenceService::sanitizeRowsForEvidence($manyRows, 300)) === 250, 'Task 4a: sanitizeRowsForEvidence hard cap is 250');
+
+    // 4c. saveBaseline() keeps 2000 most recently seen patterns and preserves fully numeric hash keys
+    $tmpBasePath = sys_get_temp_dir().'/gl-reg-baseline-'.bin2hex(random_bytes(4)).'.json';
+    try {
+        $bigPatterns = [];
+        for ($i = 0; $i < 2050; $i++) {
+            $k = $i === 2049 ? '123456789012' : sprintf('p%011x', $i);
+            $bigPatterns[$k] = $i + 1;
+        }
+        regCheck(PatternAnalyzer::saveBaseline($bigPatterns, $tmpBasePath, 3600) === true, 'Task 4c: saveBaseline writes 2050-entry baseline with range');
+        $loadedSame = PatternAnalyzer::loadBaseline($tmpBasePath, 3600);
+        $loadedDiff = PatternAnalyzer::loadBaseline($tmpBasePath, 86400);
+        regCheck(count($loadedSame) === 2000, 'Task 4c: saveBaseline trims to 2000 entries');
+        regCheck(! isset($loadedSame['p00000000000']), 'Task 4c: oldest pattern evicted');
+        regCheck(isset($loadedSame['123456789012']) && $loadedSame['123456789012'] === 2050, 'Task 4c: newest fully-numeric hash key preserved intact');
+        regCheck($loadedDiff === [], 'Task 4b: loadBaseline returns [] when stored range does not match requested range');
+    } finally {
+        @unlink($tmpBasePath);
+    }
+
+    // 4b. End-to-end: global fleet matching range uses baseline; different range, restricted user, single-device AI & MCP do NOT
+    $defaultBasePath = PatternAnalyzer::defaultBaselinePath();
+    $origBaseContent = is_file($defaultBasePath) ? file_get_contents($defaultBasePath) : null;
+    try {
+        $knownMsg = 'OSPF neighbor 10.1.1.1 down on interface Gi0/1';
+        $knownHash = PatternAnalyzer::hash(PatternAnalyzer::fingerprint($knownMsg));
+        PatternAnalyzer::saveBaseline([$knownHash => 1], null, 3600);
+
+        $anomRows = [];
+        for ($i = 0; $i < 4; $i++) {
+            $anomRows[] = ['2026-12-28T20:00:0'.$i.'.000Z', 'export-sw-01.example.test', 3, $knownMsg];
+        }
+        $newMsg = 'BRAND NEW hardware thermal fault sensor 7';
+        for ($i = 0; $i < 3; $i++) {
+            $anomRows[] = ['2026-12-28T20:01:0'.$i.'.000Z', 'export-sw-01.example.test', 3, $newMsg];
+        }
+
+        // Grant restricted user access to $expDev via static DeviceGroup so restricted fleetOverview queries Graylog
+        $grp4 = new \App\Models\DeviceGroup();
+        $grp4->name = 'gl_reg_t4_'.bin2hex(random_bytes(3));
+        $grp4->type = 'static';
+        $grp4->save();
+        DB::table('device_group_device')->insert(['device_group_id' => $grp4->id, 'device_id' => $expDev->device_id]);
+        DB::table('devices_group_perms')->insert(['user_id' => $restricted->user_id, 'device_group_id' => $grp4->id]);
+        \App\Facades\Permissions::invalidateCache();
+
+        Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake(function (\Illuminate\Http\Client\Request $req) use ($anomRows) {
+            $url = $req->url();
+            if (str_contains($url, '/api/search/aggregate')) {
+                return Http::response([
+                    'schema' => [['column_type' => 'grouping', 'field' => 'source'], ['column_type' => 'metric', 'name' => 'count']],
+                    'datarows' => [['export-sw-01.example.test', 7]],
+                ], 200);
+            }
+            if (str_contains($url, '/api/search/messages')) {
+                return Http::response([
+                    'schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']],
+                    'datarows' => $anomRows,
+                    'metadata' => ['total_results' => count($anomRows)],
+                ], 200);
+            }
+            if (str_contains($url, '/api/events/search')) {
+                return Http::response(['events' => []], 200);
+            }
+            if (str_contains($url, '/api/streams')) {
+                return Http::response(['streams' => []], 200);
+            }
+            if (str_contains($url, '/api/system/inputs')) {
+                return Http::response(['inputs' => []], 200);
+            }
+
+            return Http::response([], 200);
+        });
+
+        // Global fleet + matching range (3600): baseline IS applied (is_new=true or change_pct!==null)
+        $ovGlobalSame = $dataSvc->fleetOverview($admin, 3600, true);
+        $hasBaselineSignals = false;
+        foreach ($ovGlobalSame['anomalies'] as $a) {
+            if (! empty($a['is_new']) || ($a['change_pct'] ?? null) !== null) {
+                $hasBaselineSignals = true;
+                break;
+            }
+        }
+        regCheck($hasBaselineSignals, 'Task 4b: global fleet with matching range (3600) applies baseline');
+
+        // Global fleet + different range (86400): baseline NOT applied
+        $ovGlobalDiff = $dataSvc->fleetOverview($admin, 86400, true);
+        $diffHasBaseline = false;
+        foreach ($ovGlobalDiff['anomalies'] as $a) {
+            if (! empty($a['is_new']) || ($a['change_pct'] ?? null) !== null) {
+                $diffHasBaseline = true;
+            }
+        }
+        regCheck(! $diffHasBaseline, 'Task 4b: global fleet with different range (86400) uses empty baseline (no First seen / +X%)');
+
+        // Restricted user + same range (3600): baseline NOT applied
+        $ovRestr = $dataSvc->fleetOverview($restricted, 3600, true);
+        $restrHasBaseline = false;
+        foreach ($ovRestr['anomalies'] as $a) {
+            if (! empty($a['is_new']) || ($a['change_pct'] ?? null) !== null) {
+                $restrHasBaseline = true;
+            }
+        }
+        regCheck(! $restrHasBaseline, 'Task 4b: restricted user fleet overview uses empty baseline');
+
+        // Single-device AI evidence bundle: baseline NOT applied
+        $aiSvc = new AiEvidenceService($dataSvc);
+        $bundle = $aiSvc->buildDeviceEvidenceBundle($expDev, 3600);
+        $aiHasBaseline = false;
+        foreach ($bundle['anomalies'] as $a) {
+            if (! empty($a['is_new']) || ($a['change_pct'] ?? null) !== null) {
+                $aiHasBaseline = true;
+            }
+        }
+        regCheck(! $aiHasBaseline && count($bundle['sample_logs']) <= 30, 'Task 4b: AiEvidenceService single-device bundle uses empty baseline and <=30 sample logs');
+
+        // MCP get_log_patterns: baseline NOT applied
+        \Illuminate\Support\Facades\Auth::setUser($admin);
+        $mcpCtrl = new GraylogMcpController();
+        $mcpReq = Request::create('/plugin/graylog/mcp/call', 'POST', [
+            'tool' => 'get_log_patterns',
+            'arguments' => ['device_id' => $expDev->device_id, 'range' => 3600],
+        ]);
+        $mcpReq->setUserResolver(static fn () => $admin);
+        $mcpRes = $mcpCtrl->call($mcpReq, $dataSvc, new \LibreNMS\Plugins\Graylog\Services\GraylogClient());
+        $mcpBody = $mcpRes->getData(true);
+        $mcpHasBaseline = false;
+        foreach ($mcpBody['patterns'] ?? [] as $a) {
+            if (! empty($a['is_new']) || ($a['change_pct'] ?? null) !== null) {
+                $mcpHasBaseline = true;
+            }
+        }
+        regCheck(! $mcpHasBaseline, 'Task 4b: MCP get_log_patterns uses empty baseline');
+    } finally {
+        if ($origBaseContent === null) {
+            @unlink($defaultBasePath);
+        } else {
+            @file_put_contents($defaultBasePath, $origBaseContent);
+        }
+    }
 } catch (\Throwable $e) {
     DB::rollBack();
     fwrite(STDERR, "UNCAUGHT ERROR: ".get_class($e).': '.$e->getMessage()." at {$e->getFile()}:{$e->getLine()}\n");

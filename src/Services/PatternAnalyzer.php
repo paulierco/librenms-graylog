@@ -184,9 +184,12 @@ final class PatternAnalyzer
     }
 
     /**
-     * @return array<string, int>
+     * Load rolling pattern baseline counts. When $expectedRangeSeconds is provided,
+     * returns [] unless the persisted baseline was recorded for that exact range.
+     *
+     * @return array<int|string, int>
      */
-    public static function loadBaseline(?string $path = null): array
+    public static function loadBaseline(?string $path = null, ?int $expectedRangeSeconds = null): array
     {
         $file = $path ?? self::defaultBaselinePath();
         if (! is_file($file) || ! is_readable($file)) {
@@ -197,26 +200,38 @@ final class PatternAnalyzer
             return [];
         }
         $decoded = json_decode($raw, true);
+        if (! is_array($decoded)) {
+            return [];
+        }
+        if ($expectedRangeSeconds !== null) {
+            if (! isset($decoded['range']) || ! is_int($decoded['range']) || $decoded['range'] !== $expectedRangeSeconds) {
+                return [];
+            }
+        }
 
         return is_array($decoded['patterns'] ?? null) ? $decoded['patterns'] : [];
     }
 
     /**
-     * Atomically persist rolling pattern baseline counts.
+     * Atomically persist rolling pattern baseline counts (keeping the 2,000 most
+     * recently seen patterns while preserving string and numeric hash keys).
      *
-     * @param array<string, int> $patterns
+     * @param array<int|string, int> $patterns
      */
-    public static function saveBaseline(array $patterns, ?string $path = null): bool
+    public static function saveBaseline(array $patterns, ?string $path = null, ?int $rangeSeconds = null): bool
     {
         $file = $path ?? self::defaultBaselinePath();
         $dir = dirname($file);
         if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
             return false;
         }
-        $json = json_encode([
+        $trimmed = count($patterns) > 2000 ? array_slice($patterns, -2000, 2000, true) : $patterns;
+        $payload = [
             'updated_at' => time(),
-            'patterns' => array_slice($patterns, 0, 2000, true),
-        ], JSON_UNESCAPED_SLASHES);
+            'range' => $rangeSeconds,
+            'patterns' => (object) $trimmed,
+        ];
+        $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
         if (! is_string($json)) {
             return false;
         }

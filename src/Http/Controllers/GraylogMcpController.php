@@ -168,7 +168,7 @@ final class GraylogMcpController extends Controller
         return response()->json([
             'ok' => $res['ok'],
             'read_only' => true,
-            'patterns' => PatternAnalyzer::analyze($sanitized, PatternAnalyzer::loadBaseline()),
+            'patterns' => PatternAnalyzer::analyze($sanitized, []),
         ]);
     }
 
