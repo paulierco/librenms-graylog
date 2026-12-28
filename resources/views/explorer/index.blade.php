@@ -3,44 +3,33 @@
 @section('title', 'Graylog 7 — Network Log Explorer')
 
 @section('content')
-<style>
-    .gl-exp-card { border: 1px solid rgba(128,128,128,.25); border-radius: 4px; padding: 12px; margin-bottom: 12px; }
-    .gl-exp-row { cursor: pointer; }
-    .gl-exp-msg { font-family: Menlo, Monaco, Consolas, monospace; font-size: 12px; word-break: break-word; }
-    .gl-ev-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-family: monospace; background: rgba(91,192,222,.18); border: 1px solid rgba(91,192,222,.4); }
-    .gl-if-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-family: monospace; background: rgba(128,128,128,.15); }
-    .gl-sev { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; color: #fff; }
-    .gl-sev-err { background: #d9534f; }
-    .gl-sev-warn { background: #f0ad4e; }
-    .gl-sev-info { background: #5bc0de; }
-    .gl-sev-unk { background: #777; }
-</style>
-
-<div class="container-fluid">
-    <div class="row" style="margin-bottom: 12px;">
-        <div class="col-md-7">
-            <h3 style="margin-top: 6px;">
-                <i class="fa fa-search" aria-hidden="true"></i> Network Log Explorer
-                <span class="label label-success" style="font-size: 11px; vertical-align: middle;">Live</span>
-            </h3>
-        </div>
-        <div class="col-md-5 text-right" style="padding-top: 6px;">
+@include('graylog_plugin::hooks.styles')
+<div class="container-fluid gl-wrap">
+    <div class="gl-head">
+        <h3>
+            <i class="fa fa-search gl-head-icon" aria-hidden="true"></i> Log Explorer
+        </h3>
+        <div class="gl-head-actions">
             <a href="{{ route('graylog_plugin.overview') }}" class="btn btn-default btn-sm">
                 <i class="fa fa-dashboard" aria-hidden="true"></i> Fleet Overview
             </a>
             <a id="gl-exp-deeplink" href="{{ $publicUrl ?: '#' }}" target="_blank" rel="noopener noreferrer"
-               class="btn btn-default btn-sm" style="margin-left: 4px; {{ $publicUrl === '' ? 'display:none;' : '' }}">
+               class="btn btn-default btn-sm" style="{{ $publicUrl === '' ? 'display:none;' : '' }}">
                 Open in Graylog <i class="fa fa-external-link" aria-hidden="true"></i>
             </a>
         </div>
     </div>
 
     @if (! $configured)
-        <div class="alert alert-warning">
-            <strong>Graylog 7 plugin is not configured yet.</strong> Configure it under Overview &rarr; Plugins &rarr; Graylog &rarr; Settings.
+        <div class="gl-empty">
+            <div class="gl-empty-icon"><i class="fa fa-plug" aria-hidden="true"></i></div>
+            <div>
+                <div class="gl-empty-title">Graylog isn't connected yet</div>
+                <div class="gl-empty-body">An administrator can add the Graylog URL and API token on the plugin's Settings page.</div>
+            </div>
         </div>
     @else
-        <div class="gl-exp-card">
+        <div class="gl-card">
             <form id="gl-exp-form">
                 <div class="row">
                     <div class="col-sm-6 col-md-3" style="margin-bottom: 8px;">
@@ -169,6 +158,13 @@
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
+    function sevKey(level) {
+        if (level === null || level === undefined) return 'unknown';
+        if (level <= 3) return 'err';
+        if (level === 4) return 'warn';
+        return level <= 6 ? 'info' : 'debug';
+    }
+
     function sevBadge(level, name) {
         var cls = 'gl-sev-unk';
         if (level !== null && level !== undefined) {
@@ -176,7 +172,7 @@
             else if (level === 4) cls = 'gl-sev-warn';
             else cls = 'gl-sev-info';
         }
-        return '<span class="gl-sev ' + cls + '">' + esc(name || 'Unknown') + '</span>';
+        return '<span class="gl-sev-badge ' + cls + '">' + esc(name || 'Unknown') + '</span>';
     }
 
     function runSearch() {
@@ -223,17 +219,21 @@
                 }
 
                 if (!rows.length) {
-                    tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding: 18px;">No messages matched your filters.</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="5" style="padding:14px;"><div class="gl-empty">' +
+                        '<div class="gl-empty-icon"><i class="fa fa-inbox" aria-hidden="true"></i></div>' +
+                        '<div><div class="gl-empty-title">No logs found</div>' +
+                        '<div class="gl-empty-body">Try a longer time range, or clear some filters.</div></div></div></td></tr>';
                 } else {
                     tbody.innerHTML = '';
                     rows.forEach(function (row) {
                         var tr = document.createElement('tr');
+                        tr.setAttribute('data-sev', sevKey(row.level));
                         var devHtml = row.device_id
                             ? '<a href="' + deviceBaseUrl + '/' + row.device_id + '/graylog7"><strong>' + esc(row.device_hostname || row.source) + '</strong></a>' +
                               (row.device_os ? ' <span class="label label-default" style="font-size:10px;">' + esc(row.device_os) + '</span>' : '')
                             : '<code>' + esc(row.source || row.gl2_remote_ip) + '</code>';
                         var tags = [];
-                        if (row.normalized_event) tags.push('<span class="gl-ev-badge">' + esc(row.normalized_event) + '</span>');
+                        if (row.normalized_event) tags.push('<span class="gl-ev-tag">' + esc(row.normalized_event) + '</span>');
                         if (row.interface) {
                             if (row.device_id) {
                                 tags.push('<a class="gl-if-badge" href="' + deviceBaseUrl + '/' + row.device_id + '/graylog7?q=' + encodeURIComponent('"' + row.interface + '"') + '">' + esc(row.interface) + '</a>');
@@ -247,7 +247,7 @@
                             '<td>' + devHtml + '</td>' +
                             '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
                             '<td>' + (tags.length ? tags.join(' ') : '<span class="text-muted">—</span>') + '</td>' +
-                            '<td class="gl-exp-msg">' + esc(row.message) + '</td>';
+                            '<td class="gl-msg-cell">' + esc(row.message) + '</td>';
                         tbody.appendChild(tr);
                     });
                 }

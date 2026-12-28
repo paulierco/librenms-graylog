@@ -35,9 +35,9 @@
             <span id="gl-summary-count" class="text-muted"></span>
         </span>
         <span id="gl-window-totals">
-            <span style="color:#c9302c;">&#9632; Error (&le;3)</span> &nbsp;
-            <span style="color:#b86b00;">&#9632; Warning (4)</span> &nbsp;
-            <span style="color:#0b6b8a;">&#9632; Info/Debug (5-7)</span>
+            <span class="gl-key-err">&#9632; Error (&le;3)</span> &nbsp;
+            <span class="gl-key-warn">&#9632; Warning (4)</span> &nbsp;
+            <span class="gl-key-info">&#9632; Info/Debug (5-7)</span>
         </span>
     </div>
     <div id="gl-histogram" style="height: 80px; width: 100%;"></div>
@@ -46,7 +46,7 @@
 {{-- Unified Incident Timeline Panel (toggled via Timeline button) --}}
 <div id="gl-timeline-panel" class="panel panel-default" style="display: none;">
     <div class="panel-heading" style="display: flex; justify-content: space-between; align-items: center;">
-        <strong><i class="fa fa-clock-o" aria-hidden="true"></i> Unified Incident Timeline (Graylog + LibreNMS Alerts + Eventlog)</strong>
+        <strong><i class="fa fa-clock-o" aria-hidden="true"></i> Timeline <span class="text-muted gl-hint">Graylog, LibreNMS alerts and event log</span></strong>
         <span id="gl-timeline-counts" class="text-muted" style="font-size: 11px;"></span>
     </div>
     <div id="gl-timeline-body" class="panel-body" style="max-height: 540px; overflow-y: auto;">
@@ -64,7 +64,7 @@
                     <th style="width: 92px;">Severity</th>
                     <th style="width: 145px;">Subsystem</th>
                     <th id="gl-col4-head" style="width: 105px;">Facility</th>
-                    <th id="gl-msg-col-head">Message <span class="text-muted" style="font-weight: normal; font-size: 11px;">(click or press Enter on a row to inspect fields)</span></th>
+                    <th id="gl-msg-col-head">Message <span class="gl-hint">(click or press Enter on a row to inspect fields)</span></th>
                 </tr>
             </thead>
             <tbody id="gl-tbody">

@@ -30,7 +30,7 @@ foreach ($files as $file) {
 // Verify each device tab partial is included cleanly once in graylog7.blade.php and never inside <script> tags.
 $deviceTabFile = $viewsDir.'/device/tabs/graylog7.blade.php';
 $deviceTabSrc = (string) file_get_contents($deviceTabFile);
-foreach (['styles', 'toolbar', 'panels', 'scripts'] as $partial) {
+foreach (['toolbar', 'panels', 'scripts'] as $partial) {
     $needle = "@include('graylog_plugin::device.tabs.partials.{$partial}')";
     $count = substr_count($deviceTabSrc, $needle);
     if ($count !== 1) {
@@ -44,6 +44,16 @@ if (preg_match('/<script\b[^>]*>.*?@include\(/is', $deviceTabSrc)) {
     exit(1);
 }
 echo "PASS no @include inside <script> blocks in graylog7.blade.php\n";
+
+// Every page must include the shared stylesheet exactly once and use its .gl-wrap scope.
+foreach (['device/tabs/graylog7', 'overview/index', 'explorer/index', 'health/index', 'identity/index', 'settings/index'] as $page) {
+    $pageSrc = (string) file_get_contents($viewsDir.'/'.$page.'.blade.php');
+    if (substr_count($pageSrc, "@include('graylog_plugin::hooks.styles')") !== 1 || ! str_contains($pageSrc, 'gl-wrap')) {
+        fwrite(STDERR, "FAIL {$page} must include the shared stylesheet once and use .gl-wrap\n");
+        exit(1);
+    }
+    echo "PASS shared stylesheet used once: {$page}\n";
+}
 
 $lnmsPath = rtrim((string) (getenv('LIBRENMS_PATH') ?: '/opt/librenms'), '/');
 $lnmsAutoload = $lnmsPath.'/vendor/autoload.php';

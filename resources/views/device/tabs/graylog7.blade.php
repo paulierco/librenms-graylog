@@ -2,7 +2,7 @@
 
 @section('content')
 <x-device.page :device="$device">
-@include('graylog_plugin::device.tabs.partials.styles')
+@include('graylog_plugin::hooks.styles')
 
 <div class="gl-wrap" id="gl-device-app"
      data-search-url="{{ route('graylog_plugin.device.search', ['device' => $device->device_id]) }}"
@@ -22,10 +22,15 @@
      data-csrf="{{ csrf_token() }}">
 
     @if (! $configured)
-        <div class="alert alert-warning">
-            <strong>Graylog 7 plugin is not configured yet.</strong>
-            Configure the Graylog 7 URL and API token under
-            <a href="{{ route('graylog_plugin.settings') }}" class="alert-link">Plugins → Graylog → Settings</a>.
+        <div class="gl-empty">
+            <div class="gl-empty-icon"><i class="fa fa-plug" aria-hidden="true"></i></div>
+            <div>
+                <div class="gl-empty-title">Graylog isn't connected yet</div>
+                <div class="gl-empty-body">Logs appear here once the Graylog URL and API token are set.{{ empty($isAdmin) ? ' Ask a LibreNMS administrator to set it up.' : '' }}</div>
+                @if (! empty($isAdmin))
+                    <div class="gl-empty-action"><a href="{{ route('graylog_plugin.settings') }}" class="btn btn-default btn-xs"><i class="fa fa-cog" aria-hidden="true"></i> Open Settings</a></div>
+                @endif
+            </div>
         </div>
     @else
         @include('graylog_plugin::device.tabs.partials.toolbar')

@@ -52,7 +52,7 @@
         <div class="gl-more-wrap" id="gl-more-wrap">
             <button type="button" id="gl-more-btn" class="btn btn-default btn-sm" aria-haspopup="true" aria-expanded="false">
                 <i class="fa fa-sliders" aria-hidden="true"></i> More
-                <span id="gl-more-badge" class="badge" style="display: none; background: #337ab7; font-size: 10px; margin-left: 2px;">0</span>
+                <span id="gl-more-badge" class="badge" style="display: none; font-size: 10px; margin-left: 2px;">0</span>
                 <span class="caret"></span>
             </button>
 

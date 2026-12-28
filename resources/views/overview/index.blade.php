@@ -3,60 +3,52 @@
 @section('title', 'Graylog 7 — Fleet Overview')
 
 @section('content')
-<div class="container-fluid">
-    <div class="row" style="margin-bottom: 12px;">
-        <div class="col-md-6">
-            <h3 style="margin-top: 6px;">
-                <i class="fa fa-file-text-o" aria-hidden="true"></i> Graylog 7 — Fleet Overview
-                @if ($isReadWrite)
-                    <span class="label label-warning" style="font-size: 11px; vertical-align: middle;">Read-Write</span>
-                @else
-                    <span class="label label-info" style="font-size: 11px; vertical-align: middle;">Read-Only</span>
-                @endif
-                @php
-                    $invMode = $inventoryMeta['mode'] ?? 'live';
-                    $invAge = $inventoryMeta['age_seconds'] ?? null;
-                    $invTruncated = ! empty($inventoryMeta['truncated']);
-                @endphp
-                @if ($configured && $invMode === 'cached')
-                    <span class="label label-success" style="font-size: 11px; vertical-align: middle;" title="Synced at {{ $inventoryMeta['synced_at_iso'] ?? '' }}">
-                        Cached Inventory{{ $invAge !== null ? ' · '.max(0, (int) floor($invAge / 60)).'m ago' : '' }}
-                    </span>
-                @endif
-            </h3>
-        </div>
-        <div class="col-md-6 text-right" style="padding-top: 6px;">
+@include('graylog_plugin::hooks.styles')
+<div class="container-fluid gl-wrap">
+    <div class="gl-head">
+        <h3>
+            <i class="fa fa-file-text-o gl-head-icon" aria-hidden="true"></i> Graylog Fleet Overview
+            <span class="label {{ $isReadWrite ? 'label-warning' : 'label-info' }}">{{ $isReadWrite ? 'Read-Write' : 'Read-Only' }}</span>
+            @php
+                $invMode = $inventoryMeta['mode'] ?? 'live';
+                $invAge = $inventoryMeta['age_seconds'] ?? null;
+            @endphp
+            @if ($configured && $invMode === 'cached')
+                <span class="label label-success" title="Synced at {{ $inventoryMeta['synced_at_iso'] ?? '' }}"><span class="gl-dot" aria-hidden="true"></span>Synced{{ $invAge !== null ? ' '.max(0, (int) floor($invAge / 60)).'m ago' : '' }}</span>
+            @endif
+        </h3>
+        <div class="gl-head-actions">
             <div class="btn-group btn-group-sm" role="group" aria-label="Time window">
                 @foreach ([900 => '15m', 3600 => '1h', 21600 => '6h', 86400 => '24h', 604800 => '7d'] as $sec => $label)
                     <a href="{{ route('graylog_plugin.overview', ['range' => $sec]) }}"
                        class="btn {{ $range === $sec ? 'btn-primary' : 'btn-default' }}">{{ $label }}</a>
                 @endforeach
             </div>
-            <a href="{{ route('graylog_plugin.explorer') }}" class="btn btn-primary btn-sm" style="margin-left: 6px;">
+            <a href="{{ route('graylog_plugin.explorer') }}" class="btn btn-primary btn-sm">
                 <i class="fa fa-search" aria-hidden="true"></i> Log Explorer
             </a>
             @if (! empty($canViewGlobal))
-                <a href="{{ route('graylog_plugin.health') }}" class="btn btn-default btn-sm" style="margin-left: 4px;" title="Graylog Infrastructure Health">
+                <a href="{{ route('graylog_plugin.health') }}" class="btn btn-default btn-sm" title="Graylog Infrastructure Health">
                     <i class="fa fa-heartbeat" aria-hidden="true"></i> Health
                 </a>
             @endif
             @if ($isAdmin)
-                <a href="{{ route('graylog_plugin.identity') }}" class="btn btn-default btn-sm" style="margin-left: 4px;" title="Device Source Identity Mapping">
+                <a href="{{ route('graylog_plugin.identity') }}" class="btn btn-default btn-sm" title="Device Source Identity Mapping">
                     <i class="fa fa-id-card-o" aria-hidden="true"></i> Identity
                 </a>
             @endif
             <a href="{{ route('graylog_plugin.overview', ['range' => $range, 'refresh' => '1']) }}"
-               class="btn btn-default btn-sm" style="margin-left: 4px;">
+               class="btn btn-default btn-sm">
                 <i class="fa fa-refresh" aria-hidden="true"></i> Refresh
             </a>
             @if ($publicUrl !== '')
                 <a href="{{ $publicUrl }}" target="_blank" rel="noopener noreferrer"
-                   class="btn btn-default btn-sm" style="margin-left: 4px;">
+                   class="btn btn-default btn-sm">
                     Open Graylog <i class="fa fa-external-link" aria-hidden="true"></i>
                 </a>
             @endif
             @if ($isAdmin)
-                <a href="{{ route('graylog_plugin.settings') }}" class="btn btn-default btn-sm" style="margin-left: 4px;">
+                <a href="{{ route('graylog_plugin.settings') }}" class="btn btn-default btn-sm">
                     <i class="fa fa-cog" aria-hidden="true"></i> Settings
                 </a>
             @endif
@@ -64,13 +56,15 @@
     </div>
 
     @if (! $configured)
-        <div class="alert alert-warning">
-            <strong>Graylog 7 plugin is not configured yet.</strong>
-            @if ($isAdmin)
-                <a href="{{ route('graylog_plugin.settings') }}" class="alert-link">Open Settings</a> to enter your Graylog 7 URL, API token, and access mode.
-            @else
-                Ask a LibreNMS administrator to configure the Graylog 7 plugin.
-            @endif
+        <div class="gl-empty">
+            <div class="gl-empty-icon"><i class="fa fa-plug" aria-hidden="true"></i></div>
+            <div>
+                <div class="gl-empty-title">Graylog isn't connected yet</div>
+                <div class="gl-empty-body">Add the Graylog URL and API token to see which devices are logging.{{ $isAdmin ? '' : ' Ask a LibreNMS administrator to set it up.' }}</div>
+                @if ($isAdmin)
+                    <div class="gl-empty-action"><a href="{{ route('graylog_plugin.settings') }}" class="btn btn-default btn-xs"><i class="fa fa-cog" aria-hidden="true"></i> Open Settings</a></div>
+                @endif
+            </div>
         </div>
     @else
         @if (! empty($errors))
@@ -93,61 +87,26 @@
         <div id="gl-fleet-feedback" class="alert" style="display: none;"></div>
 
         {{-- KPI Summary Strip --}}
-        <div class="row" style="margin-bottom: 14px;">
-            <div class="col-xs-6 col-sm-4 col-md-2">
-                <div class="panel panel-default text-center" style="margin-bottom: 8px;">
-                    <div class="panel-body" style="padding: 10px;">
-                        <div class="text-muted" style="font-size: 11px;">Authorized Devices</div>
-                        <div style="font-size: 22px; font-weight: 600;">{{ number_format($totals['authorized_devices']) }}</div>
-                    </div>
+        @php
+            $auditDown = ($auditStatus ?? 'ok') === 'graylog_unavailable';
+            $kpis = [
+                ['Devices', number_format($totals['authorized_devices']), '', ''],
+                ['Logging', number_format($totals['active_logging_devices']), $totals['active_logging_devices'] > 0 ? 'is-ok' : '', ''],
+                ['Silent', $auditDown ? '—' : number_format($totals['silent_devices']), $auditDown ? 'is-err' : ($totals['silent_devices'] > 0 ? 'is-warn' : ''), $auditDown ? 'Graylog unavailable: devices are not classified as silent' : 'Devices with no logs in this window'],
+            ];
+            if (! empty($canViewGlobal)) {
+                $kpis[] = ['Shadow sources', number_format($totals['shadow_sources']), '', 'Sending logs to Graylog but not found in LibreNMS'];
+            }
+            $kpis[] = ['Messages', number_format($totals['total_messages']), '', 'Messages matched to your devices'];
+            $kpis[] = ['Errors', number_format($totals['total_errors']), $totals['total_errors'] > 0 ? 'is-err' : '', 'Syslog level 3 and more severe'];
+        @endphp
+        <div class="gl-kpis">
+            @foreach ($kpis as [$kLabel, $kValue, $kClass, $kTitle])
+                <div class="gl-kpi {{ $kClass }}" title="{{ $kTitle }}">
+                    <div class="gl-kpi-label">{{ $kLabel }}</div>
+                    <div class="gl-kpi-value">{{ $kValue }}</div>
                 </div>
-            </div>
-            <div class="col-xs-6 col-sm-4 col-md-2">
-                <div class="panel panel-default text-center" style="margin-bottom: 8px;">
-                    <div class="panel-body" style="padding: 10px;">
-                        <div class="text-muted" style="font-size: 11px;">Actively Logging</div>
-                        <div class="text-success" style="font-size: 22px; font-weight: 600;">{{ number_format($totals['active_logging_devices']) }}</div>
-                    </div>
-                </div>
-            </div>
-            <div class="col-xs-6 col-sm-4 col-md-2">
-                <div class="panel panel-default text-center" style="margin-bottom: 8px;">
-                    <div class="panel-body" style="padding: 10px;">
-                        <div class="text-muted" style="font-size: 11px;">Silent Devices</div>
-                        @if (($auditStatus ?? 'ok') === 'graylog_unavailable')
-                            <div class="text-danger" style="font-size: 22px; font-weight: 600;" title="Graylog unavailable — devices are not classified as silent">&mdash;</div>
-                        @else
-                            <div class="{{ $totals['silent_devices'] > 0 ? 'text-warning' : 'text-muted' }}" style="font-size: 22px; font-weight: 600;">{{ number_format($totals['silent_devices']) }}</div>
-                        @endif
-                    </div>
-                </div>
-            </div>
-            @if (! empty($canViewGlobal))
-            <div class="col-xs-6 col-sm-4 col-md-2">
-                <div class="panel panel-default text-center" style="margin-bottom: 8px;">
-                    <div class="panel-body" style="padding: 10px;">
-                        <div class="text-muted" style="font-size: 11px;">Shadow Sources</div>
-                        <div style="font-size: 22px; font-weight: 600;">{{ number_format($totals['shadow_sources']) }}</div>
-                    </div>
-                </div>
-            </div>
-            @endif
-            <div class="col-xs-6 col-sm-4 col-md-2">
-                <div class="panel panel-default text-center" style="margin-bottom: 8px;">
-                    <div class="panel-body" style="padding: 10px;">
-                        <div class="text-muted" style="font-size: 11px;">Messages (Matched)</div>
-                        <div style="font-size: 22px; font-weight: 600;">{{ number_format($totals['total_messages']) }}</div>
-                    </div>
-                </div>
-            </div>
-            <div class="col-xs-6 col-sm-4 col-md-2">
-                <div class="panel panel-default text-center" style="margin-bottom: 8px;">
-                    <div class="panel-body" style="padding: 10px;">
-                        <div class="text-muted" style="font-size: 11px;">Errors (Level &le; 3)</div>
-                        <div class="{{ $totals['total_errors'] > 0 ? 'text-danger' : 'text-muted' }}" style="font-size: 22px; font-weight: 600;">{{ number_format($totals['total_errors']) }}</div>
-                    </div>
-                </div>
-            </div>
+            @endforeach
         </div>
 
         {{-- Fleet Logging Compliance Progress Strip --}}
@@ -191,7 +150,7 @@
                 <div class="panel panel-default">
                     <div class="panel-heading"><strong>Top Noisy Devices</strong></div>
                     <div class="table-responsive">
-                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                        <table class="table table-condensed table-hover gl-stripes">
                             <thead>
                                 <tr>
                                     <th>Device</th>
@@ -246,7 +205,7 @@
                         </div>
                     @else
                         <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
-                            <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                            <table class="table table-condensed table-hover gl-stripes">
                                 <thead>
                                     <tr>
                                         <th>Device</th>
@@ -286,13 +245,13 @@
                 </div>
 
                 @if (! empty($unknownDevices))
-                <div class="panel panel-warning">
+                <div class="panel panel-default">
                     <div class="panel-heading">
                         <strong>Unclassified / Unknown State Devices</strong>
                         <span class="badge pull-right">{{ count($unknownDevices) }}</span>
                     </div>
                     <div class="table-responsive" style="max-height: 220px; overflow-y: auto;">
-                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                        <table class="table table-condensed table-hover gl-stripes">
                             <thead>
                                 <tr>
                                     <th>Device</th>
@@ -336,7 +295,7 @@
                         <span class="badge pull-right">{{ count($shadowSources) }}</span>
                     </div>
                     <div class="table-responsive" style="max-height: 220px; overflow-y: auto;">
-                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                        <table class="table table-condensed table-hover gl-stripes">
                             <thead>
                                 <tr>
                                     <th>Graylog Source</th>
@@ -373,7 +332,7 @@
                         <span class="badge pull-right">{{ count($anomalies) }}</span>
                     </div>
                     <div class="table-responsive" style="max-height: 250px; overflow-y: auto;">
-                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                        <table class="table table-condensed table-hover gl-stripes">
                             <thead>
                                 <tr>
                                     <th>Pattern / Event</th>
@@ -420,7 +379,7 @@
                         <strong><i class="fa fa-map-marker" aria-hidden="true"></i> Logging Coverage by Location</strong>
                     </div>
                     <div class="table-responsive" style="max-height: 250px; overflow-y: auto;">
-                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                        <table class="table table-condensed table-hover gl-stripes">
                             <thead>
                                 <tr>
                                     <th>Location</th>
@@ -469,7 +428,7 @@
                         @endif
                     </div>
                     <div class="table-responsive">
-                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                        <table class="table table-condensed table-hover gl-stripes">
                             <thead>
                                 <tr>
                                     <th>Stream</th>
@@ -498,7 +457,7 @@
                                         </td>
                                         <td>
                                             <span class="label {{ $stDisabled ? 'label-default' : 'label-success' }}">
-                                                {{ $stDisabled ? 'Paused' : 'Running' }}
+                                                <span class="gl-dot" aria-hidden="true"></span>{{ $stDisabled ? 'Paused' : 'Running' }}
                                             </span>
                                         </td>
                                         @if ($isReadWrite && $isAdmin)
@@ -552,7 +511,7 @@
                 <div class="panel panel-default">
                     <div class="panel-heading"><strong>Recent Graylog Events / Alerts</strong></div>
                     <div class="table-responsive" style="max-height: 240px; overflow-y: auto;">
-                        <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                        <table class="table table-condensed table-hover gl-stripes">
                             <thead>
                                 <tr>
                                     <th>Time</th>
@@ -589,7 +548,7 @@
                     <div class="panel panel-default">
                         <div class="panel-heading"><strong>Graylog Inputs</strong></div>
                         <div class="table-responsive" style="max-height: 220px; overflow-y: auto;">
-                            <table class="table table-condensed table-hover" style="margin-bottom: 0;">
+                            <table class="table table-condensed table-hover gl-stripes">
                                 <thead>
                                     <tr>
                                         <th>Title</th>
