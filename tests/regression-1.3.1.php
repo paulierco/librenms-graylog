@@ -846,6 +846,141 @@ try {
         DB::swap($origDb);
         CacheManager::invalidateAll();
     }
+
+    // =========================================================================
+    // TASK 7: Regional servers use their own source_field and default_streams
+    // =========================================================================
+    $regLoc1Id = DB::table('locations')->insertGetId(['location' => 'GlRegEU_'.bin2hex(random_bytes(3)), 'timestamp' => gmdate('Y-m-d H:i:s')]);
+    $regLoc2Id = DB::table('locations')->insertGetId(['location' => 'GlRegAPAC_'.bin2hex(random_bytes(3)), 'timestamp' => gmdate('Y-m-d H:i:s')]);
+
+    $regDev1 = new Device();
+    $regDev1->hostname = 'eu-sw-01.example.test';
+    $regDev1->sysName = 'eu-sw-01';
+    $regDev1->ip = '10.254.253.1';
+    $regDev1->status = 1;
+    $regDev1->status_reason = '';
+    $regDev1->disabled = 0;
+    $regDev1->os = 'ios';
+    $regDev1->location_id = $regLoc1Id;
+    $regDev1->save();
+
+    $regDev2 = new Device();
+    $regDev2->hostname = 'apac-sw-01.example.test';
+    $regDev2->sysName = 'apac-sw-01';
+    $regDev2->ip = '10.254.253.2';
+    $regDev2->status = 1;
+    $regDev2->status_reason = '';
+    $regDev2->disabled = 0;
+    $regDev2->os = 'ios';
+    $regDev2->location_id = $regLoc2Id;
+    $regDev2->save();
+
+    SettingsStore::save([
+        'url' => 'https://graylog-primary.example.test:9000',
+        'token' => 'primary-token',
+        'source_field' => 'source',
+        'default_streams' => 'primary_stream_1',
+        'match_any_address' => false,
+        'device_map' => '{}',
+    ]);
+    $app['config']->set('graylog_plugin.servers', json_encode([
+        [
+            'id' => 'eu',
+            'name' => 'EU Graylog',
+            'url' => 'https://gl-eu.example.test:9000',
+            'token' => 'eu-token',
+            'source_field' => 'gl_host',
+            'default_streams' => 'eu_stream_1',
+            'location_ids' => [$regLoc1Id],
+        ],
+        [
+            'id' => 'apac',
+            'name' => 'APAC Graylog',
+            'url' => 'https://gl-apac.example.test:9000',
+            'token' => 'apac-token',
+            'source_field' => 'device_host',
+            'location_ids' => [$regLoc2Id],
+        ],
+    ]));
+
+    try {
+        $regCaptured = [];
+        Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake(function (\Illuminate\Http\Client\Request $req) use (&$regCaptured) {
+            if (str_contains($req->url(), '/api/search/messages')) {
+                $regCaptured[] = ['url' => $req->url(), 'data' => $req->data()];
+
+                return Http::response([
+                    'schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']],
+                    'datarows' => [],
+                    'metadata' => ['total_results' => 0],
+                ], 200);
+            }
+            if (str_contains($req->url(), '/api/streams')) {
+                return Http::response(['streams' => []], 200);
+            }
+
+            return Http::response(['schema' => [], 'datarows' => []], 200);
+        });
+
+        // 7a. Regional device with source_field + default_streams
+        $tabEu = $dataSvc->deviceTabPayload($regDev1, Request::create('/device/'.$regDev1->device_id.'/graylog7', 'GET'));
+        regCheck($tabEu['sourceField'] === 'gl_host' && $tabEu['defaultStreams'] === ['eu_stream_1'], 'Task 7: deviceTabPayload uses regional source_field and default_streams');
+
+        $regCaptured = [];
+        $dataSvc->searchForDevice($regDev1, Request::create('/search', 'GET', ['range' => 3600]), false);
+        regCheck(
+            count($regCaptured) === 1
+                && str_starts_with($regCaptured[0]['url'], 'https://gl-eu.example.test:9000/')
+                && str_contains((string) ($regCaptured[0]['data']['query'] ?? ''), 'gl_host:')
+                && ($regCaptured[0]['data']['streams'] ?? []) === ['eu_stream_1'],
+            'Task 7: DeviceLogService search uses regional server source_field and default_streams'
+        );
+
+        $regCaptured = [];
+        $dataSvc->deviceTimeline($regDev1, Request::create('/timeline', 'GET', ['range' => 3600]));
+        regCheck(
+            count($regCaptured) === 1
+                && str_starts_with($regCaptured[0]['url'], 'https://gl-eu.example.test:9000/')
+                && str_contains((string) ($regCaptured[0]['data']['query'] ?? ''), 'gl_host:')
+                && ($regCaptured[0]['data']['streams'] ?? []) === ['eu_stream_1'],
+            'Task 7: TimelineService uses regional server source_field and default_streams'
+        );
+
+        // 7b. Regional device with NO default_streams must NOT send primary_stream_1
+        $regCaptured = [];
+        $dataSvc->searchForDevice($regDev2, Request::create('/search', 'GET', ['range' => 3600]), false);
+        regCheck(
+            count($regCaptured) === 1
+                && str_starts_with($regCaptured[0]['url'], 'https://gl-apac.example.test:9000/')
+                && str_contains((string) ($regCaptured[0]['data']['query'] ?? ''), 'device_host:')
+                && ! isset($regCaptured[0]['data']['streams']),
+            'Task 7: regional profile without default_streams sends no stream filter (never primary streams)'
+        );
+
+        $regCaptured = [];
+        $dataSvc->deviceTimeline($regDev2, Request::create('/timeline', 'GET', ['range' => 3600]));
+        regCheck(
+            count($regCaptured) === 1
+                && str_starts_with($regCaptured[0]['url'], 'https://gl-apac.example.test:9000/')
+                && str_contains((string) ($regCaptured[0]['data']['query'] ?? ''), 'device_host:')
+                && ! isset($regCaptured[0]['data']['streams']),
+            'Task 7: TimelineService on regional profile without default_streams sends no stream filter'
+        );
+
+        // 7c. Device without regional profile uses primary server settings unchanged
+        $regCaptured = [];
+        $dataSvc->searchForDevice($expDev, Request::create('/search', 'GET', ['range' => 3600]), false);
+        regCheck(
+            count($regCaptured) === 1
+                && str_starts_with($regCaptured[0]['url'], 'https://graylog-primary.example.test:9000/')
+                && str_contains((string) ($regCaptured[0]['data']['query'] ?? ''), 'source:')
+                && ($regCaptured[0]['data']['streams'] ?? []) === ['primary_stream_1'],
+            'Task 7: device without regional profile keeps primary server source_field and default_streams'
+        );
+    } finally {
+        $app['config']->set('graylog_plugin.servers', '');
+    }
 } catch (\Throwable $e) {
     DB::rollBack();
     fwrite(STDERR, "UNCAUGHT ERROR: ".get_class($e).': '.$e->getMessage()." at {$e->getFile()}:{$e->getLine()}\n");

@@ -30,7 +30,9 @@ GRAYLOG_PLUGIN_MAX_SCHEDULED_CONCURRENCY=2
 - Saving Settings or Device Identity mappings automatically bumps the cache epoch (`CacheManager::invalidateAll()`), instantly invalidating stale plugin caches across all web and poller nodes without flushing unrelated LibreNMS caches.
 - Auto-refresh in the Device Graylog tab uses `AbortController` + an in-flight guard so slow responses never pile up concurrent requests.
 
-## 3. Multiple Graylog Servers (Regional / Site Routing)
+## 3. Multiple Graylog Servers (Experimental — Regional / Site Routing)
+
+> **Experimental:** Multi-server routing via `GRAYLOG_PLUGIN_SERVERS` currently applies to per-device log views (Device tab search, Timeline, Export, and device stream-rule endpoint). **Fleet Overview, Network Log Explorer, Infrastructure Health, and the Overview stream rule form use only the primary Graylog server.**
 
 To route LibreNMS devices to regional Graylog servers with independent credentials and stream filters, set `GRAYLOG_PLUGIN_SERVERS` in `/opt/librenms/.env`:
 

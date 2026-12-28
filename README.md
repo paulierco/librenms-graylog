@@ -30,6 +30,7 @@ A native LibreNMS plugin for **Graylog 7.x** log investigation, structured field
 
 ### In-Browser Settings UI (`/plugin/graylog/settings`)
 - Configure Graylog 7 server URL, optional public browser URL, encrypted API token, **Read-Only / Read-Write** access mode, TLS verification, timeout, cache TTL, default window/page size, source field, `match_any_address` (`gl2_remote_ip` + discovered device IPs), default stream IDs, JSON `device_map` overrides, and **Custom Quick Filter Pills** — with a live **Test Connection** button.
+- **Multi-Server Routing (`GRAYLOG_PLUGIN_SERVERS`, experimental):** Optional regional server profiles route per-device searches and timelines using each profile's own `source_field` and `default_streams`. **Overview, Explorer, Health, and the stream rule form use only the primary server.** See [docs/architecture-scaling.md](docs/architecture-scaling.md).
 
 ## Screenshots
 

@@ -67,21 +67,33 @@ final class ServerRegistry
     }
 
     /**
-     * Resolve the best GraylogClient for a specific LibreNMS Device
-     * (routing by location_id when multi-server profiles are configured, or default client).
+     * Resolve the matching regional server profile for a LibreNMS Device, or null if using primary server.
+     *
+     * @return array<string, mixed>|null
      */
-    public static function clientForDevice(Device $device, ?string $rawJson = null): GraylogClient
+    public static function profileForDevice(Device $device, ?string $rawJson = null): ?array
     {
         $locId = (int) ($device->location_id ?? 0);
         if ($locId > 0) {
             foreach (self::profiles($rawJson) as $prof) {
                 if (in_array($locId, $prof['location_ids'], true)) {
-                    return new GraylogClient($prof);
+                    return $prof;
                 }
             }
         }
 
-        return new GraylogClient();
+        return null;
+    }
+
+    /**
+     * Resolve the best GraylogClient for a specific LibreNMS Device
+     * (routing by location_id when multi-server profiles are configured, or default client).
+     */
+    public static function clientForDevice(Device $device, ?string $rawJson = null): GraylogClient
+    {
+        $prof = self::profileForDevice($device, $rawJson);
+
+        return $prof !== null ? new GraylogClient($prof) : new GraylogClient();
     }
 
     /**

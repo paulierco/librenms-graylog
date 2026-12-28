@@ -45,15 +45,22 @@ final class TimelineService
         $counts = ['graylog' => 0, 'alert' => 0, 'eventlog' => 0];
         $error = null;
 
-        // 1. Graylog syslog messages (uses regional ServerRegistry client when configured)
+        // 1. Graylog syslog messages (uses regional ServerRegistry client + profile settings when configured)
+        $profile = ($this->client === null && class_exists(ServerRegistry::class))
+            ? ServerRegistry::profileForDevice($device)
+            : null;
         $api = $this->api($device);
         if ($api->isConfigured()) {
             $settings = SettingsStore::all();
             $matchInfo = DeviceMatcher::matchDevice($device);
-            $sourceField = (string) ($settings['source_field'] ?? 'source');
+            $sourceField = $profile !== null
+                ? (string) ($profile['source_field'] ?? 'source')
+                : (string) ($settings['source_field'] ?? 'source');
             $matchAny = (bool) ($settings['match_any_address'] ?? false);
             $deviceClause = DeviceMatcher::buildDeviceQuery($matchInfo['candidates'], $sourceField, $matchAny);
-            $streams = HistogramBuilder::parseStreamList((string) ($settings['default_streams'] ?? ''));
+            $streams = $profile !== null
+                ? HistogramBuilder::parseStreamList((string) ($profile['default_streams'] ?? ''))
+                : HistogramBuilder::parseStreamList((string) ($settings['default_streams'] ?? ''));
 
             if ($deviceClause !== '') {
                 $onlyNotable = $request->boolean('notable', true);

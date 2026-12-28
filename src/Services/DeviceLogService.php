@@ -40,13 +40,20 @@ final class DeviceLogService
     public function deviceTabPayload(Device $device, Request $request): array
     {
         $settings = SettingsStore::all();
+        $profile = ($this->client === null && class_exists(ServerRegistry::class))
+            ? ServerRegistry::profileForDevice($device)
+            : null;
         $api = $this->api($device);
         $matchInfo = DeviceMatcher::matchDevice($device);
         $candidates = $matchInfo['candidates'];
-        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $sourceField = $profile !== null
+            ? (string) ($profile['source_field'] ?? 'source')
+            : (string) ($settings['source_field'] ?? 'source');
         $matchAny = (bool) ($settings['match_any_address'] ?? false);
         $deviceClause = DeviceMatcher::buildDeviceQuery($candidates, $sourceField, $matchAny);
-        $defaultStreams = HistogramBuilder::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        $defaultStreams = $profile !== null
+            ? HistogramBuilder::parseStreamList((string) ($profile['default_streams'] ?? ''))
+            : HistogramBuilder::parseStreamList((string) ($settings['default_streams'] ?? ''));
         $canViewGlobal = GraylogDataService::canViewGlobalFleet($request->user());
 
         $streams = [];
@@ -130,7 +137,9 @@ final class DeviceLogService
                 (array) ($settings['custom_filters'] ?? []),
                 (bool) ($settings['show_builtin_filters'] ?? true)
             ),
-            'publicUrl' => HistogramBuilder::publicBaseUrl(),
+            'publicUrl' => $profile !== null
+                ? GraylogClient::normalizeBaseUrl((string) ($profile['public_url'] ?? $profile['url'] ?? ''))
+                : HistogramBuilder::publicBaseUrl(),
         ];
     }
 
@@ -155,9 +164,14 @@ final class DeviceLogService
         }
 
         $settings = SettingsStore::all();
+        $profile = ($this->client === null && class_exists(ServerRegistry::class))
+            ? ServerRegistry::profileForDevice($device)
+            : null;
         $matchInfo = DeviceMatcher::matchDevice($device);
         $candidates = $matchInfo['candidates'];
-        $sourceField = (string) ($settings['source_field'] ?? 'source');
+        $sourceField = $profile !== null
+            ? (string) ($profile['source_field'] ?? 'source')
+            : (string) ($settings['source_field'] ?? 'source');
         $matchAny = (bool) ($settings['match_any_address'] ?? false);
         $deviceClause = DeviceMatcher::buildDeviceQuery($candidates, $sourceField, $matchAny);
 
@@ -231,7 +245,9 @@ final class DeviceLogService
         $offset = min(GraylogDataService::MAX_SEARCH_OFFSET, ($page - 1) * $limit);
 
         $streamParam = trim((string) $request->query('stream', ''));
-        $defaultStreams = HistogramBuilder::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        $defaultStreams = $profile !== null
+            ? HistogramBuilder::parseStreamList((string) ($profile['default_streams'] ?? ''))
+            : HistogramBuilder::parseStreamList((string) ($settings['default_streams'] ?? ''));
         if ($streamParam !== '') {
             if ($defaultStreams !== [] && ! in_array($streamParam, $defaultStreams, true)) {
                 return $this->emptyErrorResponse('Requested stream is outside the configured allowed streams.');
@@ -326,7 +342,14 @@ final class DeviceLogService
             'severity_totals' => $severityTotals,
             'suppressed_aliases' => $matchInfo['suppressed_aliases'] ?? [],
             'query' => $composedQuery,
-            'deep_link' => HistogramBuilder::buildDeepLink(HistogramBuilder::publicBaseUrl(), $composedQuery, $timerange, $streams),
+            'deep_link' => HistogramBuilder::buildDeepLink(
+                $profile !== null
+                    ? GraylogClient::normalizeBaseUrl((string) ($profile['public_url'] ?? $profile['url'] ?? ''))
+                    : HistogramBuilder::publicBaseUrl(),
+                $composedQuery,
+                $timerange,
+                $streams
+            ),
         ];
     }
 
