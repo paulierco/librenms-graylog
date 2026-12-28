@@ -139,7 +139,7 @@ final class DeviceLogService
      *
      * @return array<string, mixed>
      */
-    public function searchForDevice(Device $device, Request $request): array
+    public function searchForDevice(Device $device, Request $request, bool $includeHistogram = true): array
     {
         $api = $this->api($device);
         if (! $api->isConfigured()) {
@@ -242,11 +242,11 @@ final class DeviceLogService
         }
 
         $slot = class_exists(CacheManager::class)
-            ? CacheManager::withConcurrencyLimit('interactive', static function () use ($api, $composedQuery, $timerange, $limit, $offset, $streams, $range): array {
+            ? CacheManager::withConcurrencyLimit('interactive', static function () use ($api, $composedQuery, $timerange, $limit, $offset, $streams, $range, $includeHistogram): array {
                 $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
                 $tsAgg = null;
                 $lvlAgg = null;
-                if ($result['error'] === null) {
+                if ($includeHistogram && $result['error'] === null) {
                     $tsAgg = ($timerange['type'] ?? '') === 'absolute'
                         ? $api->aggregatePost($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000)
                         : $api->aggregate($composedQuery, $range, ['timestamp', 'level'], ['count'], $streams, 2000);
@@ -282,9 +282,9 @@ final class DeviceLogService
 
         $histogram = [];
         $severityTotals = null;
-        $histogramSource = 'server';
+        $histogramSource = $includeHistogram ? 'server' : 'skipped';
 
-        if ($result['error'] === null) {
+        if ($includeHistogram && $result['error'] === null) {
             if ($tsAgg === null) {
                 $tsAgg = ($timerange['type'] ?? '') === 'absolute'
                     ? $api->aggregatePost($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000)

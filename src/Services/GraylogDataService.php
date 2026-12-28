@@ -63,9 +63,9 @@ final class GraylogDataService
     /**
      * @return array<string, mixed>
      */
-    public function searchForDevice(Device $device, Request $request): array
+    public function searchForDevice(Device $device, Request $request, bool $includeHistogram = true): array
     {
-        return $this->deviceLogs->searchForDevice($device, $request);
+        return $this->deviceLogs->searchForDevice($device, $request, $includeHistogram);
     }
 
     /**

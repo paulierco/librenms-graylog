@@ -58,21 +58,37 @@ final class GraylogDeviceController extends Controller
         $format = strtolower((string) $request->query('format', 'csv'));
         $maxRows = max(10, min(1000, (int) SettingsStore::cfg('graylog_plugin.max_export_rows', 250)));
 
-        // Fetch up to $maxRows across paginated 250-row chunks so exports respect max_export_rows.
+        $baseQuery = $request->query();
+        $fromIso = trim((string) ($baseQuery['from'] ?? ''));
+        $toIso = trim((string) ($baseQuery['to'] ?? ''));
+        if ($fromIso === '' && $toIso === '') {
+            // Freeze relative range to a single absolute window once before page 1 so pagination never drifts.
+            $defaultRange = (int) SettingsStore::get('default_range', 3600);
+            $rangeSec = max(300, min(GraylogDataService::MAX_WINDOW_SECONDS, (int) ($baseQuery['range'] ?? $defaultRange)));
+            $nowTs = time();
+            $baseQuery['from'] = gmdate('Y-m-d\TH:i:s.000\Z', $nowTs - $rangeSec);
+            $baseQuery['to'] = gmdate('Y-m-d\TH:i:s.000\Z', $nowTs);
+            unset($baseQuery['range']);
+        }
+
+        // Always fetch fixed 250-row pages so offsets ((page - 1) * 250) never overlap or skip rows, then trim.
+        $pageSize = 250;
         $rows = [];
         $payload = ['query' => '', 'total' => 0];
-        $maxPages = (int) ceil($maxRows / 250);
+        $maxPages = (int) ceil($maxRows / $pageSize);
         for ($page = 1; $page <= $maxPages; $page++) {
-            $pageLimit = min(250, $maxRows - count($rows));
-            if ($pageLimit <= 0) {
-                break;
-            }
-            $subReq = Request::create('/export', 'GET', array_merge($request->query(), [
-                'limit' => $pageLimit,
+            $subReq = Request::create('/export', 'GET', array_merge($baseQuery, [
+                'limit' => $pageSize,
                 'page' => $page,
             ]));
             $subReq->setUserResolver(static fn () => $request->user());
-            $pagePayload = $service->searchForDevice($device, $subReq);
+            $pagePayload = $service->searchForDevice($device, $subReq, false);
+            if (empty($pagePayload['ok'])) {
+                return response()->json([
+                    'ok' => false,
+                    'error' => (string) ($pagePayload['error'] ?? "Graylog export failed on page {$page}."),
+                ], 502);
+            }
             if ($page === 1) {
                 $payload = $pagePayload;
             }
@@ -80,7 +96,7 @@ final class GraylogDeviceController extends Controller
             foreach ($batch as $r) {
                 $rows[] = $r;
             }
-            if (count($batch) < $pageLimit) {
+            if (count($batch) < $pageSize || count($rows) >= $maxRows) {
                 break;
             }
         }

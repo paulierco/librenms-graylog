@@ -71,6 +71,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\FleetAuditService;
@@ -372,6 +373,132 @@ try {
         'Task 2: explicit device_map overrides suppression for device A (120 msgs)'
     );
     regCheck(! isset($topById[(int) $devB->device_id]), 'Task 2: device B remains suppressed and does not receive A logs');
+
+    // =========================================================================
+    // TASK 3: GraylogDeviceController::export() pagination, window, errors, no histogram
+    // =========================================================================
+    $expDev = new Device();
+    $expDev->hostname = 'export-sw-01.example.test';
+    $expDev->sysName = 'export-sw-01';
+    $expDev->ip = '10.254.251.10';
+    $expDev->status = 1;
+    $expDev->status_reason = '';
+    $expDev->disabled = 0;
+    $expDev->os = 'ios';
+    $expDev->save();
+
+    SettingsStore::save([
+        'url' => 'https://graylog.example.test:9000',
+        'token' => 'test-secret-token',
+        'access_mode' => SettingsStore::MODE_READ_ONLY,
+        'verify_ssl' => true,
+        'source_field' => 'source',
+        'match_any_address' => false,
+        'default_streams' => '',
+        'device_map' => '{}',
+    ]);
+
+    $allFakeRows = [];
+    for ($i = 0; $i < 1200; $i++) {
+        $allFakeRows[] = [
+            gmdate('Y-m-d\TH:i:s.000\Z', 1766900000 - $i),
+            'export-sw-01.example.test',
+            6,
+            sprintf('LOG-SEQ-%04d', $i),
+        ];
+    }
+
+    $devController = new GraylogDeviceController();
+    \Illuminate\Support\Facades\Auth::setUser($admin);
+
+    foreach ([10, 250, 300, 600, 1000] as $maxExpRows) {
+        $app['config']->set('graylog_plugin.max_export_rows', $maxExpRows);
+        $aggCalls = 0;
+        $seenTimeranges = [];
+
+        Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake(function (\Illuminate\Http\Client\Request $req) use (&$aggCalls, &$seenTimeranges, $allFakeRows) {
+            $url = $req->url();
+            if (str_contains($url, '/api/search/aggregate')) {
+                $aggCalls++;
+
+                return Http::response(['schema' => [], 'datarows' => []], 200);
+            }
+            if (str_contains($url, '/api/search/messages')) {
+                $body = $req->data();
+                $size = (int) ($body['size'] ?? 50);
+                $offset = (int) ($body['from'] ?? 0);
+                $seenTimeranges[] = $body['timerange'] ?? [];
+                $slice = array_slice($allFakeRows, $offset, $size);
+
+                return Http::response([
+                    'schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']],
+                    'datarows' => $slice,
+                    'metadata' => ['total_results' => count($allFakeRows)],
+                ], 200);
+            }
+
+            return Http::response([], 200);
+        });
+
+        $expReq = Request::create('/plugin/graylog/device/'.$expDev->device_id.'/export', 'GET', [
+            'format' => 'json',
+            'range' => 3600,
+        ]);
+        $expReq->setUserResolver(static fn () => $admin);
+        $expRes = $devController->export($expDev, $expReq, $dataSvc);
+        $expJson = $expRes->getData(true);
+        $msgs = array_map(static fn (array $r): string => (string) ($r['message'] ?? ''), $expJson['messages'] ?? []);
+        $expectedMsgs = array_map(static fn (int $idx): string => sprintf('LOG-SEQ-%04d', $idx), range(0, $maxExpRows - 1));
+
+        regCheck(
+            $expRes->getStatusCode() === 200
+                && count($msgs) === $maxExpRows
+                && count(array_unique($msgs)) === $maxExpRows
+                && $msgs === $expectedMsgs,
+            "Task 3: export max_export_rows={$maxExpRows} returns {$maxExpRows} unique consecutive rows"
+        );
+        regCheck($aggCalls === 0, "Task 3: export max_export_rows={$maxExpRows} skips histogram aggregations (0 aggregate calls)");
+        regCheck(
+            count($seenTimeranges) >= 1
+                && ($seenTimeranges[0]['type'] ?? '') === 'absolute'
+                && count(array_unique(array_map('json_encode', $seenTimeranges))) === 1,
+            "Task 3: export max_export_rows={$maxExpRows} freezes relative range to a single absolute window across all pages"
+        );
+    }
+
+    // 3b. Failure on page 2 returns an error instead of a partial file
+    $app['config']->set('graylog_plugin.max_export_rows', 600);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (\Illuminate\Http\Client\Request $req) use ($allFakeRows) {
+        if (str_contains($req->url(), '/api/search/messages')) {
+            $body = $req->data();
+            $from = (int) ($body['from'] ?? 0);
+            if ($from >= 250) {
+                return Http::response(['message' => 'Graylog backend timeout'], 502);
+            }
+            $slice = array_slice($allFakeRows, $from, (int) ($body['size'] ?? 250));
+
+            return Http::response([
+                'schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']],
+                'datarows' => $slice,
+                'metadata' => ['total_results' => count($allFakeRows)],
+            ], 200);
+        }
+
+        return Http::response([], 200);
+    });
+
+    $failReq = Request::create('/plugin/graylog/device/'.$expDev->device_id.'/export', 'GET', [
+        'format' => 'csv',
+        'range' => 3600,
+    ]);
+    $failReq->setUserResolver(static fn () => $admin);
+    $failRes = $devController->export($expDev, $failReq, $dataSvc);
+    regCheck(
+        $failRes->getStatusCode() >= 400 && $failRes instanceof \Illuminate\Http\JsonResponse && (($failRes->getData(true)['ok'] ?? true) === false),
+        'Task 3: failure on page 2 returns error response instead of partial file'
+    );
 } catch (\Throwable $e) {
     DB::rollBack();
     fwrite(STDERR, "UNCAUGHT ERROR: ".get_class($e).': '.$e->getMessage()." at {$e->getFile()}:{$e->getLine()}\n");
