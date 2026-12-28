@@ -9,6 +9,7 @@
      data-timeline-url="{{ route('graylog_plugin.device.timeline', ['device' => $device->device_id]) }}"
      data-investigate-url="{{ route('graylog_plugin.device.investigate', ['device' => $device->device_id]) }}"
      data-export-url="{{ route('graylog_plugin.device.export', ['device' => $device->device_id]) }}"
+     data-identity-url="{{ ! empty($isAdmin) ? route('graylog_plugin.identity') : '' }}"
      data-default-range="{{ $defaultRange }}"
      data-default-limit="{{ $defaultLimit }}"
      data-initial-q="{{ $initialQuery ?? '' }}"

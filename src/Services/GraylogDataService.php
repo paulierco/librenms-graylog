@@ -30,6 +30,7 @@ final class GraylogDataService
     public const AUDIT_GRAYLOG_UNAVAILABLE = 'graylog_unavailable';
     public const AUDIT_INCOMPLETE_RESULTS = 'incomplete_results';
     public const AUDIT_MAPPING_MISSING = 'mapping_missing';
+    public const AUDIT_MAPPING_AMBIGUOUS = 'mapping_ambiguous';
     public const AUDIT_PERMISSION_DENIED = 'permission_denied';
     public const AUDIT_UNKNOWN = 'unknown';
 
@@ -133,15 +134,17 @@ final class GraylogDataService
 
     /**
      * @param array<int, string> $candidates
+     * @param array<int, string> $suppressedAliases
      * @return array{state: string, label: string}
      */
     public static function classifyDeviceAuditState(
         int $messages,
         array $candidates,
         bool $sourceCollectionFailed = false,
-        bool $incompleteResults = false
+        bool $incompleteResults = false,
+        array $suppressedAliases = []
     ): array {
-        return FleetAuditService::classifyDeviceAuditState($messages, $candidates, $sourceCollectionFailed, $incompleteResults);
+        return FleetAuditService::classifyDeviceAuditState($messages, $candidates, $sourceCollectionFailed, $incompleteResults, $suppressedAliases);
     }
 
     /**

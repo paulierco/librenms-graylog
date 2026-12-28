@@ -1,4 +1,5 @@
 <div id="gl-error-box" class="alert alert-danger" style="display: none;"></div>
+<div id="gl-ambiguous-notice" class="alert alert-warning" style="display: none;"></div>
 
 {{-- Read-Only Quick Diagnosis / AI Investigation Card (hidden until clicked) --}}
 <div id="gl-ai-panel" class="panel panel-info" style="display: none;">

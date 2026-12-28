@@ -62,6 +62,8 @@ $kernel->bootstrap();
 $pluginConfig = require __DIR__.'/../config/graylog_plugin.php';
 $app['config']->set('graylog_plugin', $pluginConfig);
 
+use App\Models\Device;
+use App\Models\Location;
 use App\Models\Plugin;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -70,6 +72,9 @@ use Illuminate\Support\Facades\Http;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
+use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
+use LibreNMS\Plugins\Graylog\Services\FleetAuditService;
+use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -219,6 +224,154 @@ try {
     $reqRo->setUserResolver(static fn () => $admin);
     $resRo = $ovController->addStreamRule($reqRo);
     regCheck($resRo->getStatusCode() === 403, 'Task 1: read-only mode returns 403');
+
+    // =========================================================================
+    // TASK 2: Ambiguous device names -> mapping_ambiguous (not silent)
+    // =========================================================================
+    $ambigLocName = 'GlRegAmbigSite_'.bin2hex(random_bytes(3));
+    $ambigLocId = DB::table('locations')->insertGetId(['location' => $ambigLocName, 'timestamp' => gmdate('Y-m-d H:i:s')]);
+
+    $devA = new Device();
+    $devA->hostname = 'core1';
+    $devA->sysName = 'core1';
+    $devA->ip = '10.254.250.1';
+    $devA->status = 1;
+    $devA->status_reason = '';
+    $devA->disabled = 0;
+    $devA->os = 'ios';
+    $devA->location_id = $ambigLocId;
+    $devA->save();
+
+    $devB = new Device();
+    $devB->hostname = 'branch-b-reg.example.test';
+    $devB->sysName = 'core1';
+    $devB->ip = '10.254.250.2';
+    $devB->status = 1;
+    $devB->status_reason = '';
+    $devB->disabled = 0;
+    $devB->os = 'ios';
+    $devB->location_id = $ambigLocId;
+    $devB->save();
+
+    SettingsStore::save([
+        'url' => 'https://graylog.example.test:9000',
+        'token' => 'test-secret-token',
+        'access_mode' => SettingsStore::MODE_READ_ONLY,
+        'verify_ssl' => true,
+        'source_field' => 'source',
+        'match_any_address' => false,
+        'default_streams' => '',
+        'device_map' => '{}',
+        'cache_ttl' => 0,
+    ]);
+
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (\Illuminate\Http\Client\Request $req) {
+        $url = $req->url();
+        if (str_contains($url, '/api/search/aggregate')) {
+            $q = (string) ($req->data()['query'] ?? '');
+            if ($q === '*') {
+                return Http::response([
+                    'schema' => [
+                        ['column_type' => 'grouping', 'field' => 'source'],
+                        ['column_type' => 'metric', 'name' => 'count'],
+                    ],
+                    'datarows' => [
+                        ['core1', 120],
+                    ],
+                ], 200);
+            }
+
+            return Http::response(['schema' => [], 'datarows' => []], 200);
+        }
+        if (str_contains($url, '/api/search/messages')) {
+            $q = (string) ($req->data()['query'] ?? '');
+            if (str_contains($q, '"core1"')) {
+                return Http::response([
+                    'schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']],
+                    'datarows' => [['2026-12-28T20:00:00.000Z', 'core1', 6, 'Interface Gi0/1 up']],
+                    'metadata' => ['total_results' => 1],
+                ], 200);
+            }
+
+            return Http::response([
+                'schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']],
+                'datarows' => [],
+                'metadata' => ['total_results' => 0],
+            ], 200);
+        }
+        if (str_contains($url, '/api/events/search')) {
+            return Http::response(['events' => []], 200);
+        }
+        if (str_contains($url, '/api/streams')) {
+            return Http::response(['streams' => []], 200);
+        }
+        if (str_contains($url, '/api/system/inputs')) {
+            return Http::response(['inputs' => []], 200);
+        }
+
+        return Http::response([], 200);
+    });
+
+    $dataSvc = new GraylogDataService();
+
+    // Priority check: graylog_unavailable & incomplete_results beat mapping_ambiguous
+    $prioUnavail = FleetAuditService::classifyDeviceAuditState(0, ['10.254.250.1'], true, false, ['core1']);
+    regCheck($prioUnavail['state'] === GraylogDataService::AUDIT_GRAYLOG_UNAVAILABLE, 'Task 2: graylog_unavailable takes priority over mapping_ambiguous');
+    $prioIncomp = FleetAuditService::classifyDeviceAuditState(0, ['10.254.250.1'], false, true, ['core1']);
+    regCheck($prioIncomp['state'] === GraylogDataService::AUDIT_INCOMPLETE_RESULTS, 'Task 2: incomplete_results takes priority over mapping_ambiguous');
+
+    // 2a. Without device_map: core1 is suppressed; A & B are mapping_ambiguous, NOT silent, NOT reachable_silent
+    $ovNoMap = $dataSvc->fleetOverview($admin, 3600, true);
+    $silentIds = array_map(static fn (array $x): int => (int) $x['device']->device_id, $ovNoMap['silentDevices']);
+    $topIds = array_map(static fn (array $x): int => (int) $x['device']->device_id, $ovNoMap['topDevices']);
+    $unknownById = [];
+    foreach ($ovNoMap['unknownDevices'] as $u) {
+        $unknownById[(int) $u['device']->device_id] = $u;
+    }
+
+    regCheck(! in_array((int) $devA->device_id, $topIds, true) && ! in_array((int) $devB->device_id, $topIds, true), 'Task 2: suppression preserved (neither A nor B receives ambiguous core1 logs)');
+    regCheck(! in_array((int) $devA->device_id, $silentIds, true), 'Task 2: device A is NOT classified as silent');
+    regCheck(
+        isset($unknownById[(int) $devA->device_id])
+            && ($unknownById[(int) $devA->device_id]['audit_state'] ?? '') === 'mapping_ambiguous'
+            && ($unknownById[(int) $devA->device_id]['audit_label'] ?? '') === 'Ambiguous name: mapping needed',
+        'Task 2: device A classified as mapping_ambiguous ("Ambiguous name: mapping needed")'
+    );
+    regCheck(($ovNoMap['compliance']['mapping_unresolved'] ?? 0) >= 2, 'Task 2: ambiguous devices counted under compliance.mapping_unresolved');
+
+    $ambigSiteRow = null;
+    foreach ($ovNoMap['locationCoverage'] as $lc) {
+        if (($lc['location'] ?? '') === $ambigLocName) {
+            $ambigSiteRow = $lc;
+            break;
+        }
+    }
+    regCheck($ambigSiteRow !== null && ($ambigSiteRow['reachable_silent'] ?? -1) === 0, 'Task 2: ambiguous devices excluded from locationCoverage.reachable_silent');
+
+    // Device tab search returns 0 rows + suppressed_aliases for device A
+    $devAReq = Request::create('/plugin/graylog/device/'.$devA->device_id.'/search', 'GET', ['range' => 3600]);
+    $devAReq->setUserResolver(static fn () => $admin);
+    $devASearch = $dataSvc->searchForDevice($devA, $devAReq);
+    regCheck(
+        ($devASearch['ok'] ?? false) === true
+            && ($devASearch['rows'] ?? null) === []
+            && in_array('core1', $devASearch['suppressed_aliases'] ?? [], true),
+        'Task 2: device tab search reports suppressed_aliases when 0 rows returned'
+    );
+
+    // 2b. With explicit device_map for device A: A overrides suppression and matches core1; B stays suppressed
+    SettingsStore::save(['device_map' => json_encode([(string) $devA->device_id => 'core1'])]);
+    $ovWithMap = $dataSvc->fleetOverview($admin, 3600, true);
+    $topById = [];
+    foreach ($ovWithMap['topDevices'] as $t) {
+        $topById[(int) $t['device']->device_id] = $t;
+    }
+    regCheck(
+        isset($topById[(int) $devA->device_id]) && ($topById[(int) $devA->device_id]['messages'] ?? 0) === 120,
+        'Task 2: explicit device_map overrides suppression for device A (120 msgs)'
+    );
+    regCheck(! isset($topById[(int) $devB->device_id]), 'Task 2: device B remains suppressed and does not receive A logs');
 } catch (\Throwable $e) {
     DB::rollBack();
     fwrite(STDERR, "UNCAUGHT ERROR: ".get_class($e).': '.$e->getMessage()." at {$e->getFile()}:{$e->getLine()}\n");

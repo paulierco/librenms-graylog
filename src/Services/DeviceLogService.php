@@ -324,6 +324,7 @@ final class DeviceLogService
             'histogram_source' => $histogramSource,
             'subsystems' => $subsystems,
             'severity_totals' => $severityTotals,
+            'suppressed_aliases' => $matchInfo['suppressed_aliases'] ?? [],
             'query' => $composedQuery,
             'deep_link' => HistogramBuilder::buildDeepLink(HistogramBuilder::publicBaseUrl(), $composedQuery, $timerange, $streams),
         ];

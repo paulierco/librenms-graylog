@@ -299,7 +299,13 @@ final class FleetAuditService
                 }
             }
 
-            $classification = self::classifyDeviceAuditState($devMessages, $candidates, $sourceCollectionFailed, $incompleteAudit);
+            $classification = self::classifyDeviceAuditState(
+                $devMessages,
+                $candidates,
+                $sourceCollectionFailed,
+                $incompleteAudit,
+                $matchMeta['suppressed_aliases'] ?? []
+            );
 
             if ($classification['state'] === GraylogDataService::AUDIT_ACTIVE) {
                 $totalMessages += $devMessages;
@@ -385,14 +391,15 @@ final class FleetAuditService
         $mappingUnresolved = 0;
         $otherUnknown = 0;
         foreach ($unknownDevices as $uItem) {
-            if (($uItem['audit_state'] ?? '') === GraylogDataService::AUDIT_MAPPING_MISSING) {
+            $uState = (string) ($uItem['audit_state'] ?? '');
+            if ($uState === GraylogDataService::AUDIT_MAPPING_MISSING || $uState === GraylogDataService::AUDIT_MAPPING_AMBIGUOUS) {
                 $mappingUnresolved++;
             } else {
                 $otherUnknown++;
             }
         }
 
-        $locationCoverage = $this->buildLocationCoverage($devices, $topDevices, $sourceCollectionFailed, $incompleteAudit);
+        $locationCoverage = $this->buildLocationCoverage($devices, $topDevices, $silentDevices, $sourceCollectionFailed, $incompleteAudit);
 
         // Statistical log-pattern anomaly detection across recent warnings/errors (redacted).
         $anomalies = [];
@@ -458,16 +465,18 @@ final class FleetAuditService
 
     /**
      * Classify a device's logging audit state without ever falsely marking it silent
-     * when Graylog collection failed, results were incomplete, or device mapping is missing.
+     * when Graylog collection failed, results were incomplete, or device mapping is missing/ambiguous.
      *
      * @param array<int, string> $candidates
+     * @param array<int, string> $suppressedAliases
      * @return array{state: string, label: string}
      */
     public static function classifyDeviceAuditState(
         int $messages,
         array $candidates,
         bool $sourceCollectionFailed = false,
-        bool $incompleteResults = false
+        bool $incompleteResults = false,
+        array $suppressedAliases = []
     ): array {
         if ($messages > 0) {
             return ['state' => GraylogDataService::AUDIT_ACTIVE, 'label' => 'Logging'];
@@ -475,11 +484,14 @@ final class FleetAuditService
         if ($sourceCollectionFailed) {
             return ['state' => GraylogDataService::AUDIT_GRAYLOG_UNAVAILABLE, 'label' => 'Graylog unavailable'];
         }
-        if ($candidates === []) {
-            return ['state' => GraylogDataService::AUDIT_MAPPING_MISSING, 'label' => 'Device mapping missing'];
-        }
         if ($incompleteResults) {
             return ['state' => GraylogDataService::AUDIT_INCOMPLETE_RESULTS, 'label' => 'Incomplete search results'];
+        }
+        if ($suppressedAliases !== []) {
+            return ['state' => GraylogDataService::AUDIT_MAPPING_AMBIGUOUS, 'label' => 'Ambiguous name: mapping needed'];
+        }
+        if ($candidates === []) {
+            return ['state' => GraylogDataService::AUDIT_MAPPING_MISSING, 'label' => 'Device mapping missing'];
         }
 
         return ['state' => GraylogDataService::AUDIT_SILENT, 'label' => 'No logs received'];
@@ -788,9 +800,10 @@ final class FleetAuditService
     /**
      * @param array<int, Device> $devices
      * @param array<int, array<string, mixed>> $topDevices
+     * @param array<int, array<string, mixed>> $silentDevices
      * @return array<int, array{location: string, total: int, logging: int, reachable_silent: int, coverage_pct: int}>
      */
-    private function buildLocationCoverage(array $devices, array $topDevices, bool $sourceCollectionFailed, bool $incompleteAudit): array
+    private function buildLocationCoverage(array $devices, array $topDevices, array $silentDevices, bool $sourceCollectionFailed, bool $incompleteAudit): array
     {
         $locNames = [];
         $locIds = array_values(array_unique(array_filter(array_map(
@@ -810,6 +823,10 @@ final class FleetAuditService
         foreach ($topDevices as $td) {
             $activeDeviceIds[(int) $td['device']->device_id] = true;
         }
+        $silentDeviceIds = [];
+        foreach ($silentDevices as $sd) {
+            $silentDeviceIds[(int) $sd['device']->device_id] = true;
+        }
         $locStats = [];
         foreach ($devices as $d) {
             $lid = (int) ($d->location_id ?? 0);
@@ -818,9 +835,10 @@ final class FleetAuditService
                 $locStats[$lname] = ['location' => $lname, 'total' => 0, 'logging' => 0, 'reachable_silent' => 0];
             }
             $locStats[$lname]['total']++;
-            if (isset($activeDeviceIds[(int) $d->device_id])) {
+            $devId = (int) $d->device_id;
+            if (isset($activeDeviceIds[$devId])) {
                 $locStats[$lname]['logging']++;
-            } elseif (! $sourceCollectionFailed && ! $incompleteAudit && ((int) ($d->status ?? 0)) === 1) {
+            } elseif (! $sourceCollectionFailed && ! $incompleteAudit && isset($silentDeviceIds[$devId]) && ((int) ($d->status ?? 0)) === 1) {
                 $locStats[$lname]['reachable_silent']++;
             }
         }

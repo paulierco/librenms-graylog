@@ -7,6 +7,7 @@
     var timelineUrl = root.getAttribute('data-timeline-url');
     var investigateUrl = root.getAttribute('data-investigate-url');
     var exportUrl = root.getAttribute('data-export-url');
+    var identityUrl = root.getAttribute('data-identity-url') || '';
     var csrf = root.getAttribute('data-csrf');
 
     var state = {
@@ -32,6 +33,7 @@
     var tlBody = document.getElementById('gl-timeline-body');
     var tlCounts = document.getElementById('gl-timeline-counts');
     var errBox = document.getElementById('gl-error-box');
+    var ambigBox = document.getElementById('gl-ambiguous-notice');
     var histoEl = document.getElementById('gl-histogram');
     var subBar = document.getElementById('gl-sub-bar');
     var summaryEl = document.getElementById('gl-summary-count');
@@ -600,6 +602,7 @@
         syncShareUrl();
         updateExportLinks();
         errBox.style.display = 'none';
+        if (ambigBox) ambigBox.style.display = 'none';
         if (!isAutoRefresh) {
             tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">Querying Graylog 7…</td></tr>';
         }
@@ -615,6 +618,22 @@
                     errBox.textContent = data.error;
                 }
                 state.lastRows = data.rows || [];
+                var suppressed = Array.isArray(data.suppressed_aliases) ? data.suppressed_aliases : [];
+                if (ambigBox) {
+                    if (data.ok && state.lastRows.length === 0 && suppressed.length > 0) {
+                        var msg = '<strong>No logs matched because ambiguous identifier(s) were suppressed:</strong> <code>'
+                            + esc(suppressed.join(', '))
+                            + '</code> match multiple LibreNMS devices and were skipped to prevent cross-device log mixing. '
+                            + 'Add an explicit device mapping to match this device\'s logs.';
+                        if (identityUrl) {
+                            msg += ' <a href="' + esc(identityUrl) + '" class="alert-link">Open Device Identity Mapping &rarr;</a>';
+                        }
+                        ambigBox.innerHTML = msg;
+                        ambigBox.style.display = 'block';
+                    } else {
+                        ambigBox.style.display = 'none';
+                    }
+                }
                 renderSubsystemChips(data.subsystems || []);
                 renderHistogram(data.histogram || []);
                 renderTable();

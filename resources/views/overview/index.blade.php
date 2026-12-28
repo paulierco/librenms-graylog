@@ -309,6 +309,14 @@
                                     <tr>
                                         <td>
                                             <a href="{{ route('device.graylog7', ['device' => $uDev->device_id]) }}">{{ $uDev->hostname }}</a>
+                                            @if ($uState === 'mapping_ambiguous' && ! empty($uItem['suppressed_aliases']))
+                                                <div class="text-muted" style="font-size: 10px;">
+                                                    Ambiguous: <code>{{ implode(', ', $uItem['suppressed_aliases']) }}</code>
+                                                    @if ($isAdmin)
+                                                        · <a href="{{ route('graylog_plugin.identity') }}">Map in Identity</a>
+                                                    @endif
+                                                </div>
+                                            @endif
                                         </td>
                                         <td>
                                             <span class="label {{ $uState === 'graylog_unavailable' ? 'label-danger' : 'label-warning' }}">{{ $uLabel }}</span>
