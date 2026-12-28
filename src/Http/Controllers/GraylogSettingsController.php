@@ -81,16 +81,28 @@ final class GraylogSettingsController extends Controller
         $hasAnyTokenBefore = $hasDbTokenBefore || $hasEnvToken;
         $submittedToken = trim((string) ($validated['token'] ?? ''));
         $clearToken = $request->boolean('clear_token');
-        // Saving an empty URL must also remove any DB token so it is never reused or sent to a .env URL.
-        $effectiveClearToken = $clearToken || $normalizedNewUrl === '';
+        // A non-empty submitted token takes priority over clear_token and over clearing the DB token on empty URL.
+        $effectiveClearToken = $submittedToken === '' && ($clearToken || $normalizedNewUrl === '');
+
+        // Base origin protection on the token that will actually be in effect after the save:
+        // submitted token > kept DB token > .env token > none.
+        $effectiveTokenSourceAfter = match (true) {
+            $submittedToken !== '' => 'submitted',
+            $hasDbTokenBefore && ! $effectiveClearToken => 'db',
+            $hasEnvToken => 'env',
+            default => 'none',
+        };
 
         $originChanged = $nextEffectiveUrl !== '' && (
             ($prevEffectiveUrl === '' && $hasAnyTokenBefore)
             || ($prevEffectiveUrl !== '' && self::urlOrigin($nextEffectiveUrl) !== self::urlOrigin($prevEffectiveUrl))
         );
-        $tokenRemainsAfterSave = ($hasDbTokenBefore && ! $effectiveClearToken) || $hasEnvToken;
+        $tokenRemainsAfterSave = $effectiveTokenSourceAfter === 'db' || $effectiveTokenSourceAfter === 'env';
+        $returningToEnvConfig = $normalizedNewUrl === ''
+            && $envUrl !== ''
+            && $effectiveTokenSourceAfter === 'env';
 
-        if ($originChanged && $submittedToken === '' && $tokenRemainsAfterSave) {
+        if ($originChanged && $submittedToken === '' && $tokenRemainsAfterSave && ! $returningToEnvConfig) {
             PluginAuthorizer::audit($request->user(), 'settings.save', false, 'Rejected URL origin change without new token');
 
             $errorMsg = $hasEnvToken
@@ -111,7 +123,7 @@ final class GraylogSettingsController extends Controller
         $saved = SettingsStore::save([
             'url' => (string) ($validated['url'] ?? ''),
             'public_url' => (string) ($validated['public_url'] ?? ''),
-            'token' => $effectiveClearToken ? '' : $submittedToken,
+            'token' => $submittedToken,
             'clear_token' => $effectiveClearToken,
             'access_mode' => (string) $validated['access_mode'],
             'verify_ssl' => $request->boolean('verify_ssl'),

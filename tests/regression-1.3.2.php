@@ -306,6 +306,111 @@ try {
         'Task 1: testConnection with empty saved URL refuses to send stored token (returns 422, 0 HTTP calls)'
     );
 
+    // 1j (Problem A): .env has URL + token; saving new origin + token=junk + clear_token=1 stores junk token (not .env token)
+    $resetEnv('https://env-a.example.test:9000', 'env-secret-a');
+    SettingsStore::save(['url' => '', 'clear_token' => true]);
+    $resProbA = $settingsCtrl->save($makeReq([
+        'url' => 'https://other.example.test:9000',
+        'token' => 'junk',
+        'clear_token' => '1',
+    ]));
+    $errsProbA = $resProbA->getSession()?->get('errors');
+    $afterProbA = SettingsStore::all(true);
+    check132(
+        ($errsProbA === null || ! $errsProbA->any())
+            && $afterProbA['url'] === 'https://other.example.test:9000'
+            && ! empty($afterProbA['has_db_token'])
+            && $afterProbA['token'] === 'junk',
+        'Task 1 (Problem A): submitted token overrides clear_token so junk token is stored and .env token is not in effect'
+    );
+
+    // 1k (Problem B): .env has URL; saving url="" with token=MYTOKEN stores MYTOKEN and uses it with .env URL
+    $resetEnv('https://env-b.example.test:9000', '');
+    SettingsStore::save(['url' => '', 'clear_token' => true]);
+    $resProbB = $settingsCtrl->save($makeReq([
+        'url' => '',
+        'token' => 'MYTOKEN',
+    ]));
+    $errsProbB = $resProbB->getSession()?->get('errors');
+    $afterProbB = SettingsStore::all(true);
+    check132(
+        ($errsProbB === null || ! $errsProbB->any())
+            && $afterProbB['url'] === 'https://env-b.example.test:9000'
+            && ! empty($afterProbB['has_db_token'])
+            && $afterProbB['token'] === 'MYTOKEN',
+        'Task 1 (Problem B): saving empty URL with submitted token stores MYTOKEN and uses it with .env URL'
+    );
+
+    // 1l (Problem C): .env has URL + token, DB has different URL + token; saving url="" returns to .env config and removes DB token
+    $resetEnv('https://env-c.example.test:9000', 'env-secret-c');
+    SettingsStore::save(['url' => 'https://db-c.example.test:9000', 'token' => 'db-secret-c']);
+    $resProbC = $settingsCtrl->save($makeReq([
+        'url' => '',
+        'token' => '',
+    ]));
+    $errsProbC = $resProbC->getSession()?->get('errors');
+    $afterProbC = SettingsStore::all(true);
+    check132(
+        ($errsProbC === null || ! $errsProbC->any())
+            && $afterProbC['url'] === 'https://env-c.example.test:9000'
+            && empty($afterProbC['has_db_token'])
+            && $afterProbC['token'] === 'env-secret-c',
+        'Task 1 (Problem C): saving empty URL returns to .env URL and .env token and removes DB token'
+    );
+
+    // 1m: .env URL without .env token, DB token present, url="" and no token submitted -> accepted and DB token removed
+    $resetEnv('https://env-d.example.test:9000', '');
+    SettingsStore::save(['url' => 'https://db-d.example.test:9000', 'token' => 'db-secret-d']);
+    $resEnvUrlNoTok = $settingsCtrl->save($makeReq([
+        'url' => '',
+        'token' => '',
+    ]));
+    $errsEnvUrlNoTok = $resEnvUrlNoTok->getSession()?->get('errors');
+    $afterEnvUrlNoTok = SettingsStore::all(true);
+    check132(
+        ($errsEnvUrlNoTok === null || ! $errsEnvUrlNoTok->any())
+            && $afterEnvUrlNoTok['url'] === 'https://env-d.example.test:9000'
+            && empty($afterEnvUrlNoTok['has_db_token'])
+            && $afterEnvUrlNoTok['token'] === '',
+        'Task 1 (.env URL without .env token): saving empty URL with no token is accepted and removes DB token'
+    );
+
+    // 1n: .env token without .env URL -> changing to new origin with no token, or only clear_token, is rejected and saves nothing
+    $resetEnv('', 'env-only-secret');
+    SettingsStore::save(['url' => 'https://db-e.example.test:9000', 'clear_token' => true]);
+    $resEnvTokNoTok = $settingsCtrl->save($makeReq([
+        'url' => 'https://other-e.example.test:9000',
+        'token' => '',
+    ]));
+    $errsEnvTokNoTok = $resEnvTokNoTok->getSession()?->get('errors');
+    $afterEnvTokNoTok = SettingsStore::all(true);
+    check132(
+        $errsEnvTokNoTok !== null
+            && $errsEnvTokNoTok->has('token')
+            && $afterEnvTokNoTok['url'] === 'https://db-e.example.test:9000'
+            && empty($afterEnvTokNoTok['has_db_token'])
+            && $afterEnvTokNoTok['token'] === 'env-only-secret',
+        'Task 1 (.env token without .env URL): changing origin with no token is rejected and saves nothing'
+    );
+
+    $resetEnv('', 'env-only-secret');
+    SettingsStore::save(['url' => 'https://db-e.example.test:9000', 'clear_token' => true]);
+    $resEnvTokClearOnly = $settingsCtrl->save($makeReq([
+        'url' => 'https://other-e.example.test:9000',
+        'token' => '',
+        'clear_token' => '1',
+    ]));
+    $errsEnvTokClearOnly = $resEnvTokClearOnly->getSession()?->get('errors');
+    $afterEnvTokClearOnly = SettingsStore::all(true);
+    check132(
+        $errsEnvTokClearOnly !== null
+            && $errsEnvTokClearOnly->has('token')
+            && $afterEnvTokClearOnly['url'] === 'https://db-e.example.test:9000'
+            && empty($afterEnvTokClearOnly['has_db_token'])
+            && $afterEnvTokClearOnly['token'] === 'env-only-secret',
+        'Task 1 (.env token without .env URL): changing origin with only clear_token is rejected and saves nothing'
+    );
+
     // =========================================================================
     // TASK 2: Genuinely silent devices with duplicate short name vs active ambiguous source
     // =========================================================================
