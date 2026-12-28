@@ -64,13 +64,18 @@ jobs:
       - name: Configure and install LibreNMS
         working-directory: librenms
         run: |
-          cp .env.example .env
-          sed -i 's/^DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/^DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/^DB_DATABASE=.*/DB_DATABASE=librenms/' .env
-          sed -i 's/^DB_USERNAME=.*/DB_USERNAME=librenms/' .env
-          sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=librenmspassword/' .env
-          echo "APP_KEY=base64:$(php -r 'echo base64_encode(random_bytes(32));')" >> .env
+          cat > .env <<EOF
+          APP_KEY=base64:$(php -r 'echo base64_encode(random_bytes(32));')
+          APP_ENV=testing
+          DB_HOST=127.0.0.1
+          DB_PORT=3306
+          DB_DATABASE=librenms
+          DB_USERNAME=librenms
+          DB_PASSWORD=librenmspassword
+          LIBRENMS_USER=$(whoami)
+          CACHE_DRIVER=array
+          SESSION_DRIVER=array
+          EOF
           composer install --no-dev --no-interaction --prefer-dist --no-progress
           php artisan migrate --seed --force
       - name: Install plugin dev dependencies (PHPStan)
