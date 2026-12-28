@@ -64,6 +64,7 @@ $app['config']->set('graylog_plugin', $pluginConfig);
 $app['view']->addNamespace('graylog_plugin', __DIR__.'/../resources/views');
 require __DIR__.'/../routes/web.php';
 $app['router']->getRoutes()->refreshNameLookups();
+$app['url']->setRoutes($app['router']->getRoutes());
 
 use App\Models\Device;
 use App\Models\Location;
