@@ -46,8 +46,10 @@ Requires LibreNMS 26.x+ with Composer plugins and PHP 8.2+. Run as the `librenms
 
 ```bash
 composer config --global repositories.librenms-graylog '{"type":"vcs","url":"https://github.com/paulierco/librenms-graylog.git","no-api":true}'
-./lnms plugin:add community/librenms-graylog 1.3.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-graylog 1.3.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
+
+> **Upgrade Notice (`1.3.1`):** Upgrading does not modify previously saved plugin settings. After upgrading from older versions, open **Plugins → Graylog → Settings** and verify **Verify TLS**, **Server URL**, **Default Streams**, **Access Mode** (which older versions could reset when a device identity was saved), and **Match any discovered address** (which stays on if previously saved as on).
 
 Enable **graylog** in LibreNMS under **Plugins → Plugin Admin**, then configure it at **Overview → Plugins → Graylog — Overview → Settings** (or via `/opt/librenms/.env`).
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.1 - 2026-12-28
+
+### Upgrade Notice (Action Required for Existing Installations)
+Upgrading to `1.3.1` does **not** automatically repair settings saved by earlier versions. After upgrading, open **Plugins → Graylog → Settings** and verify:
+- **Verify TLS**, **Server URL**, **Default Streams**, and **Access Mode** — older versions (`<= 1.2.1`) could reset these fields when saving a device identity mapping.
+- **Match any discovered address** — remains enabled if previously saved as on; disable it unless required (enabling it can expose relayed logs from other devices to anyone who can view a monitored syslog relay).
+
+### Bug Fixes
+- **Overview Stream Rule Crash:** Fixed `GraylogOverviewController::addStreamRule()` calling non-existent `GraylogClient::addExactStreamRule()` instead of `createStreamRule(..., 1, ...)`, and added strict `stream_id` regex (`/^[A-Za-z0-9_-]{8,64}$/`) and `value` max-255 validation returning `422`.
+- **Ambiguous Device Names Not Marked Silent:** Added `mapping_ambiguous` (`Ambiguous name: mapping needed`) audit state for devices with 0 matched logs and suppressed ambiguous aliases (while keeping `graylog_unavailable` and `incomplete_results` higher priority, preserving duplicate suppression, counting them under `mapping_unresolved`, excluding them from location `reachable_silent`, and explaining 0-row suppressed searches on the Device tab with an admin link to Identity mapping).
+- **Export Pagination & Window Drift:** Fixed `GraylogDeviceController::export()` to request fixed 250-row pages and trim to `max_export_rows`, freeze relative ranges to a single absolute window before page 1, return an error on any failed page instead of a partial file, and skip histogram aggregations during exports.
+- **Anomaly Detection & Baselines:** Raised `AiEvidenceService::sanitizeRowsForEvidence()` hard cap to `250` (keeping AI evidence at `30` and MCP output at `50`); stored `range` with the pattern baseline and applied it only to global fleet overview queries with a matching range (empty baseline elsewhere); updated `PatternAnalyzer::saveBaseline()` to retain the 2,000 most recently seen patterns while preserving numeric hash keys.
+- **Settings URL Origin Token Guard:** Required a new API token (or `clear_token`) in `GraylogSettingsController::save()` when changing the server URL origin (scheme, host, or port) while a DB or `.env` token is stored.
+- **Duplicate-IP Fail-Closed & Identity Parity:** Made `DeviceMatcher::bulkExtraIps()` return `null` on DB errors so `fleetAmbiguousAliases(true)` fails closed to zero interface-IP candidates, and aligned `GraylogIdentityController::index()` and `FleetAuditService::syncSourceInventory()` with the device tab's fleet-wide IP ambiguity check.
+- **Regional Server Profile Settings:** Applied each regional profile's own `source_field` and `default_streams` in `DeviceLogService` and `TimelineService` (sending no stream filter when a regional profile defines none, never falling back to primary stream IDs), and documented multi-server routing as experimental.
+- **Small Fixes:** Fixed `TimelineService` LibreNMS eventlog severity mapping (`5=danger`, `4=warning`, other=`info`); added `"password/passphrase/secret is <value>"` redaction before the space-separated rule; changed the Settings UI `match_any_address` fallback to `false` with a syslog-relay exposure warning.
+- **CI & Static Analysis:** Added PHPStan (`level 2`) configured with LibreNMS and Laravel classes, added a GitHub Actions `librenms-integration` job with MariaDB + `LIBRENMS_PATH` + `REQUIRE_LIBRENMS=1`, and extended `tests/integration-auth.php` with shared interface-IP isolation assertions.
+
 ## 1.3.0 - 2026-12-28
 
 - **Modular Service Architecture:** Split the 2,175-line `GraylogDataService` into 5 focused, single-responsibility services while keeping `GraylogDataService` as a thin, 100% backwards-compatible facade (~306 lines):
