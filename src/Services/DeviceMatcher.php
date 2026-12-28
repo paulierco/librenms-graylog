@@ -103,42 +103,103 @@ final class DeviceMatcher
     }
 
     /**
-     * Detect short hostnames and sysNames shared by 2+ devices across the fleet
-     * so ambiguous aliases are never used to cross-match logs between sites.
+     * Normalize IPv4/IPv6 strings (compressing LibreNMS's expanded IPv6 addresses
+     * via inet_ntop(inet_pton(...))) and reject loopback/unspecified addresses.
+     */
+    public static function normalizeIp(?string $val): ?string
+    {
+        if ($val === null) {
+            return null;
+        }
+        $clean = trim($val);
+        if ($clean === '' || filter_var($clean, FILTER_VALIDATE_IP) === false) {
+            return null;
+        }
+        $packed = @inet_pton($clean);
+        if ($packed === false) {
+            return null;
+        }
+        $canonical = @inet_ntop($packed);
+        if (! is_string($canonical) || $canonical === '') {
+            return null;
+        }
+        if ($canonical === '::1' || $canonical === '::' || $canonical === '0.0.0.0' || str_starts_with($canonical, '127.')) {
+            return null;
+        }
+
+        return $canonical;
+    }
+
+    /**
+     * Detect ANY identifier (full hostname, short hostname, sysName, primary IP, or
+     * discovered extra interface IP) shared by 2+ devices across the fleet so shared
+     * RFC1918/VRRP IPs, sysName/hostname collisions, and duplicate short hostnames
+     * never leak logs between devices.
      *
      * @param array<int, Device|array<string, mixed>> $devices
-     * @return array<string, int> Lowercase alias => device count (>= 2)
+     * @param array<int, array<int, string>> $extraIpsByDevice
+     * @return array<string, int> Lowercase identifier => device count (>= 2)
      */
-    public static function detectAmbiguousAliases(array $devices): array
+    public static function detectAmbiguousAliases(array $devices, array $extraIpsByDevice = []): array
     {
         $aliasToDevices = [];
 
+        $record = static function (string $idVal, string $devId) use (&$aliasToDevices): void {
+            $clean = trim($idVal);
+            if ($clean === '') {
+                return;
+            }
+            $normIp = self::normalizeIp($clean);
+            $key = strtolower($normIp ?? $clean);
+            if ($key !== '') {
+                $aliasToDevices[$key][$devId] = true;
+            }
+        };
+
         foreach ($devices as $idx => $dev) {
             if (is_array($dev)) {
-                $devId = (string) ($dev['device_id'] ?? $idx);
+                $rawId = $dev['device_id'] ?? $idx;
+                $devId = (string) $rawId;
                 $hostname = trim((string) ($dev['hostname'] ?? ''));
                 $sysName = trim((string) ($dev['sysName'] ?? ''));
+                $ip = trim((string) ($dev['ip'] ?? ''));
+                $extraIps = is_array($dev['extra_ips'] ?? null) ? $dev['extra_ips'] : ($extraIpsByDevice[(int) $rawId] ?? []);
             } else {
-                $devId = (string) ($dev->device_id ?? $idx);
+                $rawId = $dev->device_id ?? $idx;
+                $devId = (string) $rawId;
                 $hostname = trim((string) ($dev->hostname ?? ''));
                 $sysName = trim((string) ($dev->sysName ?? ''));
+                $ip = trim((string) ($dev->ip ?? ''));
+                $extraIps = $extraIpsByDevice[(int) $rawId] ?? [];
             }
 
-            if ($hostname !== '' && ! filter_var($hostname, FILTER_VALIDATE_IP) && str_contains($hostname, '.')) {
-                $short = strtolower(trim(explode('.', $hostname, 2)[0]));
-                if ($short !== '') {
-                    $aliasToDevices[$short][$devId] = true;
+            if ($hostname !== '') {
+                $record($hostname, $devId);
+                if (filter_var($hostname, FILTER_VALIDATE_IP) === false && str_contains($hostname, '.')) {
+                    $short = trim(explode('.', $hostname, 2)[0]);
+                    if ($short !== '') {
+                        $record($short, $devId);
+                    }
                 }
             }
 
-            if ($sysName !== '' && ! filter_var($sysName, FILTER_VALIDATE_IP)) {
-                $sysLower = strtolower($sysName);
-                $aliasToDevices[$sysLower][$devId] = true;
-                if (str_contains($sysLower, '.')) {
-                    $sysShort = trim(explode('.', $sysLower, 2)[0]);
+            if ($sysName !== '') {
+                $record($sysName, $devId);
+                if (filter_var($sysName, FILTER_VALIDATE_IP) === false && str_contains($sysName, '.')) {
+                    $sysShort = trim(explode('.', $sysName, 2)[0]);
                     if ($sysShort !== '') {
-                        $aliasToDevices[$sysShort][$devId] = true;
+                        $record($sysShort, $devId);
                     }
+                }
+            }
+
+            if ($ip !== '') {
+                $record($ip, $devId);
+            }
+
+            foreach ($extraIps as $extraIp) {
+                if (is_string($extraIp) && trim($extraIp) !== '') {
+                    $record($extraIp, $devId);
                 }
             }
         }
@@ -154,36 +215,43 @@ final class DeviceMatcher
     }
 
     /**
-     * Fetch fleet-wide ambiguous short hostnames / sysNames from LibreNMS (cached 60s).
+     * Fetch fleet-wide ambiguous identifiers from LibreNMS (cached 60s).
+     * Returns `null` on DB failure so callers fail closed instead of assuming "no duplicates".
      *
-     * @return array<string, int>
+     * @return array<string, int>|null
      */
-    public static function fleetAmbiguousAliases(): array
+    public static function fleetAmbiguousAliases(bool $includeExtraIps = false): ?array
     {
         if (! class_exists(Device::class)) {
             return [];
         }
 
-        $compute = static function (): array {
+        $compute = static function () use ($includeExtraIps): ?array {
             try {
                 $rows = Device::query()
                     ->where('disabled', 0)
-                    ->select(['device_id', 'hostname', 'sysName'])
+                    ->select(['device_id', 'hostname', 'sysName', 'ip'])
                     ->get()
                     ->all();
 
-                return self::detectAmbiguousAliases($rows);
+                $extraIps = [];
+                if ($includeExtraIps && $rows !== []) {
+                    $ids = array_map(static fn (Device $d): int => (int) $d->device_id, $rows);
+                    $extraIps = self::bulkExtraIps($ids);
+                }
+
+                return self::detectAmbiguousAliases($rows, $extraIps);
             } catch (Throwable) {
-                return [];
+                // Fail closed: signal lookup failure to callers instead of claiming zero duplicates.
+                return null;
             }
         };
 
-        try {
-            if (class_exists(Cache::class)) {
-                return Cache::remember('graylog_plugin:ambiguous_aliases', 60, $compute);
-            }
-        } catch (Throwable) {
-            // Fall through when Laravel cache is unavailable
+        $cacheKey = 'ambiguous_aliases:'.($includeExtraIps ? 'with_ips' : 'base');
+        if (class_exists(CacheManager::class)) {
+            $res = CacheManager::remember($cacheKey, 60, $compute);
+
+            return is_array($res) ? $res : null;
         }
 
         return $compute();
@@ -241,16 +309,19 @@ final class DeviceMatcher
      * Canonical device matcher returning source candidates, suppressed ambiguous aliases,
      * match method, and confidence level.
      *
+     * When `$ambiguousAliases` is `null` (database collision lookup failed), fails safely
+     * by suppressing short hostnames, sysNames, and extra IPs.
+     *
      * @param array<string, mixed> $deviceInfo Keys: device_id, hostname, sysName, ip, extra_ips
      * @param array<string, string|array<int, string>> $deviceMap
-     * @param array<string, int> $ambiguousAliases Lowercase aliases shared by 2+ devices
+     * @param array<string, int>|null $ambiguousAliases Lowercase identifiers shared by 2+ devices, or null if lookup failed
      * @return array{candidates: array<int, string>, suppressed_aliases: array<int, string>, method: string, confidence: string}
      */
     public static function matchDeviceArray(
         array $deviceInfo,
         array $deviceMap = [],
-        bool $matchAnyAddress = true,
-        array $ambiguousAliases = []
+        bool $matchAnyAddress = false,
+        ?array $ambiguousAliases = []
     ): array {
         $idKey = isset($deviceInfo['device_id']) ? (string) $deviceInfo['device_id'] : '';
         $hostname = trim((string) ($deviceInfo['hostname'] ?? ''));
@@ -270,17 +341,32 @@ final class DeviceMatcher
             }
         }
 
+        $lookupFailed = $ambiguousAliases === null;
+        $ambig = $ambiguousAliases ?? [];
+
         $candidates = [];
         $suppressed = [];
         $hasFqdnOrHost = false;
         $hasIp = false;
 
-        $push = static function (?string $val) use (&$candidates): bool {
+        $pushChecked = static function (?string $val, bool $isIpField = false) use (&$candidates, &$suppressed, $ambig): bool {
             if ($val === null) {
                 return false;
             }
             $clean = trim($val);
-            if ($clean === '' || $clean === '127.0.0.1' || $clean === '::1' || $clean === '0000:0000:0000:0000:0000:0000:0000:0001') {
+            if ($clean === '') {
+                return false;
+            }
+            if ($isIpField || filter_var($clean, FILTER_VALIDATE_IP) !== false) {
+                $canonicalIp = self::normalizeIp($clean);
+                if ($canonicalIp === null) {
+                    return false;
+                }
+                $clean = $canonicalIp;
+            }
+            if (isset($ambig[strtolower($clean)])) {
+                $suppressed[] = $clean;
+
                 return false;
             }
             $candidates[] = $clean;
@@ -288,43 +374,41 @@ final class DeviceMatcher
             return true;
         };
 
-        if ($push($hostname)) {
-            if (filter_var($hostname, FILTER_VALIDATE_IP) !== false) {
-                $hasIp = true;
-            } else {
-                $hasFqdnOrHost = true;
-            }
-        }
-
-        // Only add short hostname if it is NOT ambiguous across the fleet.
-        if ($hostname !== '' && ! filter_var($hostname, FILTER_VALIDATE_IP) && str_contains($hostname, '.')) {
-            $short = trim(explode('.', $hostname, 2)[0]);
-            if ($short !== '') {
-                if (isset($ambiguousAliases[strtolower($short)])) {
-                    $suppressed[] = $short;
+        if ($hostname !== '') {
+            $isHostIp = filter_var($hostname, FILTER_VALIDATE_IP) !== false;
+            if ($pushChecked($hostname, $isHostIp)) {
+                if ($isHostIp) {
+                    $hasIp = true;
                 } else {
-                    $push($short);
+                    $hasFqdnOrHost = true;
                 }
             }
         }
 
-        // Only add sysName if it is NOT ambiguous across the fleet.
-        $sysName = isset($deviceInfo['sysName']) ? trim((string) $deviceInfo['sysName']) : '';
-        if ($sysName !== '') {
-            if (isset($ambiguousAliases[strtolower($sysName)])) {
-                $suppressed[] = $sysName;
-            } else {
-                $push($sysName);
+        // Only add short hostname if ambiguity check succeeded and it is NOT shared across devices.
+        if (! $lookupFailed && $hostname !== '' && filter_var($hostname, FILTER_VALIDATE_IP) === false && str_contains($hostname, '.')) {
+            $short = trim(explode('.', $hostname, 2)[0]);
+            if ($short !== '') {
+                $pushChecked($short, false);
             }
         }
 
-        if ($push(isset($deviceInfo['ip']) ? (string) $deviceInfo['ip'] : null)) {
+        // Only add sysName if ambiguity check succeeded and it is NOT shared across devices.
+        $sysName = isset($deviceInfo['sysName']) ? trim((string) $deviceInfo['sysName']) : '';
+        if (! $lookupFailed && $sysName !== '') {
+            $pushChecked($sysName, false);
+        }
+
+        // Primary management IP (normalized for IPv6 compression & checked for fleet duplication)
+        $primaryIp = isset($deviceInfo['ip']) ? trim((string) $deviceInfo['ip']) : '';
+        if (! $lookupFailed && $primaryIp !== '' && $pushChecked($primaryIp, true)) {
             $hasIp = true;
         }
 
-        if ($matchAnyAddress && ! empty($deviceInfo['extra_ips']) && is_array($deviceInfo['extra_ips'])) {
+        // Extra discovered interface IPs (opt-in via match_any_address, compressed & checked for duplication)
+        if (! $lookupFailed && $matchAnyAddress && ! empty($deviceInfo['extra_ips']) && is_array($deviceInfo['extra_ips'])) {
             foreach ($deviceInfo['extra_ips'] as $extraIp) {
-                if (is_string($extraIp) && $push($extraIp)) {
+                if (is_string($extraIp) && $pushChecked($extraIp, true)) {
                     $hasIp = true;
                 }
             }
@@ -343,7 +427,6 @@ final class DeviceMatcher
 
         $confidence = match (true) {
             $uniqueCandidates === [] => 'none',
-            $hasFqdnOrHost && $hasIp => 'high',
             $hasFqdnOrHost || $hasIp => 'high',
             default => 'medium',
         };
@@ -361,14 +444,14 @@ final class DeviceMatcher
      *
      * @param array<string, mixed> $deviceInfo Keys: device_id, hostname, sysName, ip, display_name, extra_ips
      * @param array<string, string|array<int, string>> $deviceMap
-     * @param array<string, int> $ambiguousAliases
+     * @param array<string, int>|null $ambiguousAliases
      * @return array<int, string>
      */
     public static function candidatesFromArray(
         array $deviceInfo,
         array $deviceMap = [],
-        bool $matchAnyAddress = true,
-        array $ambiguousAliases = []
+        bool $matchAnyAddress = false,
+        ?array $ambiguousAliases = []
     ): array {
         return self::matchDeviceArray($deviceInfo, $deviceMap, $matchAnyAddress, $ambiguousAliases)['candidates'];
     }
@@ -386,11 +469,11 @@ final class DeviceMatcher
         ?array $ambiguousAliases = null
     ): array {
         $map = self::parseDeviceMap($deviceMapJson ?? (string) SettingsStore::get('device_map', '{}'));
-        $matchAny = $matchAnyAddress ?? (bool) SettingsStore::get('match_any_address', true);
-        $ambiguous = $ambiguousAliases ?? self::fleetAmbiguousAliases();
+        $matchAny = $matchAnyAddress ?? (bool) SettingsStore::get('match_any_address', false);
+        $ambiguous = $ambiguousAliases ?? self::fleetAmbiguousAliases($matchAny);
 
         $extraIps = [];
-        if ($matchAny) {
+        if ($matchAny && $ambiguous !== null) {
             try {
                 if ($device->relationLoaded('ipv4') || method_exists($device, 'ipv4')) {
                     foreach ($device->ipv4()->pluck('ipv4_address')->all() as $ip) {
@@ -432,8 +515,8 @@ final class DeviceMatcher
 
     /**
      * Canonical bulk matcher for Fleet Overview and `graylog:sync-inventory`,
-     * ensuring identical matching behavior (including discovered IPv4/IPv6 addresses
-     * and duplicate short-hostname suppression) as the single-device tab.
+     * ensuring identical matching behavior (including compressed IPv6 addresses
+     * and fleet-wide duplicate identifier suppression) as the single-device tab.
      *
      * @param array<int, Device> $devices
      * @param array<string, string|array<int, string>> $deviceMap
@@ -443,12 +526,12 @@ final class DeviceMatcher
     public static function matchDevicesBulk(
         array $devices,
         array $deviceMap = [],
-        bool $matchAnyAddress = true,
+        bool $matchAnyAddress = false,
         ?array $ambiguousAliases = null
     ): array {
-        $ambiguous = $ambiguousAliases ?? self::fleetAmbiguousAliases();
+        $ambiguous = $ambiguousAliases ?? self::fleetAmbiguousAliases($matchAnyAddress);
         $deviceIds = array_map(static fn (Device $d): int => (int) $d->device_id, $devices);
-        $extraIpsByDevice = $matchAnyAddress ? self::bulkExtraIps($deviceIds) : [];
+        $extraIpsByDevice = ($matchAnyAddress && $ambiguous !== null) ? self::bulkExtraIps($deviceIds) : [];
 
         $out = [];
         foreach ($devices as $device) {
@@ -549,6 +632,14 @@ final class DeviceMatcher
                 continue;
             }
 
+            if ($ch === '/') {
+                // Reject unquoted Lucene regex literals (/.../) to prevent regex-delimiter parser discrepancies.
+                $prev = $i > 0 ? $q[$i - 1] : '';
+                if ($prev === '' || in_array($prev, [' ', "\t", ':', '(', '+', '-', '!'], true)) {
+                    return ['ok' => false, 'query' => '', 'error' => 'Unquoted regex literals (/.../) are not permitted; quote literal paths such as "1/1/48".'];
+                }
+            }
+
             if ($ch === '(') {
                 $parenDepth++;
                 if ($parenDepth > 6) {
@@ -597,7 +688,7 @@ final class DeviceMatcher
         }
 
         // Configurable query complexity limit on boolean operators.
-        $maxClauses = function_exists('env') ? max(5, min(100, (int) env('GRAYLOG_PLUGIN_MAX_QUERY_CLAUSES', 20))) : 20;
+        $maxClauses = max(5, min(100, (int) SettingsStore::cfg('graylog_plugin.max_query_clauses', 20)));
         if (preg_match_all('/\b(?:AND|OR|NOT)\b|&&|\|\|/i', $q) > $maxClauses) {
             return ['ok' => false, 'query' => '', 'error' => "Search query exceeds maximum boolean complexity limit ({$maxClauses} operators)."];
         }

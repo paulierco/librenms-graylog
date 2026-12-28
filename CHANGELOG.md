@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.2 - 2026-12-28
+
+- **Critical Fix #1 — Settings Wipe & TLS Reset on Partial Save:** Refactored `SettingsStore::save()` around `SettingsStore::mergeSettings()` so partial saves (e.g. `device_map` edits or CSV imports from `/plugin/graylog/identity`) ONLY update explicitly supplied keys and never wipe `url`, `default_streams`, `access_mode`, or reset `verify_ssl` to `false`.
+- **Critical Fix #2 — Cross-Device Log Matching Leaks:**
+  - Changed `match_any_address` default to `false` (opt-in) to avoid shared interface IP / VRRP / syslog-relay log leaks.
+  - Extended `DeviceMatcher::detectAmbiguousAliases()` to track ALL identifiers across the fleet — full hostnames, short hostnames, `sysName`s, primary IPs, AND extra interface IPs — dropping any identifier claimed by 2+ devices.
+  - Made `fleetAmbiguousAliases()` fail safely (`null`) on DB errors, falling back to explicit `device_map` or FQDN-only instead of assuming zero duplicates.
+  - Normalized expanded IPv6 addresses via `inet_ntop(inet_pton(...))` so LibreNMS's uncompressed IPv6 addresses match Graylog.
+- **Critical Fix #3 — AI / MCP Redaction Leak & Extended Secret Patterns:** Fed already-redacted rows (`AiEvidenceService::sanitizeRowsForEvidence()`) to `PatternAnalyzer` in both `AiEvidenceService` and `GraylogDataService::fleetOverview()` (closing the `sample` field leak in AI/MCP `get_log_anomalies`), and extended redaction to cover Cisco `secret 8`/`secret 9`, `token: Bearer ...`, `pwd=...`, and FortiGate `psksecret ENC ...`.
+- **Critical Fix #4 — Admin-Only Stream Rules:** Enforced `PluginAuthorizer::isAdmin()` on `GraylogDeviceController::addStreamRule()`, hid the stream-rule form from non-admins, routed through regional `ServerRegistry::clientForDevice()`, and added success/failure audit logging.
+- **Additional Security & Correctness Fixes:**
+  - **Test Connection token exfiltration guard:** Requires re-entering the API token when testing a different server origin (`scheme://host:port`).
+  - **Stream boundary enforcement:** Restricted users no longer see global stream lists outside `default_streams`, and `?stream=` cannot escape `default_streams` when configured.
+  - **Isolated regional write token:** Global `write_token` is no longer loaded into regional `ServerRegistry` clients.
+  - **Zero `env()` outside `config/graylog_plugin.php`:** Safe under `lnms config:cache`.
+  - **Wired `PatternAnalyzer::saveBaseline()`** in `graylog:sync-inventory`, **wired interactive concurrency limits** in `searchForDevice()`, **fixed Timeline local DB timezone alignment**, **fixed multi-page CSV/JSON export** up to `max_export_rows`, **fair round-robin Explorer scoping with explicit truncation warning**, **deduplicated `isAdmin()`**, fixed `"startped"` typo & stream/input cache invalidation, and improved Device tab accessibility & badge contrast.
+
 ## 1.2.1 - 2026-12-08
 
 - **Cross-Location RBAC Integration Test (`tests/integration-auth.php`):** Added real LibreNMS DB-rolled-back regression tests proving a user authorized for one location (Romania) cannot view devices, Explorer location facets, search results, infrastructure health, or identity mappings from another location (Germany).

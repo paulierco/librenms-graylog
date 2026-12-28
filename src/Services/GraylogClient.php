@@ -35,12 +35,13 @@ final class GraylogClient
         $settings = array_merge(SettingsStore::all(), $overrides ?? []);
         $this->baseUrl = self::normalizeBaseUrl((string) ($settings['url'] ?? ''));
         $this->token = trim((string) ($settings['token'] ?? ''));
-        $envWrite = function_exists('env') ? trim((string) env('GRAYLOG_PLUGIN_WRITE_TOKEN', '')) : '';
-        $this->writeToken = trim((string) ($settings['write_token'] ?? $envWrite));
+        // Only apply global write_token to the primary server client, never to regional override clients.
+        $cfgWrite = $overrides === null ? trim((string) SettingsStore::cfg('graylog_plugin.write_token', '')) : '';
+        $this->writeToken = trim((string) ($overrides['write_token'] ?? $cfgWrite));
         $this->accessMode = SettingsStore::normalizeAccessMode((string) ($settings['access_mode'] ?? SettingsStore::MODE_READ_ONLY));
         $this->verifySsl = (bool) ($settings['verify_ssl'] ?? true);
-        $envCa = function_exists('env') ? trim((string) env('GRAYLOG_PLUGIN_CA_BUNDLE', '')) : '';
-        $this->caBundle = trim((string) ($settings['ca_bundle'] ?? $envCa));
+        $cfgCa = trim((string) SettingsStore::cfg('graylog_plugin.ca_bundle', ''));
+        $this->caBundle = trim((string) ($overrides['ca_bundle'] ?? $cfgCa));
         $this->timeout = max(2, min(30, (int) ($settings['timeout'] ?? 10)));
     }
 

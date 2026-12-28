@@ -44,7 +44,7 @@ final class SettingsStore
             'default_range' => self::clampInt((int) self::cfg($cfgKey.'.default_range', 3600), 300, 2592000),
             'default_limit' => self::clampInt((int) self::cfg($cfgKey.'.default_limit', 50), 10, 250),
             'source_field' => self::sanitizeField((string) self::cfg($cfgKey.'.source_field', 'source')),
-            'match_any_address' => (bool) self::cfg($cfgKey.'.match_any_address', true),
+            'match_any_address' => (bool) self::cfg($cfgKey.'.match_any_address', false),
             'default_streams' => trim((string) self::cfg($cfgKey.'.default_streams', '')),
             'device_map' => (string) self::cfg($cfgKey.'.device_map', '{}'),
             'show_builtin_filters' => (bool) self::cfg($cfgKey.'.show_builtin_filters', true),
@@ -119,6 +119,71 @@ final class SettingsStore
     }
 
     /**
+     * Merge only explicitly supplied keys into existing stored settings so partial
+     * updates (such as saving `device_map` from the Identity page) never reset
+     * `url`, `verify_ssl`, `access_mode`, `default_streams`, or other fields.
+     *
+     * @param array<string, mixed> $existing
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public static function mergeSettings(array $existing, array $input): array
+    {
+        $next = $existing;
+
+        if (array_key_exists('url', $input)) {
+            $next['url'] = rtrim(trim((string) $input['url']), '/');
+        }
+        if (array_key_exists('public_url', $input)) {
+            $next['public_url'] = rtrim(trim((string) $input['public_url']), '/');
+        }
+        if (array_key_exists('access_mode', $input)) {
+            $next['access_mode'] = self::normalizeAccessMode((string) $input['access_mode']);
+        }
+        if (array_key_exists('verify_ssl', $input)) {
+            $next['verify_ssl'] = ! empty($input['verify_ssl']);
+        }
+        if (array_key_exists('match_any_address', $input)) {
+            $next['match_any_address'] = ! empty($input['match_any_address']);
+        }
+        if (array_key_exists('timeout', $input)) {
+            $next['timeout'] = self::clampInt((int) $input['timeout'], 2, 30);
+        }
+        if (array_key_exists('cache_ttl', $input)) {
+            $next['cache_ttl'] = self::clampInt((int) $input['cache_ttl'], 0, 3600);
+        }
+        if (array_key_exists('default_range', $input)) {
+            $next['default_range'] = self::clampInt((int) $input['default_range'], 300, 2592000);
+        }
+        if (array_key_exists('default_limit', $input)) {
+            $next['default_limit'] = self::clampInt((int) $input['default_limit'], 10, 250);
+        }
+        if (array_key_exists('source_field', $input)) {
+            $next['source_field'] = self::sanitizeField((string) $input['source_field']);
+        }
+        if (array_key_exists('default_streams', $input)) {
+            $next['default_streams'] = trim((string) $input['default_streams']);
+        }
+        if (array_key_exists('device_map', $input)) {
+            $next['device_map'] = trim((string) $input['device_map']) ?: '{}';
+        }
+        if (array_key_exists('show_builtin_filters', $input)) {
+            $next['show_builtin_filters'] = ! empty($input['show_builtin_filters']);
+        }
+        if (array_key_exists('custom_filters', $input) && is_array($input['custom_filters'])) {
+            $next['custom_filters'] = self::sanitizeCustomFilters($input['custom_filters']);
+        }
+
+        if (! empty($input['clear_token'])) {
+            unset($next['token_encrypted']);
+        } elseif (array_key_exists('token', $input) && trim((string) $input['token']) !== '') {
+            $next['token_encrypted'] = self::encryptToken(trim((string) $input['token']));
+        }
+
+        return $next;
+    }
+
+    /**
      * @param array<string, mixed> $input
      */
     public static function save(array $input): bool
@@ -134,32 +199,7 @@ final class SettingsStore
             }
 
             $existing = is_array($plugin->settings) ? $plugin->settings : [];
-            $next = $existing;
-
-            $next['url'] = rtrim(trim((string) ($input['url'] ?? '')), '/');
-            $next['public_url'] = rtrim(trim((string) ($input['public_url'] ?? '')), '/');
-            $next['access_mode'] = self::normalizeAccessMode((string) ($input['access_mode'] ?? self::MODE_READ_ONLY));
-            $next['verify_ssl'] = ! empty($input['verify_ssl']);
-            $next['match_any_address'] = ! empty($input['match_any_address']);
-            $next['timeout'] = self::clampInt((int) ($input['timeout'] ?? 10), 2, 30);
-            $next['cache_ttl'] = self::clampInt((int) ($input['cache_ttl'] ?? 30), 0, 3600);
-            $next['default_range'] = self::clampInt((int) ($input['default_range'] ?? 3600), 300, 2592000);
-            $next['default_limit'] = self::clampInt((int) ($input['default_limit'] ?? 50), 10, 250);
-            $next['source_field'] = self::sanitizeField((string) ($input['source_field'] ?? 'source'));
-            $next['default_streams'] = trim((string) ($input['default_streams'] ?? ''));
-            $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
-            $next['show_builtin_filters'] = ! array_key_exists('show_builtin_filters', $input) || ! empty($input['show_builtin_filters']);
-            if (array_key_exists('custom_filters', $input) && is_array($input['custom_filters'])) {
-                $next['custom_filters'] = self::sanitizeCustomFilters($input['custom_filters']);
-            }
-
-            if (! empty($input['clear_token'])) {
-                unset($next['token_encrypted']);
-            } elseif (isset($input['token']) && trim((string) $input['token']) !== '') {
-                $next['token_encrypted'] = self::encryptToken(trim((string) $input['token']));
-            }
-
-            $plugin->settings = $next;
+            $plugin->settings = self::mergeSettings($existing, $input);
             $plugin->save();
             self::$memo = null;
 
@@ -237,7 +277,7 @@ final class SettingsStore
         return max($min, min($max, $value));
     }
 
-    private static function cfg(string $key, mixed $default): mixed
+    public static function cfg(string $key, mixed $default = null): mixed
     {
         if (function_exists('config')) {
             try {

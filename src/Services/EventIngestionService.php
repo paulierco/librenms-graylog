@@ -234,7 +234,7 @@ final class EventIngestionService
 
         $settings = SettingsStore::all();
         $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
-        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
 
         $devices = Device::query()
             ->where('disabled', 0)

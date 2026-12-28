@@ -211,7 +211,11 @@
                 var rows = data.rows || [];
                 var matchedDevs = data.matched_devices_count || 0;
                 var total = data.total || 0;
-                metaEl.textContent = 'Scope: ' + matchedDevs.toLocaleString() + ' authorized device(s) · ' + total.toLocaleString() + ' total matching messages';
+                var scopeMsg = 'Scope: ' + matchedDevs.toLocaleString() + ' authorized device(s) · ' + total.toLocaleString() + ' total matching messages';
+                if (data.truncated_scope) {
+                    scopeMsg += ' · WARNING: Scoped to first ' + (data.scoped_candidates || 150) + ' of ' + (data.total_candidates || 0) + ' source identifiers — narrow Location, OS, or Device Group for complete coverage.';
+                }
+                metaEl.textContent = scopeMsg;
 
                 if (data.deep_link && deepLink) {
                     deepLink.href = data.deep_link;

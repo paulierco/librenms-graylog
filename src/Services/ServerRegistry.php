@@ -25,7 +25,7 @@ final class ServerRegistry
      */
     public static function profiles(?string $rawJson = null): array
     {
-        $raw = $rawJson ?? trim((string) env('GRAYLOG_PLUGIN_SERVERS', ''));
+        $raw = $rawJson ?? trim((string) SettingsStore::cfg('graylog_plugin.servers', ''));
         if ($raw === '') {
             return [];
         }

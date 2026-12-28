@@ -14,9 +14,9 @@ use Illuminate\View\View;
 use LibreNMS\Enum\Severity;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
-use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
+use LibreNMS\Plugins\Graylog\Services\ServerRegistry;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Tabs\GraylogTab;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -56,9 +56,35 @@ final class GraylogDeviceController extends Controller
         abort_unless(PluginAuthorizer::canExportLogs($request->user()), 403, 'Log export permission required.');
 
         $format = strtolower((string) $request->query('format', 'csv'));
-        $maxRows = max(10, min(1000, (int) env('GRAYLOG_PLUGIN_MAX_EXPORT_ROWS', 250)));
-        $payload = $service->searchForDevice($device, $request);
-        $rows = array_slice((array) ($payload['rows'] ?? []), 0, $maxRows);
+        $maxRows = max(10, min(1000, (int) SettingsStore::cfg('graylog_plugin.max_export_rows', 250)));
+
+        // Fetch up to $maxRows across paginated 250-row chunks so exports respect max_export_rows.
+        $rows = [];
+        $payload = ['query' => '', 'total' => 0];
+        $maxPages = (int) ceil($maxRows / 250);
+        for ($page = 1; $page <= $maxPages; $page++) {
+            $pageLimit = min(250, $maxRows - count($rows));
+            if ($pageLimit <= 0) {
+                break;
+            }
+            $subReq = Request::create('/export', 'GET', array_merge($request->query(), [
+                'limit' => $pageLimit,
+                'page' => $page,
+            ]));
+            $subReq->setUserResolver(static fn () => $request->user());
+            $pagePayload = $service->searchForDevice($device, $subReq);
+            if ($page === 1) {
+                $payload = $pagePayload;
+            }
+            $batch = is_array($pagePayload['rows'] ?? null) ? $pagePayload['rows'] : [];
+            foreach ($batch as $r) {
+                $rows[] = $r;
+            }
+            if (count($batch) < $pageLimit) {
+                break;
+            }
+        }
+        $rows = array_slice($rows, 0, $maxRows);
 
         if ($format === 'json') {
             $safeRows = array_map(static function (array $row): array {
@@ -109,8 +135,14 @@ final class GraylogDeviceController extends Controller
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
         Gate::authorize('update', $device);
+        if (! PluginAuthorizer::isAdmin($request->user())) {
+            PluginAuthorizer::audit($request->user(), 'stream_rule.add', false, 'Forbidden: admin required', $device);
+            abort(403, 'Admin privileges required to modify Graylog stream rules.');
+        }
 
         if (! SettingsStore::isReadWrite()) {
+            PluginAuthorizer::audit($request->user(), 'stream_rule.add', false, 'Blocked in read_only mode', $device);
+
             return response()->json([
                 'ok' => false,
                 'error' => 'Graylog plugin is in read-only mode. Enable read-write mode in Settings first.',
@@ -124,7 +156,7 @@ final class GraylogDeviceController extends Controller
             'description' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $client = new GraylogClient();
+        $client = ServerRegistry::clientForDevice($device);
         $res = $client->createStreamRule(
             (string) $validated['stream_id'],
             (string) $validated['field'],
@@ -133,10 +165,13 @@ final class GraylogDeviceController extends Controller
             (string) ($validated['description'] ?? "LibreNMS device {$device->hostname}")
         );
 
-        if ($res['ok']) {
-            $user = $request->user()?->username ?? 'admin';
-            $this->logEvent($device, "[Graylog:{$user}] Added stream rule ({$validated['field']}={$validated['value']}) to stream {$validated['stream_id']}");
-        }
+        PluginAuthorizer::audit(
+            $request->user(),
+            'stream_rule.add',
+            (bool) ($res['ok'] ?? false),
+            "stream={$validated['stream_id']} {$validated['field']}={$validated['value']}".(! empty($res['error']) ? ' err='.$res['error'] : ''),
+            $device
+        );
 
         return response()->json($res, $res['ok'] ? 200 : 502);
     }

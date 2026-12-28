@@ -520,4 +520,72 @@ check(DeviceMatcher::validateUserQuery($deepNested)['ok'] === false, 'validateUs
 $tooManyOps = implode(' OR ', array_fill(0, 25, 'foo'));
 check(DeviceMatcher::validateUserQuery($tooManyOps)['ok'] === false, 'validateUserQuery rejects excessive boolean operator count (>20)');
 
+// 21. v1.2.2 Critical Security & Correctness Regression Tests (Claude review fixes)
+// 21a. Partial SettingsStore::mergeSettings must NEVER wipe url, verify_ssl, access_mode, or default_streams
+$existingSettings = [
+    'url' => 'https://graylog.corp.local:9000',
+    'verify_ssl' => true,
+    'access_mode' => 'read_write',
+    'default_streams' => 'streamA,streamB',
+    'source_field' => 'gl2_source_input',
+    'match_any_address' => false,
+    'device_map' => '{}',
+];
+$mergedPartial = SettingsStore::mergeSettings($existingSettings, ['device_map' => '{"42":"ro-core-01"}']);
+check(
+    $mergedPartial['url'] === 'https://graylog.corp.local:9000'
+        && $mergedPartial['verify_ssl'] === true
+        && $mergedPartial['access_mode'] === 'read_write'
+        && $mergedPartial['default_streams'] === 'streamA,streamB'
+        && $mergedPartial['source_field'] === 'gl2_source_input'
+        && $mergedPartial['device_map'] === '{"42":"ro-core-01"}',
+    'SettingsStore::mergeSettings preserves all omitted settings (never disables verify_ssl or wipes url)'
+);
+
+// 21b. Shared RFC1918/VRRP interface IPs & full hostname vs sysName collisions are dropped
+$sharedDevs = [
+    ['device_id' => 1, 'hostname' => 'fw-cust-a.corp.local', 'sysName' => 'fw-a', 'ip' => '10.1.0.1', 'extra_ips' => ['192.168.1.1', '2001:0db8:0000:0000:0000:0000:0000:0001']],
+    ['device_id' => 2, 'hostname' => 'fw-cust-b.corp.local', 'sysName' => 'fw-b', 'ip' => '10.2.0.1', 'extra_ips' => ['192.168.1.1']],
+    ['device_id' => 3, 'hostname' => 'core1', 'sysName' => 'core1', 'ip' => '10.3.0.1'],
+    ['device_id' => 4, 'hostname' => 'branch.corp.local', 'sysName' => 'core1', 'ip' => '10.4.0.1'],
+];
+$sharedAmbig = DeviceMatcher::detectAmbiguousAliases($sharedDevs);
+check(isset($sharedAmbig['192.168.1.1']), 'detectAmbiguousAliases flags shared interface IP 192.168.1.1');
+check(isset($sharedAmbig['core1']), 'detectAmbiguousAliases flags full hostname vs sysName collision (core1)');
+
+$fwAMatch = DeviceMatcher::matchDeviceArray($sharedDevs[0], [], true, $sharedAmbig);
+check(! in_array('192.168.1.1', $fwAMatch['candidates'], true), 'shared interface IP 192.168.1.1 is excluded from customer firewall candidates');
+check(in_array('2001:db8::1', $fwAMatch['candidates'], true), 'uncompressed IPv6 address is normalized to canonical compressed 2001:db8::1');
+
+// 21c. DB failure in ambiguity check (null) fails safely (suppresses short hostname, sysName, extra IPs)
+$failClosedMatch = DeviceMatcher::matchDeviceArray($sharedDevs[0], [], true, null);
+check(
+    $failClosedMatch['candidates'] === ['fw-cust-a.corp.local'],
+    'matchDeviceArray fails safely to FQDN-only when ambiguity lookup returns null'
+);
+
+// 21d. Strengthened AI redaction (Cisco secret 8/9, token: Bearer, pwd=, FortiGate psksecret ENC) + PatternAnalyzer never leaks secrets
+$hardSecrets = AiEvidenceService::redactSensitiveText('secret 9 $9$hash999 secret 8 $8$hash888 token: Bearer eyJSecretJWT pwd=hunter2 psksecret ENC FortiEncBlob');
+check(
+    ! str_contains($hardSecrets, 'hash999')
+        && ! str_contains($hardSecrets, 'hash888')
+        && ! str_contains($hardSecrets, 'eyJSecretJWT')
+        && ! str_contains($hardSecrets, 'hunter2')
+        && ! str_contains($hardSecrets, 'FortiEncBlob'),
+    'redactSensitiveText strips Cisco secret 8/9, token: Bearer, pwd=, and FortiGate psksecret ENC'
+);
+$redactedRows = AiEvidenceService::sanitizeRowsForEvidence([
+    ['source' => 'sw1', 'level' => 3, 'timestamp' => '2026-12-28T10:00:00Z', 'message' => 'auth failed password=hunter2'],
+    ['source' => 'sw2', 'level' => 3, 'timestamp' => '2026-12-28T10:01:00Z', 'message' => 'auth failed password=hunter2'],
+]);
+$safeAnoms = PatternAnalyzer::analyze($redactedRows, []);
+check(
+    count($safeAnoms) === 1 && ! str_contains($safeAnoms[0]['sample'], 'hunter2') && ! str_contains($safeAnoms[0]['template'], 'hunter2'),
+    'PatternAnalyzer receives redacted rows and never exposes password=hunter2 in sample or template'
+);
+
+// 21e. Lucene unquoted regex literal rejection without breaking up/down
+check(DeviceMatcher::validateUserQuery('/[(]/ ) OR (*')['ok'] === false, 'validateUserQuery rejects unquoted Lucene regex literal /[(]/');
+check(DeviceMatcher::validateUserQuery('(link OR interface OR up/down)')['ok'] === true, 'validateUserQuery still allows up/down inside built-in quick filter');
+
 echo "\nAll {$passed} unit assertions passed.\n";

@@ -28,7 +28,7 @@ final class CacheManager
         }
 
         try {
-            $preferred = trim((string) env('GRAYLOG_PLUGIN_CACHE_STORE', ''));
+            $preferred = trim((string) SettingsStore::cfg('graylog_plugin.cache_store', ''));
             if ($preferred !== '') {
                 return Cache::store($preferred);
             }
@@ -154,8 +154,8 @@ final class CacheManager
     public static function withConcurrencyLimit(string $pool, callable $fn, int $lockTtlSeconds = 30): array
     {
         $maxSlots = $pool === 'scheduled'
-            ? max(1, min(16, (int) env('GRAYLOG_PLUGIN_MAX_SCHEDULED_CONCURRENCY', 2)))
-            : max(1, min(64, (int) env('GRAYLOG_PLUGIN_MAX_INTERACTIVE_CONCURRENCY', 8)));
+            ? max(1, min(16, (int) SettingsStore::cfg('graylog_plugin.max_scheduled_concurrency', 2)))
+            : max(1, min(64, (int) SettingsStore::cfg('graylog_plugin.max_interactive_concurrency', 8)));
 
         $store = self::store();
         if ($store === null || ! method_exists($store, 'lock')) {

@@ -27,10 +27,10 @@
 .gl-field-btn:hover { opacity: 1; text-decoration: underline; }
 .gl-msg-cell { font-family: monospace; font-size: 12px; word-break: break-word; }
 .gl-sev-badge { display: inline-block; min-width: 68px; text-align: center; font-size: 11px; padding: 2px 6px; border-radius: 3px; color: #fff; }
-.gl-sev-err { background: #d9534f; }
-.gl-sev-warn { background: #f0ad4e; }
-.gl-sev-info { background: #5bc0de; }
-.gl-sev-debug { background: #777; }
+.gl-sev-err { background: #c9302c; }
+.gl-sev-warn { background: #b86b00; }
+.gl-sev-info { background: #0b6b8a; }
+.gl-sev-debug { background: #555555; }
 .gl-sub-badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px; border: 1px solid rgba(128,128,128,0.35); font-family: monospace; white-space: nowrap; }
 .gl-cnt-badge { display: inline-block; min-width: 30px; text-align: center; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 10px; background: #337ab7; color: #fff; }
 .gl-group-list { margin: 6px 0 0 0; padding-left: 18px; font-family: monospace; font-size: 11px; max-height: 200px; overflow-y: auto; }
@@ -89,8 +89,8 @@
                 <button type="button" class="btn btn-default gl-view-btn" data-view="timeline" title="Unified Incident Timeline: Graylog + LibreNMS Alerts + Eventlog">Timeline</button>
             </div>
 
-            <button type="button" id="gl-ai-btn" class="btn btn-default btn-xs" title="Read-only local AI / deterministic log investigation">
-                <i class="fa fa-magic" aria-hidden="true"></i> Investigate with AI
+            <button type="button" id="gl-ai-btn" class="btn btn-default btn-xs" title="Read-only local diagnosis across bounded, redacted logs &amp; timeline">
+                <i class="fa fa-stethoscope" aria-hidden="true"></i> {{ ! empty($hasLocalLlm) ? 'AI Investigation' : 'Quick Diagnosis' }}
             </button>
 
             <div style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
@@ -326,8 +326,8 @@
             </div>
         </div>
 
-        {{-- Optional Read-Write Control: Add Device Stream Rule --}}
-        @if ($isReadWrite && ! empty($streams))
+        {{-- Optional Read-Write Control: Add Device Stream Rule (Admin-only) --}}
+        @if ($isReadWrite && ! empty($isAdmin) && ! empty($streams))
             <div class="panel panel-warning" style="margin-top: 12px;">
                 <div class="panel-heading">
                     <strong><i class="fa fa-wrench" aria-hidden="true"></i> Read-Write Action: Route Device to Graylog Stream</strong>
@@ -763,8 +763,20 @@
             td.appendChild(buildFieldsGrid(row));
             detailTr.appendChild(td);
 
-            tr.addEventListener('click', function () {
-                detailTr.style.display = detailTr.style.display === 'none' ? '' : 'none';
+            tr.setAttribute('tabindex', '0');
+            tr.setAttribute('role', 'button');
+            tr.setAttribute('aria-expanded', 'false');
+            function toggleDetail() {
+                var open = detailTr.style.display === 'none';
+                detailTr.style.display = open ? '' : 'none';
+                tr.setAttribute('aria-expanded', open ? 'true' : 'false');
+            }
+            tr.addEventListener('click', toggleDetail);
+            tr.addEventListener('keydown', function (ev) {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    toggleDetail();
+                }
             });
 
             tbody.appendChild(tr);
@@ -800,8 +812,20 @@
             td.appendChild(buildFieldsGrid(row));
             detailTr.appendChild(td);
 
-            tr.addEventListener('click', function () {
-                detailTr.style.display = detailTr.style.display === 'none' ? '' : 'none';
+            tr.setAttribute('tabindex', '0');
+            tr.setAttribute('role', 'button');
+            tr.setAttribute('aria-expanded', 'false');
+            function toggleDetail() {
+                var open = detailTr.style.display === 'none';
+                detailTr.style.display = open ? '' : 'none';
+                tr.setAttribute('aria-expanded', open ? 'true' : 'false');
+            }
+            tr.addEventListener('click', toggleDetail);
+            tr.addEventListener('keydown', function (ev) {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    toggleDetail();
+                }
             });
 
             tbody.appendChild(tr);
@@ -1187,8 +1211,11 @@
 
     if (aiBtn && aiPanel) {
         aiBtn.addEventListener('click', function () {
-            aiPanel.style.display = '';
-            runAiInvestigation();
+            var isHidden = aiPanel.style.display === 'none';
+            aiPanel.style.display = isHidden ? '' : 'none';
+            if (isHidden && aiQ) {
+                aiQ.focus();
+            }
         });
     }
     if (aiClose && aiPanel) {

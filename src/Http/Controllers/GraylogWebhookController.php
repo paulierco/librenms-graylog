@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\EventIngestionService;
+use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 
 /**
  * Authenticated Graylog HTTP Notification webhook receiver.
@@ -23,7 +24,7 @@ final class GraylogWebhookController extends Controller
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
 
-        $expected = trim((string) env('GRAYLOG_PLUGIN_WEBHOOK_SECRET', ''));
+        $expected = trim((string) SettingsStore::cfg('graylog_plugin.webhook_secret', ''));
         if ($expected === '') {
             return response()->json(['ok' => false, 'error' => 'Webhook receiver is disabled (GRAYLOG_PLUGIN_WEBHOOK_SECRET not configured).'], 403);
         }

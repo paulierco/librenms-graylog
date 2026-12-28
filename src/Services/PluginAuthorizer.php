@@ -60,7 +60,7 @@ final class PluginAuthorizer
             return true;
         }
 
-        return filter_var(env('GRAYLOG_PLUGIN_ALLOW_NOC_EXPORT', true), FILTER_VALIDATE_BOOLEAN);
+        return filter_var(SettingsStore::cfg('graylog_plugin.allow_noc_export', true), FILTER_VALIDATE_BOOLEAN);
     }
 
     public static function canViewHealth(?User $user): bool

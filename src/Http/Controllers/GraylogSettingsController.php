@@ -22,7 +22,7 @@ final class GraylogSettingsController extends Controller
     public function show(Request $request): View
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
-        abort_unless(self::isAdmin($request), 403, 'Admin privileges required.');
+        abort_unless(PluginAuthorizer::isAdmin($request->user()), 403, 'Admin privileges required.');
 
         $settings = SettingsStore::all(true);
 
@@ -36,7 +36,7 @@ final class GraylogSettingsController extends Controller
     public function save(Request $request): RedirectResponse
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
-        abort_unless(self::isAdmin($request), 403, 'Admin privileges required.');
+        abort_unless(PluginAuthorizer::isAdmin($request->user()), 403, 'Admin privileges required.');
 
         $validated = $request->validate([
             'url' => ['nullable', 'url', 'max:512'],
@@ -114,17 +114,31 @@ final class GraylogSettingsController extends Controller
     public function testConnection(Request $request): JsonResponse
     {
         abort_unless(GraylogServiceProvider::isEnabled(), 404);
-        abort_unless(self::isAdmin($request), 403, 'Admin privileges required.');
+        abort_unless(PluginAuthorizer::isAdmin($request->user()), 403, 'Admin privileges required.');
 
         $saved = SettingsStore::all(true);
         $url = trim((string) $request->input('url', $saved['url'] ?? ''));
-        $token = trim((string) $request->input('token', ''));
+        $urlCheck = GraylogClient::validateApiUrl($url);
+        if (! $urlCheck['ok']) {
+            return response()->json(['ok' => false, 'error' => (string) $urlCheck['error']], 422);
+        }
+
+        $submittedToken = trim((string) $request->input('token', ''));
+        $token = $submittedToken;
         if ($token === '') {
+            // Never send the stored API token to a different server origin (prevents credential exfiltration).
+            $savedUrl = GraylogClient::normalizeBaseUrl((string) ($saved['url'] ?? ''));
+            if ($savedUrl !== '' && self::urlOrigin($urlCheck['url']) !== self::urlOrigin($savedUrl)) {
+                return response()->json([
+                    'ok' => false,
+                    'error' => 'Re-enter the Graylog API token when testing a different server URL.',
+                ], 422);
+            }
             $token = (string) ($saved['token'] ?? '');
         }
 
         $client = new GraylogClient([
-            'url' => $url,
+            'url' => $urlCheck['url'],
             'token' => $token,
             'access_mode' => (string) $request->input('access_mode', $saved['access_mode'] ?? SettingsStore::MODE_READ_ONLY),
             'verify_ssl' => $request->has('verify_ssl') ? $request->boolean('verify_ssl') : (bool) ($saved['verify_ssl'] ?? true),
@@ -136,25 +150,16 @@ final class GraylogSettingsController extends Controller
         return response()->json($result, $result['ok'] ? 200 : 422);
     }
 
-    private static function isAdmin(Request $request): bool
+    private static function urlOrigin(string $url): string
     {
-        $user = $request->user();
-        if ($user === null) {
-            return false;
+        $p = parse_url($url);
+        if (! is_array($p) || empty($p['host'])) {
+            return '';
         }
-        if (method_exists($user, 'hasRole') && $user->hasRole('admin')) {
-            return true;
-        }
-        if (method_exists($user, 'can') && $user->can('global-admin')) {
-            return true;
-        }
-        if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
-            return true;
-        }
-        if (method_exists($user, 'hasGlobalAdmin') && $user->hasGlobalAdmin()) {
-            return true;
-        }
+        $scheme = strtolower((string) ($p['scheme'] ?? 'http'));
+        $host = strtolower((string) $p['host']);
+        $port = isset($p['port']) ? (int) $p['port'] : ($scheme === 'https' ? 443 : 80);
 
-        return (int) ($user->level ?? 0) >= 10;
+        return "{$scheme}://{$host}:{$port}";
     }
 }

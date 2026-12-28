@@ -60,18 +60,30 @@ final class GraylogDataService
         $matchInfo = DeviceMatcher::matchDevice($device);
         $candidates = $matchInfo['candidates'];
         $sourceField = (string) ($settings['source_field'] ?? 'source');
-        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
         $deviceClause = DeviceMatcher::buildDeviceQuery($candidates, $sourceField, $matchAny);
+        $defaultStreams = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        $canViewGlobal = self::canViewGlobalFleet($request->user());
 
         $streams = [];
         $streamsError = null;
-        if ($api->isConfigured()) {
+        if ($api->isConfigured() && ($canViewGlobal || $defaultStreams !== [])) {
             $cacheTtl = (int) ($settings['cache_ttl'] ?? 30);
-            $fp = self::cacheFingerprint($api->baseUrl(), self::parseStreamList((string) ($settings['default_streams'] ?? '')), $sourceField);
+            $fp = self::cacheFingerprint($api->baseUrl(), $defaultStreams, $sourceField);
             $streamResult = $cacheTtl > 0
                 ? CacheManager::remember("{$fp}:streams", $cacheTtl, static fn (): array => $api->listStreams())
                 : $api->listStreams();
-            $streams = $streamResult['streams'] ?? [];
+            $allStreams = $streamResult['streams'] ?? [];
+            // Never expose global stream names outside default_streams to restricted users.
+            if (! $canViewGlobal && $defaultStreams !== []) {
+                $allowedSet = array_flip($defaultStreams);
+                $streams = array_values(array_filter(
+                    $allStreams,
+                    static fn (array $st): bool => isset($allowedSet[(string) ($st['id'] ?? '')])
+                ));
+            } else {
+                $streams = $allStreams;
+            }
             $streamsError = $streamResult['error'] ?? null;
         }
 
@@ -109,6 +121,8 @@ final class GraylogDataService
             'configured' => $api->isConfigured(),
             'accessMode' => (string) ($settings['access_mode'] ?? SettingsStore::MODE_READ_ONLY),
             'isReadWrite' => $api->isReadWrite(),
+            'isAdmin' => class_exists(PluginAuthorizer::class) && PluginAuthorizer::isAdmin($request->user()),
+            'hasLocalLlm' => trim((string) SettingsStore::cfg('graylog_plugin.ai_url', '')) !== '',
             'candidates' => $candidates,
             'matchMeta' => $matchInfo,
             'deviceClause' => $deviceClause,
@@ -161,7 +175,7 @@ final class GraylogDataService
         $matchInfo = DeviceMatcher::matchDevice($device);
         $candidates = $matchInfo['candidates'];
         $sourceField = (string) ($settings['source_field'] ?? 'source');
-        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
         $deviceClause = DeviceMatcher::buildDeviceQuery($candidates, $sourceField, $matchAny);
 
         // Fail closed: an unresolved device must never execute an unrestricted Graylog query.
@@ -272,11 +286,71 @@ final class GraylogDataService
         $offset = min(self::MAX_SEARCH_OFFSET, ($page - 1) * $limit);
 
         $streamParam = trim((string) $request->query('stream', ''));
-        $streams = $streamParam !== ''
-            ? [$streamParam]
-            : self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        $defaultStreams = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
+        // Enforce default_streams boundary: when default_streams is configured, ?stream= cannot escape it.
+        if ($streamParam !== '') {
+            if ($defaultStreams !== [] && ! in_array($streamParam, $defaultStreams, true)) {
+                return [
+                    'ok' => false,
+                    'error' => 'Requested stream is outside the configured allowed streams.',
+                    'rows' => [],
+                    'total' => 0,
+                    'histogram' => [],
+                    'subsystems' => [],
+                    'severity_totals' => ['error' => 0, 'warning' => 0, 'info' => 0, 'unknown' => 0, 'total' => 0],
+                    'query' => '',
+                    'deep_link' => '',
+                ];
+            }
+            $streams = [$streamParam];
+        } else {
+            $streams = $defaultStreams;
+        }
 
-        $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
+        $slot = class_exists(CacheManager::class)
+            ? CacheManager::withConcurrencyLimit('interactive', static function () use ($api, $composedQuery, $timerange, $limit, $offset, $streams, $range): array {
+                $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
+                $tsAgg = null;
+                $lvlAgg = null;
+                if ($result['error'] === null) {
+                    $tsAgg = ($timerange['type'] ?? '') === 'absolute'
+                        ? $api->aggregatePost($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000)
+                        : $api->aggregate($composedQuery, $range, ['timestamp', 'level'], ['count'], $streams, 2000);
+                    if ($tsAgg['error'] !== null) {
+                        $lvlAgg = ($timerange['type'] ?? '') === 'absolute'
+                            ? $api->aggregatePost($composedQuery, $timerange, ['level'], ['count'], $streams, 20)
+                            : $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
+                    }
+                }
+
+                return ['result' => $result, 'tsAgg' => $tsAgg, 'lvlAgg' => $lvlAgg];
+            }, 25)
+            : ['acquired' => true, 'result' => null];
+
+        if (! $slot['acquired']) {
+            return [
+                'ok' => false,
+                'error' => 'Graylog interactive query concurrency limit reached. Please retry in a few seconds.',
+                'rows' => [],
+                'total' => 0,
+                'histogram' => [],
+                'subsystems' => [],
+                'severity_totals' => ['error' => 0, 'warning' => 0, 'info' => 0, 'unknown' => 0, 'total' => 0],
+                'query' => $composedQuery,
+                'deep_link' => '',
+            ];
+        }
+
+        if (is_array($slot['result'])) {
+            $result = $slot['result']['result'];
+            $tsAgg = $slot['result']['tsAgg'];
+            $lvlAgg = $slot['result']['lvlAgg'];
+        } else {
+            $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
+            $tsAgg = null;
+            $lvlAgg = null;
+        }
+
         $subsystems = self::summarizeSubsystems($result['rows']);
 
         // Build full-window server-side histogram + severity totals independent of pagination.
@@ -285,9 +359,11 @@ final class GraylogDataService
         $histogramSource = 'server';
 
         if ($result['error'] === null) {
-            $tsAgg = ($timerange['type'] ?? '') === 'absolute'
-                ? $api->aggregatePost($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000)
-                : $api->aggregate($composedQuery, $range, ['timestamp', 'level'], ['count'], $streams, 2000);
+            if ($tsAgg === null) {
+                $tsAgg = ($timerange['type'] ?? '') === 'absolute'
+                    ? $api->aggregatePost($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000)
+                    : $api->aggregate($composedQuery, $range, ['timestamp', 'level'], ['count'], $streams, 2000);
+            }
 
             if ($tsAgg['error'] === null) {
                 $effRange = ! empty($tsAgg['effective_timerange'])
@@ -300,9 +376,11 @@ final class GraylogDataService
                 // Graceful fallback if server rejects 2-field timestamp+level aggregation.
                 $histogramSource = 'page_fallback';
                 $histogram = self::buildHistogramFromRows($result['rows'], $range);
-                $lvlAgg = ($timerange['type'] ?? '') === 'absolute'
-                    ? $api->aggregatePost($composedQuery, $timerange, ['level'], ['count'], $streams, 20)
-                    : $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
+                if ($lvlAgg === null) {
+                    $lvlAgg = ($timerange['type'] ?? '') === 'absolute'
+                        ? $api->aggregatePost($composedQuery, $timerange, ['level'], ['count'], $streams, 20)
+                        : $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
+                }
                 if ($lvlAgg['error'] === null && ! empty($lvlAgg['rows'])) {
                     $severityTotals = self::summarizeSeverityAggregate($lvlAgg['rows']);
                 }
@@ -400,7 +478,7 @@ final class GraylogDataService
         // Load authorized LibreNMS devices and resolve canonical source candidates (including discovered IPv4/IPv6 + duplicate alias suppression).
         $devices = $this->authorizedDevices($user);
         $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
-        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
 
         $bulkMatches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny);
         $deviceCandidates = [];
@@ -753,7 +831,11 @@ final class GraylogDataService
                     : 'anom:user:'.((int) ($user->user_id ?? $user->getKey() ?? 0)).":{$range}";
                 $anomRes = $fetch($anomKey, static fn (): array => $api->searchMessages($anomQuery, ['type' => 'relative', 'from' => $range], 150, 0, $streamsFilter));
                 if (empty($anomRes['error']) && ! empty($anomRes['rows'])) {
-                    $anomalies = PatternAnalyzer::analyze($anomRes['rows'], PatternAnalyzer::loadBaseline());
+                    // Always redact sensitive credentials/tokens before pattern fingerprinting or MCP exposure.
+                    $safeAnomRows = class_exists(AiEvidenceService::class)
+                        ? AiEvidenceService::sanitizeRowsForEvidence($anomRes['rows'], 150)
+                        : $anomRes['rows'];
+                    $anomalies = PatternAnalyzer::analyze($safeAnomRows, PatternAnalyzer::loadBaseline());
                 }
             }
         }
@@ -964,7 +1046,7 @@ final class GraylogDataService
         $sourceField = (string) ($settings['source_field'] ?? 'source');
         $streamsFilter = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
         $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
-        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
 
         $errors = [];
         $sourceCounts = [];
@@ -1049,6 +1131,32 @@ final class GraylogDataService
         $written = SourceInventoryStore::write($range, $sourceField, $sourceCounts, $errorCounts, $truncated, $storePath);
         if (! $written) {
             $errors[] = 'Failed to write source inventory file to '.($storePath ?? SourceInventoryStore::defaultPath());
+        }
+
+        // Update rolling PatternAnalyzer baseline (redacted) so First-seen and +X% spikes work.
+        if (class_exists(PatternAnalyzer::class)) {
+            $sampleRes = $api->searchMessages('level:<=4', ['type' => 'relative', 'from' => $range], 150, 0, $streamsFilter);
+            if (empty($sampleRes['error']) && ! empty($sampleRes['rows'])) {
+                $safeSample = class_exists(AiEvidenceService::class)
+                    ? AiEvidenceService::sanitizeRowsForEvidence($sampleRes['rows'], 150)
+                    : $sampleRes['rows'];
+                $prevBase = PatternAnalyzer::loadBaseline();
+                $curCounts = [];
+                foreach ($safeSample as $row) {
+                    $tpl = PatternAnalyzer::fingerprint((string) ($row['message'] ?? ''));
+                    if ($tpl === '') {
+                        continue;
+                    }
+                    $h = PatternAnalyzer::hash($tpl);
+                    $curCounts[$h] = ($curCounts[$h] ?? 0) + 1;
+                }
+                foreach ($curCounts as $h => $cnt) {
+                    $prevBase[$h] = isset($prevBase[$h])
+                        ? max(1, (int) round(($prevBase[$h] * 0.7) + ($cnt * 0.3)))
+                        : $cnt;
+                }
+                PatternAnalyzer::saveBaseline($prevBase);
+            }
         }
 
         return [
@@ -1650,7 +1758,7 @@ final class GraylogDataService
 
         $settings = SettingsStore::all();
         $sourceField = (string) ($settings['source_field'] ?? 'source');
-        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
         $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
         $streams = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
 
@@ -1738,13 +1846,34 @@ final class GraylogDataService
 
         $bulkMatches = DeviceMatcher::matchDevicesBulk($filteredDevices, $deviceMap, $matchAny);
         $sourceToDevice = [];
-        $allCandidates = [];
+        $perDeviceCands = [];
+        $maxCandDepth = 0;
         foreach ($filteredDevices as $dev) {
             $cands = $bulkMatches[(int) $dev->device_id]['candidates'] ?? [];
+            $perDeviceCands[] = ['device' => $dev, 'cands' => $cands];
+            if (count($cands) > $maxCandDepth) {
+                $maxCandDepth = count($cands);
+            }
             foreach ($cands as $c) {
                 $k = strtolower($c);
                 if (! isset($sourceToDevice[$k])) {
                     $sourceToDevice[$k] = $dev;
+                }
+            }
+        }
+
+        // Select candidates round-robin across devices so a single router with many IPs never starves other devices.
+        $allCandidates = [];
+        $seenCand = [];
+        for ($depth = 0; $depth < $maxCandDepth; $depth++) {
+            foreach ($perDeviceCands as $entry) {
+                if (! isset($entry['cands'][$depth])) {
+                    continue;
+                }
+                $c = $entry['cands'][$depth];
+                $k = strtolower($c);
+                if (! isset($seenCand[$k])) {
+                    $seenCand[$k] = true;
                     $allCandidates[] = $c;
                 }
             }
@@ -1752,6 +1881,7 @@ final class GraylogDataService
 
         $hasDeviceFilter = $locationId > 0 || $osFilter !== '' || $groupId > 0;
         $canViewGlobal = self::canViewGlobalFleet($user);
+        $truncatedScope = false;
 
         if (! $hasDeviceFilter && $canViewGlobal && count($allCandidates) > 150) {
             // Global admin with no device filter on large fleet: search '*' and correlate rows back to LibreNMS devices.
@@ -1765,6 +1895,7 @@ final class GraylogDataService
             $query = $parts !== [] ? implode(' AND ', $parts) : '*';
         } else {
             // Strictly scope to matching authorized devices (up to 150 candidates per Lucene clause).
+            $truncatedScope = count($allCandidates) > 150;
             $scopeCands = array_slice($allCandidates, 0, 150);
             $deviceClause = DeviceMatcher::buildDeviceQuery($scopeCands, $sourceField, $matchAny);
             if ($deviceClause === '') {
@@ -1774,6 +1905,7 @@ final class GraylogDataService
                     'rows' => [],
                     'total' => 0,
                     'matched_devices_count' => count($filteredDevices),
+                    'truncated_scope' => false,
                     'deep_link' => '',
                 ];
             }
@@ -1785,6 +1917,7 @@ final class GraylogDataService
                     'rows' => [],
                     'total' => 0,
                     'matched_devices_count' => count($filteredDevices),
+                    'truncated_scope' => false,
                     'deep_link' => '',
                 ];
             }
@@ -1809,6 +1942,9 @@ final class GraylogDataService
             'rows' => $enrichedRows,
             'total' => $res['total'],
             'matched_devices_count' => count($filteredDevices),
+            'truncated_scope' => $truncatedScope,
+            'scoped_candidates' => min(150, count($allCandidates)),
+            'total_candidates' => count($allCandidates),
             'page' => $page,
             'limit' => $limit,
             'query' => $query,
@@ -1826,18 +1962,19 @@ final class GraylogDataService
     public function deviceTimeline(Device $device, Request $request): array
     {
         $range = max(300, min(self::MAX_WINDOW_SECONDS, (int) $request->query('range', 3600)));
-        $sinceIso = gmdate('Y-m-d H:i:s', time() - $range);
+        // LibreNMS alert_log.time_logged and eventlog.datetime use local/app timezone, not forced UTC.
+        $sinceDb = date('Y-m-d H:i:s', time() - $range);
         $timeline = [];
         $counts = ['graylog' => 0, 'alert' => 0, 'eventlog' => 0];
         $error = null;
 
-        // 1. Graylog syslog messages (prioritize errors/warnings & normalized events, up to 100 rows)
-        $api = $this->api();
+        // 1. Graylog syslog messages (uses regional ServerRegistry client when configured)
+        $api = $this->api($device);
         if ($api->isConfigured()) {
             $settings = SettingsStore::all();
             $matchInfo = DeviceMatcher::matchDevice($device);
             $sourceField = (string) ($settings['source_field'] ?? 'source');
-            $matchAny = (bool) ($settings['match_any_address'] ?? true);
+            $matchAny = (bool) ($settings['match_any_address'] ?? false);
             $deviceClause = DeviceMatcher::buildDeviceQuery($matchInfo['candidates'], $sourceField, $matchAny);
             $streams = self::parseStreamList((string) ($settings['default_streams'] ?? ''));
 
@@ -1884,7 +2021,7 @@ final class GraylogDataService
                 $alerts = DB::table('alert_log')
                     ->leftJoin('alert_rules', 'alert_rules.id', '=', 'alert_log.rule_id')
                     ->where('alert_log.device_id', $device->device_id)
-                    ->where('alert_log.time_logged', '>=', $sinceIso)
+                    ->where('alert_log.time_logged', '>=', $sinceDb)
                     ->orderByDesc('alert_log.time_logged')
                     ->limit(50)
                     ->select(['alert_log.time_logged', 'alert_log.state', 'alert_rules.name', 'alert_rules.severity'])
@@ -1921,7 +2058,7 @@ final class GraylogDataService
             try {
                 $evLogs = DB::table('eventlog')
                     ->where('device_id', $device->device_id)
-                    ->where('datetime', '>=', $sinceIso)
+                    ->where('datetime', '>=', $sinceDb)
                     ->orderByDesc('datetime')
                     ->limit(80)
                     ->select(['datetime', 'type', 'severity', 'message'])

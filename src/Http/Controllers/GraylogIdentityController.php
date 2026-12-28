@@ -32,7 +32,7 @@ final class GraylogIdentityController extends Controller
 
         $settings = SettingsStore::all(true);
         $deviceMap = DeviceMatcher::parseDeviceMap((string) ($settings['device_map'] ?? '{}'));
-        $matchAny = (bool) ($settings['match_any_address'] ?? true);
+        $matchAny = (bool) ($settings['match_any_address'] ?? false);
 
         $devices = Device::query()
             ->where('disabled', 0)
@@ -137,6 +137,7 @@ final class GraylogIdentityController extends Controller
         if ($ok) {
             CacheManager::invalidateAll();
         }
+        PluginAuthorizer::audit($request->user(), 'identity.save', $ok, "device_id={$deviceId} sources=".($rawSources !== '' ? $rawSources : '(auto)'));
 
         return response()->json(['ok' => $ok, 'device_id' => $deviceId, 'mapped' => $map[$deviceId] ?? null]);
     }
@@ -157,7 +158,7 @@ final class GraylogIdentityController extends Controller
         }
 
         $sourceField = (string) SettingsStore::get('source_field', 'source');
-        $matchAny = (bool) SettingsStore::get('match_any_address', true);
+        $matchAny = (bool) SettingsStore::get('match_any_address', false);
         $clause = DeviceMatcher::buildDeviceQuery($parts, $sourceField, $matchAny);
         $res = $client->searchMessages($clause, ['type' => 'relative', 'from' => 3600], 1, 0);
 
@@ -246,8 +247,11 @@ final class GraylogIdentityController extends Controller
             fclose($fh);
         }
 
-        SettingsStore::save(['device_map' => json_encode($map, JSON_UNESCAPED_SLASHES) ?: '{}']);
-        CacheManager::invalidateAll();
+        $saved = SettingsStore::save(['device_map' => json_encode($map, JSON_UNESCAPED_SLASHES) ?: '{}']);
+        if ($saved) {
+            CacheManager::invalidateAll();
+        }
+        PluginAuthorizer::audit($request->user(), 'identity.import_csv', $saved, "imported={$imported}");
 
         return redirect()
             ->route('graylog_plugin.identity')
@@ -256,20 +260,6 @@ final class GraylogIdentityController extends Controller
 
     private static function isAdmin(Request $request): bool
     {
-        $user = $request->user();
-        if ($user === null) {
-            return false;
-        }
-        if (method_exists($user, 'hasRole') && $user->hasRole('admin')) {
-            return true;
-        }
-        if (method_exists($user, 'can') && $user->can('global-admin')) {
-            return true;
-        }
-        if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
-            return true;
-        }
-
-        return Gate::forUser($user)->allows('admin');
+        return PluginAuthorizer::canManageIdentity($request->user());
     }
 }

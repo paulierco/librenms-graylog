@@ -26,8 +26,8 @@ final class AiEvidenceService
 
     /** @var array<int, string> */
     private const SENSITIVE_FIELD_KEYS = [
-        'password', 'passwd', 'pass', 'secret', 'shared_secret', 'token', 'access_token',
-        'refresh_token', 'api_key', 'apikey', 'authorization', 'cookie', 'set_cookie',
+        'password', 'passwd', 'pass', 'pwd', 'secret', 'shared_secret', 'psksecret', 'token',
+        'access_token', 'refresh_token', 'api_key', 'apikey', 'authorization', 'cookie', 'set_cookie',
         'private_key', 'ssh_key', 'snmp_community', 'community', 'psk', 'pre_shared_key',
     ];
 
@@ -47,31 +47,38 @@ final class AiEvidenceService
     {
         $s = $text;
 
-        // Key-value secrets: password=..., secret: "...", token=..., community=...
+        // PEM private key markers
         $s = preg_replace(
-            '/\b(password|passwd|secret|shared[-_]?secret|token|api[-_]?key|psk|pre[-_]?shared[-_]?key|community|passphrase)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|\S+)/i',
-            '$1$2[REDACTED]',
+            '/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/',
+            '[REDACTED_PRIVATE_KEY]',
             $s
         ) ?? $s;
 
-        // Space-separated CLI secrets: "secret 5 $1$...", "password 7 0822455D", "community public"
-        $s = preg_replace(
-            '/\b(password|secret|snmp-server\s+community|community)\s+(?:[057]\s+)?\S+/i',
-            '$1 [REDACTED]',
-            $s
-        ) ?? $s;
-
-        // Authorization Bearer / Basic headers
+        // Authorization / Token Bearer or Basic headers (handles both "Authorization: Bearer ..." and "token: Bearer ...")
         $s = preg_replace(
             '/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/-]+=*/i',
             '$1 [REDACTED]',
             $s
         ) ?? $s;
 
-        // PEM private key markers
+        // FortiGate / vendor ENC secrets: "psksecret ENC ...", "password ENC ..."
         $s = preg_replace(
-            '/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/',
-            '[REDACTED_PRIVATE_KEY]',
+            '/\b(psksecret|password|passwd|secret|passphrase)\s+ENC\s+\S+/i',
+            '$1 [REDACTED]',
+            $s
+        ) ?? $s;
+
+        // Cisco IOS / NX-OS numbered secrets/passwords: "secret 9 $9$...", "secret 8 ...", "secret 5 $1$...", "password 7 ..."
+        $s = preg_replace(
+            '/\b(password|secret|snmp-server\s+community|community|psksecret)\s+(?:[0-9]\s+)?\S+/i',
+            '$1 [REDACTED]',
+            $s
+        ) ?? $s;
+
+        // Key-value secrets: password=..., pwd=..., secret: "...", token=..., community=...
+        $s = preg_replace(
+            '/\b(password|passwd|pwd|secret|shared[-_]?secret|psksecret|token|api[-_]?key|psk|pre[-_]?shared[-_]?key|community|passphrase)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|(?:Bearer|Basic)\s+\S+|\S+)/i',
+            '$1$2[REDACTED]',
             $s
         ) ?? $s;
 
@@ -146,7 +153,8 @@ final class AiEvidenceService
         $timelineRes = $this->data()->deviceTimeline($device, Request::create('/internal', 'GET', ['range' => $range]));
         $rawRows = is_array($search['rows'] ?? null) ? $search['rows'] : [];
         $sanitizedRows = self::sanitizeRowsForEvidence($rawRows, self::MAX_LOG_SAMPLES);
-        $anomalies = array_slice(PatternAnalyzer::analyze($rawRows, PatternAnalyzer::loadBaseline()), 0, self::MAX_ANOMALIES);
+        // Always feed already-redacted rows to PatternAnalyzer so sample/template never leak secrets.
+        $anomalies = array_slice(PatternAnalyzer::analyze($sanitizedRows, PatternAnalyzer::loadBaseline()), 0, self::MAX_ANOMALIES);
 
         $timeline = [];
         foreach (array_slice((array) ($timelineRes['events'] ?? []), 0, self::MAX_TIMELINE_ITEMS) as $ev) {
@@ -193,7 +201,7 @@ final class AiEvidenceService
     {
         $bundle = $this->buildDeviceEvidenceBundle($device, $rangeSeconds);
 
-        $aiUrl = trim((string) env('GRAYLOG_PLUGIN_AI_URL', ''));
+        $aiUrl = trim((string) SettingsStore::cfg('graylog_plugin.ai_url', ''));
         if ($aiUrl !== '') {
             $llmResult = $this->queryLocalLlm($aiUrl, $bundle, $question);
             if ($llmResult !== null) {
@@ -338,8 +346,8 @@ final class AiEvidenceService
      */
     private function queryLocalLlm(string $aiUrl, array $bundle, string $question): ?array
     {
-        $model = trim((string) env('GRAYLOG_PLUGIN_AI_MODEL', 'llama3.1'));
-        $apiKey = trim((string) env('GRAYLOG_PLUGIN_AI_KEY', ''));
+        $model = trim((string) SettingsStore::cfg('graylog_plugin.ai_model', 'llama3.1'));
+        $apiKey = trim((string) SettingsStore::cfg('graylog_plugin.ai_key', ''));
 
         $systemPrompt = implode("\n", [
             'You are a read-only network operations analyst.',
