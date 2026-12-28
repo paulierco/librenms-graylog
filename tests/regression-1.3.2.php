@@ -411,6 +411,116 @@ try {
         'Task 1 (.env token without .env URL): changing origin with only clear_token is rejected and saves nothing'
     );
 
+    // 1o (fix/env-token-switch): two-step bypass — save other URL + junk token, then same URL + clear_token=1 must NOT let .env token take over
+    $resetEnv('https://env-sw.example.test:9000', 'env-secret-sw');
+    SettingsStore::save(['url' => '', 'clear_token' => true]);
+    $resSwStep1 = $settingsCtrl->save($makeReq([
+        'url' => 'https://other.example.test:9000',
+        'token' => 'junk',
+    ]));
+    $errsSwStep1 = $resSwStep1->getSession()?->get('errors');
+    $afterSwStep1 = SettingsStore::all(true);
+    check132(
+        ($errsSwStep1 === null || ! $errsSwStep1->any())
+            && $afterSwStep1['url'] === 'https://other.example.test:9000'
+            && ! empty($afterSwStep1['has_db_token'])
+            && $afterSwStep1['token'] === 'junk',
+        'Task 1 (env-token-switch step 1): saving new URL with junk token is accepted and stores junk token'
+    );
+
+    app('session.store')->flush();
+    $resSwStep2 = $settingsCtrl->save($makeReq([
+        'url' => 'https://other.example.test:9000',
+        'token' => '',
+        'clear_token' => '1',
+    ]));
+    $errsSwStep2 = $resSwStep2->getSession()?->get('errors');
+    $msgSwStep2 = $errsSwStep2 !== null ? (string) $errsSwStep2->first('token') : '';
+    $afterSwStep2 = SettingsStore::all(true);
+    check132(
+        $errsSwStep2 !== null
+            && $errsSwStep2->has('token')
+            && str_contains($msgSwStep2, '.env')
+            && $afterSwStep2['url'] === 'https://other.example.test:9000'
+            && ! empty($afterSwStep2['has_db_token'])
+            && $afterSwStep2['token'] === 'junk',
+        'Task 1 (env-token-switch step 2): clearing DB token on non-.env URL is rejected and junk token stays in effect'
+    );
+
+    // 1p (fix/env-token-switch): .env token without .env URL, DB URL and DB token, clear_token=1 -> rejected and saves nothing
+    $resetEnv('', 'env-only-sw');
+    SettingsStore::save(['url' => 'https://db-sw.example.test:9000', 'token' => 'db-tok-sw']);
+    $resSwNoEnvUrl = $settingsCtrl->save($makeReq([
+        'url' => 'https://db-sw.example.test:9000',
+        'token' => '',
+        'clear_token' => '1',
+    ]));
+    $errsSwNoEnvUrl = $resSwNoEnvUrl->getSession()?->get('errors');
+    $msgSwNoEnvUrl = $errsSwNoEnvUrl !== null ? (string) $errsSwNoEnvUrl->first('token') : '';
+    $afterSwNoEnvUrl = SettingsStore::all(true);
+    check132(
+        $errsSwNoEnvUrl !== null
+            && $errsSwNoEnvUrl->has('token')
+            && str_contains($msgSwNoEnvUrl, '.env')
+            && $afterSwNoEnvUrl['url'] === 'https://db-sw.example.test:9000'
+            && ! empty($afterSwNoEnvUrl['has_db_token'])
+            && $afterSwNoEnvUrl['token'] === 'db-tok-sw',
+        'Task 1 (env-token-switch no .env URL): clear_token with DB URL+token and .env token is rejected and saves nothing'
+    );
+
+    // 1q (fix/env-token-switch): DB URL with same origin as .env URL, clear_token=1 -> accepted, .env token in effect
+    $resetEnv('https://env-same.example.test:9000', 'env-secret-same');
+    SettingsStore::save(['url' => 'https://env-same.example.test:9000/graylog', 'token' => 'db-tok-same']);
+    $resSwSameOrigin = $settingsCtrl->save($makeReq([
+        'url' => 'https://env-same.example.test:9000/graylog',
+        'token' => '',
+        'clear_token' => '1',
+    ]));
+    $errsSwSameOrigin = $resSwSameOrigin->getSession()?->get('errors');
+    $afterSwSameOrigin = SettingsStore::all(true);
+    check132(
+        ($errsSwSameOrigin === null || ! $errsSwSameOrigin->any())
+            && $afterSwSameOrigin['url'] === 'https://env-same.example.test:9000/graylog'
+            && empty($afterSwSameOrigin['has_db_token'])
+            && $afterSwSameOrigin['token'] === 'env-secret-same',
+        'Task 1 (env-token-switch same origin): clear_token on DB URL matching .env origin is accepted and .env token takes effect'
+    );
+
+    // 1r (fix/env-token-switch): url="" returning to full .env configuration -> still accepted
+    $resetEnv('https://env-ret.example.test:9000', 'env-secret-ret');
+    SettingsStore::save(['url' => 'https://other-ret.example.test:9000', 'token' => 'db-tok-ret']);
+    $resSwReturnEnv = $settingsCtrl->save($makeReq([
+        'url' => '',
+        'token' => '',
+    ]));
+    $errsSwReturnEnv = $resSwReturnEnv->getSession()?->get('errors');
+    $afterSwReturnEnv = SettingsStore::all(true);
+    check132(
+        ($errsSwReturnEnv === null || ! $errsSwReturnEnv->any())
+            && $afterSwReturnEnv['url'] === 'https://env-ret.example.test:9000'
+            && empty($afterSwReturnEnv['has_db_token'])
+            && $afterSwReturnEnv['token'] === 'env-secret-ret',
+        'Task 1 (env-token-switch return to .env): saving empty URL returns to full .env config and removes DB token'
+    );
+
+    // 1s (fix/env-token-switch): clear_token with no .env token -> still accepted
+    $resetEnv('', '');
+    SettingsStore::save(['url' => 'https://db-noenv.example.test:9000', 'token' => 'db-tok-noenv']);
+    $resSwNoEnvTok = $settingsCtrl->save($makeReq([
+        'url' => 'https://db-noenv.example.test:9000',
+        'token' => '',
+        'clear_token' => '1',
+    ]));
+    $errsSwNoEnvTok = $resSwNoEnvTok->getSession()?->get('errors');
+    $afterSwNoEnvTok = SettingsStore::all(true);
+    check132(
+        ($errsSwNoEnvTok === null || ! $errsSwNoEnvTok->any())
+            && $afterSwNoEnvTok['url'] === 'https://db-noenv.example.test:9000'
+            && empty($afterSwNoEnvTok['has_db_token'])
+            && $afterSwNoEnvTok['token'] === '',
+        'Task 1 (env-token-switch no .env token): clear_token with no .env token is accepted and removes DB token'
+    );
+
     // =========================================================================
     // TASK 2: Genuinely silent devices with duplicate short name vs active ambiguous source
     // =========================================================================

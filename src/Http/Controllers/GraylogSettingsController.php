@@ -112,6 +112,20 @@ final class GraylogSettingsController extends Controller
             return back()->withInput()->withErrors(['token' => $errorMsg]);
         }
 
+        // Prevent clearing a DB token from handing over the .env token to a non-.env server (or when no .env URL is set).
+        $envTokenTakeoverDisallowed = $hasDbTokenBefore
+            && $effectiveTokenSourceAfter === 'env'
+            && $nextEffectiveUrl !== ''
+            && ($envUrl === '' || self::urlOrigin($nextEffectiveUrl) !== self::urlOrigin($envUrl));
+
+        if ($envTokenTakeoverDisallowed) {
+            PluginAuthorizer::audit($request->user(), 'settings.save', false, 'Rejected .env token takeover for non-.env server origin');
+
+            return back()->withInput()->withErrors([
+                'token' => 'The .env token (GRAYLOG_PLUGIN_TOKEN) can only take over for the .env server. Supply a new token or use the .env server URL.',
+            ]);
+        }
+
         $rawMap = trim((string) ($validated['device_map'] ?? '{}')) ?: '{}';
         $mapValidation = DeviceMatcher::validateDeviceMapJson($rawMap);
         if (! $mapValidation['ok']) {
