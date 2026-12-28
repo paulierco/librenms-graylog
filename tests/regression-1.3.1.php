@@ -62,6 +62,9 @@ $kernel->bootstrap();
 $pluginConfig = require __DIR__.'/../config/graylog_plugin.php';
 $app['config']->set('graylog_plugin', $pluginConfig);
 $app['view']->addNamespace('graylog_plugin', __DIR__.'/../resources/views');
+if ($app['router']->getRoutes() instanceof \Illuminate\Routing\CompiledRouteCollection) {
+    $app['router']->setRoutes(new \Illuminate\Routing\RouteCollection());
+}
 require __DIR__.'/../routes/web.php';
 $app['router']->getRoutes()->refreshNameLookups();
 $app['url']->setRoutes($app['router']->getRoutes());
