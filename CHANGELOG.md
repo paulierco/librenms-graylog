@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 - 2026-12-28
 
-- New look, matching the Semaphore plugin: coloured severity stripes, softer badges, clearer summary cards and empty states.
+- New look, matching the Semaphore plugin: shared stylesheet (`hooks/styles.blade.php`), coloured severity stripes, softer badges, clearer summary cards and empty states.
 - Fixed dark mode for the More menu, alerts, code chips and form fields.
+- Rewrote `README.md` for concise onboarding and moved detailed `.env`, alert, and AI configuration reference into `docs/configuration.md`.
 
 ## 1.3.2 - 2026-12-28
 
