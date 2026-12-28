@@ -161,9 +161,12 @@
                 <div class="checkbox" style="margin-bottom: 14px;">
                     <label>
                         <input type="checkbox" name="match_any_address" value="1"
-                               {{ old('match_any_address', $settings['match_any_address'] ?? true) ? 'checked' : '' }}>
+                               {{ old('match_any_address', $settings['match_any_address'] ?? false) ? 'checked' : '' }}>
                         Match any discovered device IPv4/IPv6 address and <code>gl2_remote_ip</code>
                     </label>
+                    <p class="help-block" style="margin-top: 4px; margin-bottom: 0;">
+                        <strong>Warning:</strong> If a syslog relay is monitored in LibreNMS, enabling this option can expose relayed logs from other devices to anyone who can view the relay device. Leave disabled unless required.
+                    </p>
                 </div>
 
                 <div class="form-group">

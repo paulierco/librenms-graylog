@@ -152,7 +152,11 @@ final class TimelineService
                     $ts = strtotime((string) $ev->datetime) ?: 0;
                     $type = (string) ($ev->type ?? 'system');
                     $evSev = (int) ($ev->severity ?? 1);
-                    $sev = $evSev >= 4 ? 'danger' : ($evSev === 3 ? 'warning' : 'info');
+                    $sev = match ($evSev) {
+                        5 => 'danger',
+                        4 => 'warning',
+                        default => 'info',
+                    };
                     $srcLabel = match (strtolower($type)) {
                         'oxidized' => 'Oxidized',
                         'interface' => 'LibreNMS Interface',

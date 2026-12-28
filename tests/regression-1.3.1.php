@@ -981,6 +981,42 @@ try {
     } finally {
         $app['config']->set('graylog_plugin.servers', '');
     }
+
+    // =========================================================================
+    // TASK 8: Small fixes (Timeline severity, "is" redaction, settings Blade default)
+    // =========================================================================
+
+    // 8a. TimelineService LibreNMS eventlog severity: 5=danger, 4=warning, 3/other=info
+    $nowLocal = date('Y-m-d H:i:s');
+    DB::table('eventlog')->insert([
+        ['device_id' => $expDev->device_id, 'datetime' => $nowLocal, 'type' => 'system', 'severity' => 5, 'message' => 'T8_SEV_ERROR_5', 'username' => ''],
+        ['device_id' => $expDev->device_id, 'datetime' => $nowLocal, 'type' => 'system', 'severity' => 4, 'message' => 'T8_SEV_WARN_4', 'username' => ''],
+        ['device_id' => $expDev->device_id, 'datetime' => $nowLocal, 'type' => 'system', 'severity' => 3, 'message' => 'T8_SEV_NOTICE_3', 'username' => ''],
+    ]);
+    $tl8 = $dataSvc->deviceTimeline($expDev, Request::create('/timeline', 'GET', ['range' => 3600]));
+    $sevByMsg = [];
+    foreach ($tl8['events'] as $ev) {
+        $sevByMsg[(string) ($ev['message'] ?? '')] = (string) ($ev['severity'] ?? '');
+    }
+    regCheck(($sevByMsg['T8_SEV_ERROR_5'] ?? '') === 'danger', 'Task 8a: LibreNMS eventlog severity 5 maps to danger');
+    regCheck(($sevByMsg['T8_SEV_WARN_4'] ?? '') === 'warning', 'Task 8a: LibreNMS eventlog severity 4 maps to warning');
+    regCheck(($sevByMsg['T8_SEV_NOTICE_3'] ?? '') === 'info', 'Task 8a: LibreNMS eventlog severity 3 (Notice) maps to info');
+
+    // 8b. Redaction: "password is hunter2", "passphrase is ...", "secret is ..."
+    $r8 = AiEvidenceService::redactSensitiveText('User login failed: password is hunter2; passphrase is myPass99; secret is s3cr3tVal');
+    regCheck(
+        ! str_contains($r8, 'hunter2') && ! str_contains($r8, 'myPass99') && ! str_contains($r8, 's3cr3tVal'),
+        'Task 8b: redactSensitiveText strips password/passphrase/secret "is <value>" forms'
+    );
+
+    // 8c. settings/index.blade.php match_any_address fallback is false + relay warning present
+    $settingsBladeSrc = (string) file_get_contents(__DIR__.'/../resources/views/settings/index.blade.php');
+    regCheck(
+        str_contains($settingsBladeSrc, "\$settings['match_any_address'] ?? false")
+            && ! str_contains($settingsBladeSrc, "\$settings['match_any_address'] ?? true")
+            && stripos($settingsBladeSrc, 'relay') !== false,
+        'Task 8c: settings view defaults match_any_address to false and warns about syslog relay exposure'
+    );
 } catch (\Throwable $e) {
     DB::rollBack();
     fwrite(STDERR, "UNCAUGHT ERROR: ".get_class($e).': '.$e->getMessage()." at {$e->getFile()}:{$e->getLine()}\n");

@@ -68,6 +68,13 @@ final class AiEvidenceService
             $s
         ) ?? $s;
 
+        // Natural-language forms: "password is hunter2", "passphrase is ...", "secret is ..." (must run before space-separated rule)
+        $s = preg_replace(
+            '/\b(password|passphrase|secret)\s+is\s+(?:"[^"]*"|\'[^\']*\'|\S+)/i',
+            '$1 [REDACTED]',
+            $s
+        ) ?? $s;
+
         // Cisco IOS / NX-OS numbered secrets/passwords: "secret 9 $9$...", "secret 8 ...", "secret 5 $1$...", "password 7 ..."
         $s = preg_replace(
             '/\b(password|secret|snmp-server\s+community|community|psksecret)\s+(?:[0-9]\s+)?\S+/i',
