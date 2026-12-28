@@ -61,6 +61,8 @@ $kernel->bootstrap();
 // Load plugin default config into Laravel config repository
 $pluginConfig = require __DIR__.'/../config/graylog_plugin.php';
 $app['config']->set('graylog_plugin', $pluginConfig);
+require __DIR__.'/../routes/web.php';
+$app['router']->getRoutes()->refreshNameLookups();
 
 use App\Models\Device;
 use App\Models\Location;
@@ -74,6 +76,7 @@ use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogMcpController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogSettingsController;
 use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\FleetAuditService;
@@ -662,6 +665,84 @@ try {
             @file_put_contents($defaultBasePath, $origBaseContent);
         }
     }
+
+    // =========================================================================
+    // TASK 5: GraylogSettingsController::save() refuses token reuse on origin change
+    // =========================================================================
+    $settingsCtrl = new GraylogSettingsController();
+    $makeSettingsReq = static function (array $overrides) use ($admin): Request {
+        $req = Request::create('/plugin/graylog/settings', 'POST', array_merge([
+            'url' => 'https://graylog-a.example.test:9000',
+            'public_url' => '',
+            'token' => '',
+            'access_mode' => 'read_only',
+            'verify_ssl' => '1',
+            'timeout' => 10,
+            'cache_ttl' => 30,
+            'default_range' => 3600,
+            'default_limit' => 50,
+            'source_field' => 'source',
+            'default_streams' => '',
+            'device_map' => '{}',
+            'show_builtin_filters' => '1',
+        ], $overrides));
+        $req->setUserResolver(static fn () => $admin);
+        $req->setLaravelSession(app('session.store'));
+
+        return $req;
+    };
+
+    $resetBaseSettings = static function (): void {
+        app('session.store')->flush();
+        SettingsStore::save([
+            'url' => 'https://graylog-a.example.test:9000',
+            'token' => 'orig-secret-token',
+            'access_mode' => 'read_only',
+            'verify_ssl' => true,
+        ]);
+    };
+
+    // 5a. Changed host without new token -> rejected, nothing saved
+    $resetBaseSettings();
+    $resHost = $settingsCtrl->save($makeSettingsReq(['url' => 'https://evil.example.test:9000']));
+    $errsHost = $resHost->getSession()?->get('errors');
+    regCheck($errsHost !== null && $errsHost->has('token'), 'Task 5: changed host without new token returns token validation error');
+    regCheck(SettingsStore::all(true)['url'] === 'https://graylog-a.example.test:9000', 'Task 5: changed host saves nothing');
+
+    // 5b. Changed port without new token -> rejected, nothing saved
+    $resetBaseSettings();
+    $resPort = $settingsCtrl->save($makeSettingsReq(['url' => 'https://graylog-a.example.test:9443']));
+    $errsPort = $resPort->getSession()?->get('errors');
+    regCheck($errsPort !== null && $errsPort->has('token'), 'Task 5: changed port without new token returns token validation error');
+    regCheck(SettingsStore::all(true)['url'] === 'https://graylog-a.example.test:9000', 'Task 5: changed port saves nothing');
+
+    // 5c. https -> http downgrade without new token -> rejected, nothing saved
+    $resetBaseSettings();
+    $resScheme = $settingsCtrl->save($makeSettingsReq(['url' => 'http://graylog-a.example.test:9000']));
+    $errsScheme = $resScheme->getSession()?->get('errors');
+    regCheck($errsScheme !== null && $errsScheme->has('token'), 'Task 5: https to http without new token returns token validation error');
+    regCheck(SettingsStore::all(true)['url'] === 'https://graylog-a.example.test:9000', 'Task 5: https to http saves nothing');
+
+    // 5d. Unchanged origin (path-only change) -> succeeds and preserves existing token
+    $resetBaseSettings();
+    $resPath = $settingsCtrl->save($makeSettingsReq(['url' => 'https://graylog-a.example.test:9000/graylog']));
+    $errsPath = $resPath->getSession()?->get('errors');
+    $afterPath = SettingsStore::all(true);
+    regCheck(($errsPath === null || ! $errsPath->any()) && $afterPath['url'] === 'https://graylog-a.example.test:9000/graylog' && $afterPath['token'] === 'orig-secret-token', 'Task 5: unchanged origin (path-only change) succeeds and keeps token');
+
+    // 5e. Changed origin with new token supplied -> succeeds and updates URL + token
+    $resetBaseSettings();
+    $resNewTok = $settingsCtrl->save($makeSettingsReq(['url' => 'https://graylog-b.example.test:9000', 'token' => 'new-secret-token']));
+    $errsNewTok = $resNewTok->getSession()?->get('errors');
+    $afterNewTok = SettingsStore::all(true);
+    regCheck(($errsNewTok === null || ! $errsNewTok->any()) && $afterNewTok['url'] === 'https://graylog-b.example.test:9000' && $afterNewTok['token'] === 'new-secret-token', 'Task 5: changed origin with new token succeeds');
+
+    // 5f. Changed origin with clear_token=1 -> succeeds, saves URL and clears stored token
+    $resetBaseSettings();
+    $resClear = $settingsCtrl->save($makeSettingsReq(['url' => 'https://graylog-c.example.test:9000', 'clear_token' => '1']));
+    $errsClear = $resClear->getSession()?->get('errors');
+    $afterClear = SettingsStore::all(true);
+    regCheck(($errsClear === null || ! $errsClear->any()) && $afterClear['url'] === 'https://graylog-c.example.test:9000' && empty($afterClear['has_db_token']), 'Task 5: changed origin with clear_token succeeds and clears token');
 } catch (\Throwable $e) {
     DB::rollBack();
     fwrite(STDERR, "UNCAUGHT ERROR: ".get_class($e).': '.$e->getMessage()." at {$e->getFile()}:{$e->getLine()}\n");
