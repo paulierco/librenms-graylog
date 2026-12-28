@@ -136,14 +136,19 @@ final class GraylogOverviewController extends Controller
         $field = trim((string) $request->input('field', (string) SettingsStore::get('source_field', 'source')));
         $value = trim((string) $request->input('value', ''));
 
-        if ($streamId === '' || $value === '' || ! preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $field)) {
+        if (
+            ! preg_match('/^[A-Za-z0-9_-]{8,64}$/', $streamId)
+            || ! preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $field)
+            || $value === ''
+            || mb_strlen($value, 'UTF-8') > 255
+        ) {
             PluginAuthorizer::audit($request->user(), 'stream.add_rule', false, "Invalid params stream={$streamId} field={$field}");
 
-            return response()->json(['ok' => false, 'error' => 'Valid stream_id, field, and value are required.'], 422);
+            return response()->json(['ok' => false, 'error' => 'Valid stream_id, field, and value (max 255 chars) are required.'], 422);
         }
 
         $client = new GraylogClient();
-        $res = $client->addExactStreamRule($streamId, $field, $value, 'Added via LibreNMS Graylog Overview');
+        $res = $client->createStreamRule($streamId, $field, $value, 1, 'Added via LibreNMS Graylog Overview');
         if ($res['ok']) {
             CacheManager::invalidateAll();
         }
