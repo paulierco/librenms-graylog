@@ -636,8 +636,13 @@ final class FleetAuditService
      *
      * @return array<string, mixed>
      */
-    public function syncSourceInventory(int $rangeSeconds = 3600, int $globalLimit = 5000, ?string $storePath = null): array
-    {
+    public function syncSourceInventory(
+        int $rangeSeconds = 3600,
+        int $globalLimit = 5000,
+        ?string $storePath = null,
+        ?string $baselinePath = null,
+        ?int $now = null
+    ): array {
         $api = $this->api();
         if (! $api->isConfigured()) {
             return [
@@ -734,31 +739,16 @@ final class FleetAuditService
             $errors[] = 'Failed to write source inventory file to '.($storePath ?? SourceInventoryStore::defaultPath());
         }
 
-        // Update rolling PatternAnalyzer baseline (redacted) so First-seen and +X% spikes work.
+        // Update rolling PatternAnalyzer baseline (redacted) preserving immutable first_seen timestamps.
         if (class_exists(PatternAnalyzer::class)) {
             $sampleRes = $api->searchMessages('level:<=4', ['type' => 'relative', 'from' => $range], 150, 0, $streamsFilter);
             if (empty($sampleRes['error']) && ! empty($sampleRes['rows'])) {
                 $safeSample = class_exists(AiEvidenceService::class)
                     ? AiEvidenceService::sanitizeRowsForEvidence($sampleRes['rows'], 150)
                     : $sampleRes['rows'];
-                $prevBase = PatternAnalyzer::loadBaseline(null, $range);
-                $curCounts = [];
-                foreach ($safeSample as $row) {
-                    $tpl = PatternAnalyzer::fingerprint((string) ($row['message'] ?? ''));
-                    if ($tpl === '') {
-                        continue;
-                    }
-                    $h = PatternAnalyzer::hash($tpl);
-                    $curCounts[$h] = ($curCounts[$h] ?? 0) + 1;
-                }
-                foreach ($curCounts as $h => $cnt) {
-                    $updated = isset($prevBase[$h])
-                        ? max(1, (int) round(($prevBase[$h] * 0.7) + ($cnt * 0.3)))
-                        : $cnt;
-                    unset($prevBase[$h]);
-                    $prevBase[$h] = $updated;
-                }
-                PatternAnalyzer::saveBaseline($prevBase, null, $range);
+                $prevBase = PatternAnalyzer::loadBaseline($baselinePath, $range, $now);
+                $nextBase = PatternAnalyzer::updateBaseline($safeSample, $prevBase, $now);
+                PatternAnalyzer::saveBaseline($nextBase, $baselinePath, $range, $now);
             }
         }
 

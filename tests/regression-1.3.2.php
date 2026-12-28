@@ -79,7 +79,9 @@ use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogSettingsController;
 use LibreNMS\Plugins\Graylog\Services\CacheManager;
+use LibreNMS\Plugins\Graylog\Services\FleetAuditService;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+use LibreNMS\Plugins\Graylog\Services\PatternAnalyzer;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Services\SourceInventoryStore;
 
@@ -458,6 +460,143 @@ try {
         'Task 2d: cached inventory with "sw1" classifies sw1.a.corp.test as mapping_ambiguous without leaking shadowSources'
     );
     @unlink(SourceInventoryStore::defaultPath());
+
+    // =========================================================================
+    // TASK 4: Pattern baseline 24h first_seen window (controlled clock)
+    // =========================================================================
+    $t0 = 1767000000;
+    $t4BasePath = $tmpDir.'/t4-baseline.json';
+    $t4InvPath = $tmpDir.'/t4-inventory.json';
+    $oldMsg = 'BGP peer 10.0.0.1 state changed to Established';
+    $newMsg = 'OPTICS DOM laser temperature critical on port 1/1/48';
+    $oldHash = PatternAnalyzer::hash(PatternAnalyzer::fingerprint($oldMsg));
+    $newHash = PatternAnalyzer::hash(PatternAnalyzer::fingerprint($newMsg));
+
+    $syncRows = [
+        ['2026-12-28T20:00:01.000Z', 'sw1.a.corp.test', 4, $oldMsg],
+        ['2026-12-28T20:00:02.000Z', 'sw1.b.corp.test', 4, $oldMsg],
+        ['2026-12-28T20:00:03.000Z', 'sw1.a.corp.test', 4, $oldMsg],
+    ];
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (\Illuminate\Http\Client\Request $req) use (&$syncRows) {
+        $url = $req->url();
+        if (str_contains($url, '/api/search/aggregate')) {
+            return Http::response([
+                'schema' => [['column_type' => 'grouping', 'field' => 'source'], ['column_type' => 'metric', 'name' => 'count']],
+                'datarows' => [['sw1.a.corp.test', 10]],
+            ], 200);
+        }
+        if (str_contains($url, '/api/search/messages')) {
+            return Http::response([
+                'schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']],
+                'datarows' => $syncRows,
+                'metadata' => ['total_results' => count($syncRows)],
+            ], 200);
+        }
+
+        return Http::response([], 200);
+    });
+
+    $fleetAudit = new FleetAuditService();
+
+    // 4a. Initial baseline creation via real syncSourceInventory(): existing patterns marked already known (NOT all First seen)
+    $fleetAudit->syncSourceInventory(3600, 500, $t4InvPath, $t4BasePath, $t0);
+    $initBase = PatternAnalyzer::loadBaseline($t4BasePath, 3600, $t0);
+    $initRows = [
+        ['source' => 'sw1.a.corp.test', 'level' => 4, 'timestamp' => '2026-12-28T20:00:01Z', 'message' => $oldMsg],
+        ['source' => 'sw1.b.corp.test', 'level' => 4, 'timestamp' => '2026-12-28T20:00:02Z', 'message' => $oldMsg],
+        ['source' => 'sw1.a.corp.test', 'level' => 4, 'timestamp' => '2026-12-28T20:00:03Z', 'message' => $oldMsg],
+    ];
+    $initAnoms = PatternAnalyzer::analyze($initRows, $initBase, [], $t0);
+    $oldAnomInit = null;
+    foreach ($initAnoms as $a) {
+        if ($a['hash'] === $oldHash) {
+            $oldAnomInit = $a;
+        }
+    }
+    check132(
+        isset($initBase[$oldHash]) && is_array($initBase[$oldHash]) && ($oldAnomInit === null || $oldAnomInit['is_new'] === false),
+        'Task 4 (initial baseline): patterns in initial baseline are marked already known, not First seen'
+    );
+
+    // 4b. New pattern arrives at T+10m (sync #1) and is synced again at T+20m (sync #2) -> still First seen, first_seen not overwritten!
+    $tSync1 = $t0 + 600;
+    $tSync2 = $t0 + 1200;
+    $syncRows[] = ['2026-12-28T20:10:01.000Z', 'sw1.a.corp.test', 3, $newMsg];
+    $syncRows[] = ['2026-12-28T20:10:02.000Z', 'sw1.a.corp.test', 3, $newMsg];
+    $fleetAudit->syncSourceInventory(3600, 500, $t4InvPath, $t4BasePath, $tSync1);
+    $fleetAudit->syncSourceInventory(3600, 500, $t4InvPath, $t4BasePath, $tSync2);
+
+    $afterTwoSyncs = PatternAnalyzer::loadBaseline($t4BasePath, 3600, $tSync2);
+    check132(
+        isset($afterTwoSyncs[$newHash]['first_seen']) && $afterTwoSyncs[$newHash]['first_seen'] === $tSync1,
+        'Task 4 (two syncs): first_seen is set once on first observation and never overwritten by later syncs'
+    );
+
+    $checkRows = [
+        ['source' => 'sw1.a.corp.test', 'level' => 3, 'timestamp' => '2026-12-28T20:20:01Z', 'message' => $newMsg],
+        ['source' => 'sw1.a.corp.test', 'level' => 3, 'timestamp' => '2026-12-28T20:20:02Z', 'message' => $newMsg],
+    ];
+    $anomsAt20m = PatternAnalyzer::analyze($checkRows, $afterTwoSyncs, [], $tSync2);
+    check132(
+        count($anomsAt20m) === 1 && $anomsAt20m[0]['hash'] === $newHash && $anomsAt20m[0]['is_new'] === true,
+        'Task 4 (two syncs): new pattern is still reported as First seen after two syncs (<24h)'
+    );
+
+    // 4c. After 25 hours -> NO LONGER First seen
+    $t25h = $tSync1 + (25 * 3600);
+    $anomsAt25h = PatternAnalyzer::analyze($checkRows, $afterTwoSyncs, [], $t25h);
+    $newAnom25h = null;
+    foreach ($anomsAt25h as $a) {
+        if ($a['hash'] === $newHash) {
+            $newAnom25h = $a;
+        }
+    }
+    check132(
+        $newAnom25h === null || $newAnom25h['is_new'] === false,
+        'Task 4 (25h elapsed): pattern is no longer First seen after 25 hours'
+    );
+
+    // 4d. Conversion from v1.3.1 format (plain integer counts without first_seen)
+    $v131Path = $tmpDir.'/v131-baseline.json';
+    file_put_contents($v131Path, json_encode([
+        'updated_at' => $t0,
+        'range' => 3600,
+        'patterns' => [$oldHash => 5, '123456789012' => 9],
+    ]));
+    $converted = PatternAnalyzer::loadBaseline($v131Path, 3600, $t0);
+    $convAnoms = PatternAnalyzer::analyze($initRows, $converted, [], $t0);
+    $convOld = null;
+    foreach ($convAnoms as $a) {
+        if ($a['hash'] === $oldHash) {
+            $convOld = $a;
+        }
+    }
+    check132(
+        isset($converted[$oldHash]['count']) && $converted[$oldHash]['count'] === 5
+            && isset($converted['123456789012']['count']) && $converted['123456789012']['count'] === 9
+            && ($convOld === null || $convOld['is_new'] === false),
+        'Task 4 (v1.3.1 conversion): legacy integer baseline converts cleanly as already known and preserves numeric hash key'
+    );
+
+    // 4e. 2000 most recently seen + numeric hash keys + range matching
+    $t4BigPath = $tmpDir.'/t4-big-baseline.json';
+    $bigBase = [];
+    for ($i = 0; $i < 2050; $i++) {
+        $k = $i === 2049 ? '987654321098' : sprintf('k%011x', $i);
+        $bigBase[$k] = ['count' => $i + 1, 'first_seen' => $t0];
+    }
+    PatternAnalyzer::saveBaseline($bigBase, $t4BigPath, 3600, $t0);
+    $reloadedBig = PatternAnalyzer::loadBaseline($t4BigPath, 3600, $t0);
+    check132(
+        count($reloadedBig) === 2000
+            && ! isset($reloadedBig['k00000000000'])
+            && isset($reloadedBig['987654321098'])
+            && $reloadedBig['987654321098']['count'] === 2050
+            && $reloadedBig['987654321098']['first_seen'] === $t0
+            && PatternAnalyzer::loadBaseline($t4BigPath, 86400, $t0) === [],
+        'Task 4 (LRU 2000 + numeric key + range): keeps 2000 newest entries, preserves numeric key and first_seen, enforces range'
+    );
 } catch (\Throwable $e) {
     fwrite(STDERR, $e->getMessage()."\n");
     $exitCode = 1;

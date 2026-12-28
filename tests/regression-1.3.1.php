@@ -545,7 +545,7 @@ try {
         $loadedDiff = PatternAnalyzer::loadBaseline($tmpBasePath, 86400);
         regCheck(count($loadedSame) === 2000, 'Task 4c: saveBaseline trims to 2000 entries');
         regCheck(! isset($loadedSame['p00000000000']), 'Task 4c: oldest pattern evicted');
-        regCheck(isset($loadedSame['123456789012']) && $loadedSame['123456789012'] === 2050, 'Task 4c: newest fully-numeric hash key preserved intact');
+        regCheck(isset($loadedSame['123456789012']) && ($loadedSame['123456789012']['count'] ?? null) === 2050, 'Task 4c: newest fully-numeric hash key preserved intact');
         regCheck($loadedDiff === [], 'Task 4b: loadBaseline returns [] when stored range does not match requested range');
     } finally {
         @unlink($tmpBasePath);
