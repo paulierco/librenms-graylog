@@ -69,26 +69,35 @@ final class GraylogSettingsController extends Controller
             $normalizedNewUrl = $urlCheck['url'];
         }
 
-        // Prevent reusing an existing DB/.env API token when changing the server origin (scheme, host, or port).
+        // Compare effective URL (DB value, or .env fallback when DB value is empty) before and after save.
         $existing = SettingsStore::all(true);
-        $savedUrl = GraylogClient::normalizeBaseUrl((string) ($existing['url'] ?? ''));
-        $hasStoredToken = trim((string) ($existing['token'] ?? '')) !== '';
+        $envUrl = GraylogClient::normalizeBaseUrl((string) SettingsStore::cfg('graylog_plugin.url', ''));
+        $envToken = trim((string) SettingsStore::cfg('graylog_plugin.token', ''));
+        $prevEffectiveUrl = GraylogClient::normalizeBaseUrl((string) ($existing['url'] ?? ''));
+        $nextEffectiveUrl = $normalizedNewUrl !== '' ? $normalizedNewUrl : $envUrl;
+
+        $hasDbTokenBefore = ! empty($existing['has_db_token']);
+        $hasEnvToken = $envToken !== '';
+        $hasAnyTokenBefore = $hasDbTokenBefore || $hasEnvToken;
         $submittedToken = trim((string) ($validated['token'] ?? ''));
         $clearToken = $request->boolean('clear_token');
+        // Saving an empty URL must also remove any DB token so it is never reused or sent to a .env URL.
+        $effectiveClearToken = $clearToken || $normalizedNewUrl === '';
 
-        if (
-            $savedUrl !== ''
-            && $normalizedNewUrl !== ''
-            && self::urlOrigin($normalizedNewUrl) !== self::urlOrigin($savedUrl)
-            && $hasStoredToken
-            && $submittedToken === ''
-            && ! $clearToken
-        ) {
+        $originChanged = $nextEffectiveUrl !== '' && (
+            ($prevEffectiveUrl === '' && $hasAnyTokenBefore)
+            || ($prevEffectiveUrl !== '' && self::urlOrigin($nextEffectiveUrl) !== self::urlOrigin($prevEffectiveUrl))
+        );
+        $tokenRemainsAfterSave = ($hasDbTokenBefore && ! $effectiveClearToken) || $hasEnvToken;
+
+        if ($originChanged && $submittedToken === '' && $tokenRemainsAfterSave) {
             PluginAuthorizer::audit($request->user(), 'settings.save', false, 'Rejected URL origin change without new token');
 
-            return back()->withInput()->withErrors([
-                'token' => 'A new Graylog API token is required (or check Clear stored token) when changing the server URL origin.',
-            ]);
+            $errorMsg = $hasEnvToken
+                ? 'The Graylog API token is set in .env (GRAYLOG_PLUGIN_TOKEN) and cannot be cleared from the UI. Supply a new token or update .env when changing the server URL origin.'
+                : 'A new Graylog API token is required (or check Clear stored token) when changing the server URL origin.';
+
+            return back()->withInput()->withErrors(['token' => $errorMsg]);
         }
 
         $rawMap = trim((string) ($validated['device_map'] ?? '{}')) ?: '{}';
@@ -102,8 +111,8 @@ final class GraylogSettingsController extends Controller
         $saved = SettingsStore::save([
             'url' => (string) ($validated['url'] ?? ''),
             'public_url' => (string) ($validated['public_url'] ?? ''),
-            'token' => (string) ($validated['token'] ?? ''),
-            'clear_token' => $request->boolean('clear_token'),
+            'token' => $effectiveClearToken ? '' : $submittedToken,
+            'clear_token' => $effectiveClearToken,
             'access_mode' => (string) $validated['access_mode'],
             'verify_ssl' => $request->boolean('verify_ssl'),
             'match_any_address' => $request->boolean('match_any_address'),
@@ -150,12 +159,12 @@ final class GraylogSettingsController extends Controller
         $submittedToken = trim((string) $request->input('token', ''));
         $token = $submittedToken;
         if ($token === '') {
-            // Never send the stored API token to a different server origin (prevents credential exfiltration).
+            // Never send a stored API token when the saved URL is empty or when testing a different server origin.
             $savedUrl = GraylogClient::normalizeBaseUrl((string) ($saved['url'] ?? ''));
-            if ($savedUrl !== '' && self::urlOrigin($urlCheck['url']) !== self::urlOrigin($savedUrl)) {
+            if ($savedUrl === '' || self::urlOrigin($urlCheck['url']) !== self::urlOrigin($savedUrl)) {
                 return response()->json([
                     'ok' => false,
-                    'error' => 'Re-enter the Graylog API token when testing a different server URL.',
+                    'error' => 'Re-enter the Graylog API token when testing a new or different server URL.',
                 ], 422);
             }
             $token = (string) ($saved['token'] ?? '');
