@@ -1,6 +1,6 @@
 {
     "name": "community/librenms-graylog",
-    "description": "Native LibreNMS plugin for Graylog 7.x log investigation, structured field inspection, severity histograms, fleet silent-logger audits, and configurable read-only/read-write controls.",
+    "description": "Search and view Graylog logs inside LibreNMS, matched to each device.",
     "type": "library",
     "license": "MIT",
     "require": {
