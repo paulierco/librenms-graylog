@@ -67,6 +67,9 @@ require __DIR__.'/../routes/web.php';
 $app['router']->getRoutes()->refreshNameLookups();
 $app['url']->setRoutes($app['router']->getRoutes());
 
+use App\Facades\Permissions;
+use App\Models\Device;
+use App\Models\DeviceGroup;
 use App\Models\Plugin;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -75,7 +78,10 @@ use Illuminate\Support\Facades\Http;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogSettingsController;
+use LibreNMS\Plugins\Graylog\Services\CacheManager;
+use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
+use LibreNMS\Plugins\Graylog\Services\SourceInventoryStore;
 
 final class RegressionAssertionException extends RuntimeException
 {
@@ -130,7 +136,13 @@ function enable132Plugin(): void
 }
 
 $tmpDir = sys_get_temp_dir().'/librenms-graylog-test-132-'.bin2hex(random_bytes(4));
-@mkdir($tmpDir, 0775, true);
+$tmpStorage = $tmpDir.'/storage';
+@mkdir($tmpStorage.'/app/graylog-plugin', 0775, true);
+@mkdir($tmpStorage.'/framework/views', 0775, true);
+@mkdir($tmpStorage.'/framework/cache', 0775, true);
+@mkdir($tmpStorage.'/logs', 0775, true);
+$origStoragePath = $app->storagePath();
+$app->useStoragePath($tmpStorage);
 $origConfig = $app['config']->get('graylog_plugin');
 
 $exitCode = 0;
@@ -291,17 +303,178 @@ try {
         $tcRes->getStatusCode() === 422 && ! $httpCalled,
         'Task 1: testConnection with empty saved URL refuses to send stored token (returns 422, 0 HTTP calls)'
     );
+
+    // =========================================================================
+    // TASK 2: Genuinely silent devices with duplicate short name vs active ambiguous source
+    // =========================================================================
+    $resetEnv('', '');
+    $t2LocName = 'Gl132Site_'.bin2hex(random_bytes(3));
+    $t2LocId = DB::table('locations')->insertGetId(['location' => $t2LocName, 'timestamp' => gmdate('Y-m-d H:i:s')]);
+
+    $sw1a = new Device();
+    $sw1a->hostname = 'sw1.a.corp.test';
+    $sw1a->sysName = 'sw1.a.corp.test';
+    $sw1a->ip = '10.253.1.1';
+    $sw1a->status = 1;
+    $sw1a->status_reason = '';
+    $sw1a->disabled = 0;
+    $sw1a->os = 'ios';
+    $sw1a->location_id = $t2LocId;
+    $sw1a->save();
+
+    $sw1b = new Device();
+    $sw1b->hostname = 'sw1.b.corp.test';
+    $sw1b->sysName = 'sw1.b.corp.test';
+    $sw1b->ip = '10.253.1.2';
+    $sw1b->status = 1;
+    $sw1b->status_reason = '';
+    $sw1b->disabled = 0;
+    $sw1b->os = 'ios';
+    $sw1b->location_id = $t2LocId;
+    $sw1b->save();
+
+    // Grant restricted user access ONLY to sw1.a.corp.test
+    $t2Grp = new DeviceGroup();
+    $t2Grp->name = 'gl132_t2_grp_'.bin2hex(random_bytes(3));
+    $t2Grp->type = 'static';
+    $t2Grp->save();
+    DB::table('device_group_device')->insert(['device_group_id' => $t2Grp->id, 'device_id' => $sw1a->device_id]);
+    DB::table('devices_group_perms')->insert(['user_id' => $restricted->user_id, 'device_group_id' => $t2Grp->id]);
+    Permissions::invalidateCache();
+
+    SettingsStore::save([
+        'url' => 'https://graylog.example.test:9000',
+        'token' => 'test-secret-token',
+        'access_mode' => SettingsStore::MODE_READ_ONLY,
+        'source_field' => 'source',
+        'match_any_address' => false,
+        'default_streams' => '',
+        'device_map' => '{}',
+        'cache_ttl' => 0,
+    ]);
+    CacheManager::invalidateAll();
+
+    $dataSvc = new GraylogDataService();
+    $fakeAggSources = [];
+    $capturedAggQueries = [];
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (\Illuminate\Http\Client\Request $req) use (&$fakeAggSources, &$capturedAggQueries) {
+        $url = $req->url();
+        if (str_contains($url, '/api/search/aggregate')) {
+            $q = (string) ($req->data()['query'] ?? '');
+            $capturedAggQueries[] = $q;
+            if (str_contains($q, 'level:<=3')) {
+                return Http::response(['schema' => [], 'datarows' => []], 200);
+            }
+
+            return Http::response([
+                'schema' => [
+                    ['column_type' => 'grouping', 'field' => 'source'],
+                    ['column_type' => 'metric', 'name' => 'count'],
+                ],
+                'datarows' => $fakeAggSources,
+            ], 200);
+        }
+        if (str_contains($url, '/api/search/messages')) {
+            return Http::response(['schema' => [['field' => 'timestamp'], ['field' => 'source'], ['field' => 'level'], ['field' => 'message']], 'datarows' => [], 'metadata' => ['total_results' => 0]], 200);
+        }
+        if (str_contains($url, '/api/events/search')) {
+            return Http::response(['events' => []], 200);
+        }
+        if (str_contains($url, '/api/streams')) {
+            return Http::response(['streams' => []], 200);
+        }
+        if (str_contains($url, '/api/system/inputs')) {
+            return Http::response(['inputs' => []], 200);
+        }
+
+        return Http::response([], 200);
+    });
+
+    // 2a. Admin live mode, "sw1" has NO messages -> sw1.a.corp.test is genuinely SILENT
+    $fakeAggSources = [['other-healthy-device.corp.test', 25]];
+    $ovSilent = $dataSvc->fleetOverview($admin, 3600, true);
+    $silentIds2a = array_map(static fn (array $x): int => (int) $x['device']->device_id, $ovSilent['silentDevices']);
+    $unkIds2a = array_map(static fn (array $x): int => (int) $x['device']->device_id, $ovSilent['unknownDevices']);
+    check132(
+        in_array((int) $sw1a->device_id, $silentIds2a, true) && ! in_array((int) $sw1a->device_id, $unkIds2a, true),
+        'Task 2a: silent device with unused duplicate short name "sw1" is classified as silent'
+    );
+
+    // 2b. Admin live mode, "sw1" HAS messages -> sw1.a.corp.test is mapping_ambiguous
+    $fakeAggSources = [['sw1', 50]];
+    $ovAmbig = $dataSvc->fleetOverview($admin, 3600, true);
+    $silentIds2b = array_map(static fn (array $x): int => (int) $x['device']->device_id, $ovAmbig['silentDevices']);
+    $unkById2b = [];
+    foreach ($ovAmbig['unknownDevices'] as $u) {
+        $unkById2b[(int) $u['device']->device_id] = $u;
+    }
+    check132(
+        ! in_array((int) $sw1a->device_id, $silentIds2b, true)
+            && ($unkById2b[(int) $sw1a->device_id]['audit_state'] ?? '') === GraylogDataService::AUDIT_MAPPING_AMBIGUOUS,
+        'Task 2b: device becomes mapping_ambiguous when suppressed alias "sw1" has messages'
+    );
+
+    // 2c. Restricted user in live mode -> cannot observe suppressed "sw1"; stays mapping_ambiguous, never queries "sw1", no shadow counts
+    $capturedAggQueries = [];
+    $fakeAggSources = [];
+    $ovRestrLive = $dataSvc->fleetOverview($restricted, 3600, true);
+    $unkById2c = [];
+    foreach ($ovRestrLive['unknownDevices'] as $u) {
+        $unkById2c[(int) $u['device']->device_id] = $u;
+    }
+    $queriedSuppressed = false;
+    foreach ($capturedAggQueries as $q) {
+        if (str_contains($q, '"sw1"')) {
+            $queriedSuppressed = true;
+        }
+    }
+    check132(
+        ($unkById2c[(int) $sw1a->device_id]['audit_state'] ?? '') === GraylogDataService::AUDIT_MAPPING_AMBIGUOUS
+            && ! $queriedSuppressed
+            && ($ovRestrLive['shadowSources'] ?? []) === [],
+        'Task 2c: restricted live mode keeps mapping_ambiguous without querying or exposing suppressed "sw1"'
+    );
+
+    // 2d. Cached inventory mode: without "sw1" -> silent; with "sw1" -> mapping_ambiguous (and no shadowSources for restricted user)
+    SourceInventoryStore::write(3600, 'source', ['other.corp.test' => ['source' => 'other.corp.test', 'count' => 10]], [], false);
+    $ovCacheSilent = $dataSvc->fleetOverview($admin, 3600, false);
+    $cacheSilentIds = array_map(static fn (array $x): int => (int) $x['device']->device_id, $ovCacheSilent['silentDevices']);
+    check132(
+        ($ovCacheSilent['inventoryMeta']['mode'] ?? '') === 'cached' && in_array((int) $sw1a->device_id, $cacheSilentIds, true),
+        'Task 2d: cached inventory without "sw1" classifies sw1.a.corp.test as silent'
+    );
+
+    SourceInventoryStore::write(3600, 'source', ['sw1' => ['source' => 'sw1', 'count' => 40]], [], false);
+    $ovCacheAmbig = $dataSvc->fleetOverview($restricted, 3600, false);
+    $cacheUnkById = [];
+    foreach ($ovCacheAmbig['unknownDevices'] as $u) {
+        $cacheUnkById[(int) $u['device']->device_id] = $u;
+    }
+    check132(
+        ($ovCacheAmbig['inventoryMeta']['mode'] ?? '') === 'cached'
+            && ($cacheUnkById[(int) $sw1a->device_id]['audit_state'] ?? '') === GraylogDataService::AUDIT_MAPPING_AMBIGUOUS
+            && ($ovCacheAmbig['shadowSources'] ?? []) === [],
+        'Task 2d: cached inventory with "sw1" classifies sw1.a.corp.test as mapping_ambiguous without leaking shadowSources'
+    );
+    @unlink(SourceInventoryStore::defaultPath());
 } catch (\Throwable $e) {
     fwrite(STDERR, $e->getMessage()."\n");
     $exitCode = 1;
 } finally {
     $app['config']->set('graylog_plugin', $origConfig);
+    $app->useStoragePath($origStoragePath);
     SettingsStore::clearMemo();
     if (DB::transactionLevel() > 0) {
         DB::rollBack();
     }
-    foreach (glob($tmpDir.'/*') ?: [] as $f) {
-        @unlink($f);
+    $it = is_dir($tmpDir) ? new RecursiveIteratorIterator(new RecursiveDirectoryIterator($tmpDir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST) : [];
+    foreach ($it as $fileInfo) {
+        if ($fileInfo->isDir()) {
+            @rmdir($fileInfo->getPathname());
+        } else {
+            @unlink($fileInfo->getPathname());
+        }
     }
     @rmdir($tmpDir);
 }

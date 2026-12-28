@@ -280,6 +280,10 @@ final class FleetAuditService
         $totalMessages = 0;
         $totalErrors = 0;
 
+        // Global live (non-truncated) and cached (non-truncated) inventories show whether a suppressed alias has logs.
+        // Restricted users in live mode only query authorized candidates, so suppressed aliases cannot be observed.
+        $canObserveSuppressedSources = ! $inventoryTruncated && ($inventoryMode === 'cached' || $canViewGlobal);
+
         foreach ($devices as $device) {
             $id = (int) $device->device_id;
             $matchMeta = $bulkMatches[$id] ?? ['candidates' => [], 'suppressed_aliases' => [], 'method' => 'none', 'confidence' => 'none'];
@@ -299,12 +303,27 @@ final class FleetAuditService
                 }
             }
 
+            $suppressedAliases = $matchMeta['suppressed_aliases'] ?? [];
+            $activeSuppressed = [];
+            if ($suppressedAliases !== []) {
+                if (! $canObserveSuppressedSources) {
+                    $activeSuppressed = $suppressedAliases;
+                } else {
+                    foreach ($suppressedAliases as $alias) {
+                        $ak = strtolower($alias);
+                        if (isset($sourceCounts[$ak]) && (int) ($sourceCounts[$ak]['count'] ?? 0) > 0) {
+                            $activeSuppressed[] = $alias;
+                        }
+                    }
+                }
+            }
+
             $classification = self::classifyDeviceAuditState(
                 $devMessages,
                 $candidates,
                 $sourceCollectionFailed,
                 $incompleteAudit,
-                $matchMeta['suppressed_aliases'] ?? []
+                $activeSuppressed
             );
 
             if ($classification['state'] === GraylogDataService::AUDIT_ACTIVE) {
