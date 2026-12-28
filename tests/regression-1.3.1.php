@@ -97,8 +97,7 @@ function regCheck(bool $cond, string $label): void
 {
     global $passed;
     if (! $cond) {
-        fwrite(STDERR, "FAIL: {$label}\n");
-        exit(1);
+        throw new \RuntimeException("FAIL: {$label}");
     }
     $passed++;
     echo "PASS: {$label}\n";
@@ -142,6 +141,16 @@ function ensurePluginRowEnabled(): void
     }
 }
 
+$tmpDir131 = sys_get_temp_dir().'/librenms-graylog-test-131-'.bin2hex(random_bytes(4));
+$tmpStorage131 = $tmpDir131.'/storage';
+@mkdir($tmpStorage131.'/app/graylog-plugin', 0775, true);
+@mkdir($tmpStorage131.'/framework/views', 0775, true);
+@mkdir($tmpStorage131.'/framework/cache', 0775, true);
+@mkdir($tmpStorage131.'/logs', 0775, true);
+$origStoragePath131 = $app->storagePath();
+$app->useStoragePath($tmpStorage131);
+
+$exitCode131 = 0;
 DB::beginTransaction();
 try {
     ensurePluginRowEnabled();
@@ -545,7 +554,7 @@ try {
         $loadedDiff = PatternAnalyzer::loadBaseline($tmpBasePath, 86400);
         regCheck(count($loadedSame) === 2000, 'Task 4c: saveBaseline trims to 2000 entries');
         regCheck(! isset($loadedSame['p00000000000']), 'Task 4c: oldest pattern evicted');
-        regCheck(isset($loadedSame['123456789012']) && $loadedSame['123456789012'] === 2050, 'Task 4c: newest fully-numeric hash key preserved intact');
+        regCheck(isset($loadedSame['123456789012']) && ($loadedSame['123456789012']['count'] ?? null) === 2050, 'Task 4c: newest fully-numeric hash key preserved intact');
         regCheck($loadedDiff === [], 'Task 4b: loadBaseline returns [] when stored range does not match requested range');
     } finally {
         @unlink($tmpBasePath);
@@ -1022,13 +1031,31 @@ try {
         'Task 8c: settings view defaults match_any_address to false and warns about syslog relay exposure'
     );
 } catch (\Throwable $e) {
-    DB::rollBack();
-    fwrite(STDERR, "UNCAUGHT ERROR: ".get_class($e).': '.$e->getMessage()." at {$e->getFile()}:{$e->getLine()}\n");
-    exit(1);
+    fwrite(STDERR, $e->getMessage()."\n");
+    $exitCode131 = 1;
 } finally {
+    $app->useStoragePath($origStoragePath131);
     if (DB::transactionLevel() > 0) {
         DB::rollBack();
     }
+    if (is_dir($tmpDir131)) {
+        $it = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($tmpDir131, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($it as $fileInfo) {
+            if ($fileInfo->isDir()) {
+                @rmdir($fileInfo->getPathname());
+            } else {
+                @unlink($fileInfo->getPathname());
+            }
+        }
+        @rmdir($tmpDir131);
+    }
+}
+
+if ($exitCode131 !== 0) {
+    exit($exitCode131);
 }
 
 echo "\nAll {$passed} v1.3.1 regression assertions passed.\n";

@@ -104,3 +104,18 @@ jobs:
           LIBRENMS_PATH: ${{ github.workspace }}/librenms
           REQUIRE_LIBRENMS: '1'
         run: php -d zend.assertions=1 -d assert.exception=1 tests/regression-1.3.1.php
+      - name: Run v1.3.2 regression test suite against LibreNMS
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+          REQUIRE_LIBRENMS: '1'
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/regression-1.3.2.php
+      - name: Run Task 5 cleanup-safety test against LibreNMS
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+          REQUIRE_LIBRENMS: '1'
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/test-cleanup-safety.php
+      - name: Run Device tab notice Node tests
+        working-directory: plugin
+        run: node tests/device-tab-notice.test.js

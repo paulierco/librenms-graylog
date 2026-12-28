@@ -15,6 +15,8 @@ use Throwable;
  */
 final class PatternAnalyzer
 {
+    public const FIRST_SEEN_WINDOW_SECONDS = 86400;
+
     public static function defaultBaselinePath(): string
     {
         if (function_exists('storage_path')) {
@@ -69,8 +71,9 @@ final class PatternAnalyzer
      * Detect anomalous log patterns (first-seen patterns, volume spikes, multi-device outbreaks).
      *
      * @param array<int, array<string, mixed>> $rows Normalized Graylog message rows
-     * @param array<string, int> $baselineCounts Map of pattern hash => baseline count
+     * @param array<int|string, int|array{count: int, first_seen?: int}> $baselineCounts Map of pattern hash => baseline count or {count, first_seen}
      * @param array<int, string> $ignoredHashes Pattern hashes muted by the operator
+     * @param int|null $now Optional UNIX timestamp (for deterministic clock testing)
      * @return array<int, array{
      *     hash: string,
      *     template: string,
@@ -87,7 +90,7 @@ final class PatternAnalyzer
      *     severity: int|null
      * }>
      */
-    public static function analyze(array $rows, array $baselineCounts = [], array $ignoredHashes = []): array
+    public static function analyze(array $rows, array $baselineCounts = [], array $ignoredHashes = [], ?int $now = null): array
     {
         $ignoredSet = array_flip($ignoredHashes);
         $groups = [];
@@ -138,10 +141,25 @@ final class PatternAnalyzer
 
         $anomalies = [];
         $hasBaseline = $baselineCounts !== [];
+        $nowTs = $now ?? time();
 
         foreach ($groups as $h => $g) {
-            $base = (int) ($baselineCounts[$h] ?? 0);
-            $isNew = $hasBaseline && $base === 0;
+            $entry = $baselineCounts[$h] ?? null;
+            if (is_array($entry)) {
+                $base = max(0, (int) ($entry['count'] ?? 0));
+                $entryFirstSeen = isset($entry['first_seen']) && is_numeric($entry['first_seen'])
+                    ? (int) $entry['first_seen']
+                    : null;
+            } elseif (is_numeric($entry)) {
+                $base = max(0, (int) $entry);
+                $entryFirstSeen = null;
+            } else {
+                $base = 0;
+                $entryFirstSeen = null;
+            }
+
+            $withinFirstSeenWindow = $entryFirstSeen !== null && ($nowTs - $entryFirstSeen) < self::FIRST_SEEN_WINDOW_SECONDS;
+            $isNew = $hasBaseline && (($base === 0 && $entryFirstSeen === null) || $withinFirstSeenWindow);
             $changePct = $base > 0 ? (int) round((($g['count'] - $base) / $base) * 100) : null;
             $srcList = array_keys($g['sources']);
             $affected = count($srcList);
@@ -184,12 +202,13 @@ final class PatternAnalyzer
     }
 
     /**
-     * Load rolling pattern baseline counts. When $expectedRangeSeconds is provided,
+     * Load rolling pattern baseline entries. When $expectedRangeSeconds is provided,
      * returns [] unless the persisted baseline was recorded for that exact range.
+     * Legacy v1.3.1 integer entries without `first_seen` are converted as already known.
      *
-     * @return array<int|string, int>
+     * @return array<int|string, array{count: int, first_seen: int}>
      */
-    public static function loadBaseline(?string $path = null, ?int $expectedRangeSeconds = null): array
+    public static function loadBaseline(?string $path = null, ?int $expectedRangeSeconds = null, ?int $now = null): array
     {
         $file = $path ?? self::defaultBaselinePath();
         if (! is_file($file) || ! is_readable($file)) {
@@ -208,26 +227,114 @@ final class PatternAnalyzer
                 return [];
             }
         }
+        if (! is_array($decoded['patterns'] ?? null)) {
+            return [];
+        }
 
-        return is_array($decoded['patterns'] ?? null) ? $decoded['patterns'] : [];
+        $knownTs = ($now ?? time()) - self::FIRST_SEEN_WINDOW_SECONDS - 1;
+        $out = [];
+        foreach ($decoded['patterns'] as $h => $val) {
+            if (is_array($val)) {
+                $cnt = max(1, (int) ($val['count'] ?? 1));
+                $fs = isset($val['first_seen']) && is_numeric($val['first_seen'])
+                    ? (int) $val['first_seen']
+                    : $knownTs;
+                $out[$h] = ['count' => $cnt, 'first_seen' => $fs];
+            } elseif (is_numeric($val)) {
+                $out[$h] = ['count' => max(1, (int) $val), 'first_seen' => $knownTs];
+            }
+        }
+
+        return $out;
     }
 
     /**
-     * Atomically persist rolling pattern baseline counts (keeping the 2,000 most
+     * Update a rolling baseline from redacted rows, recording `first_seen` once per pattern
+     * and never overwriting it. On initial baseline creation ($prevBase === []), all initially
+     * seen patterns are marked already known so everything is not flagged as "First seen".
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @param array<int|string, int|array{count: int, first_seen?: int}> $prevBase
+     * @return array<int|string, array{count: int, first_seen: int}>
+     */
+    public static function updateBaseline(array $rows, array $prevBase, ?int $now = null): array
+    {
+        $nowTs = $now ?? time();
+        $knownTs = $nowTs - self::FIRST_SEEN_WINDOW_SECONDS - 1;
+        $isInitial = $prevBase === [];
+
+        $next = [];
+        foreach ($prevBase as $h => $val) {
+            if (is_array($val)) {
+                $next[$h] = [
+                    'count' => max(1, (int) ($val['count'] ?? 1)),
+                    'first_seen' => isset($val['first_seen']) && is_numeric($val['first_seen']) ? (int) $val['first_seen'] : $knownTs,
+                ];
+            } elseif (is_numeric($val)) {
+                $next[$h] = ['count' => max(1, (int) $val), 'first_seen' => $knownTs];
+            }
+        }
+
+        $curCounts = [];
+        foreach ($rows as $row) {
+            $tpl = self::fingerprint((string) ($row['message'] ?? ''));
+            if ($tpl === '') {
+                continue;
+            }
+            $h = self::hash($tpl);
+            $curCounts[$h] = ($curCounts[$h] ?? 0) + 1;
+        }
+
+        foreach ($curCounts as $h => $cnt) {
+            if (isset($next[$h])) {
+                $oldCount = $next[$h]['count'];
+                $firstSeen = $next[$h]['first_seen'];
+                $updatedCount = max(1, (int) round(($oldCount * 0.7) + ($cnt * 0.3)));
+                unset($next[$h]);
+                $next[$h] = ['count' => $updatedCount, 'first_seen' => $firstSeen];
+            } else {
+                $next[$h] = [
+                    'count' => $cnt,
+                    'first_seen' => $isInitial ? $knownTs : $nowTs,
+                ];
+            }
+        }
+
+        return $next;
+    }
+
+    /**
+     * Atomically persist rolling pattern baseline entries (keeping the 2,000 most
      * recently seen patterns while preserving string and numeric hash keys).
      *
-     * @param array<int|string, int> $patterns
+     * @param array<int|string, int|array{count: int, first_seen?: int}> $patterns
      */
-    public static function saveBaseline(array $patterns, ?string $path = null, ?int $rangeSeconds = null): bool
+    public static function saveBaseline(array $patterns, ?string $path = null, ?int $rangeSeconds = null, ?int $now = null): bool
     {
         $file = $path ?? self::defaultBaselinePath();
         $dir = dirname($file);
         if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
             return false;
         }
-        $trimmed = count($patterns) > 2000 ? array_slice($patterns, -2000, 2000, true) : $patterns;
+
+        $nowTs = $now ?? time();
+        $knownTs = $nowTs - self::FIRST_SEEN_WINDOW_SECONDS - 1;
+        $normalized = [];
+        foreach ($patterns as $h => $val) {
+            if (is_array($val)) {
+                $normalized[$h] = [
+                    'count' => max(1, (int) ($val['count'] ?? 1)),
+                    'first_seen' => isset($val['first_seen']) && is_numeric($val['first_seen']) ? (int) $val['first_seen'] : $knownTs,
+                ];
+            } elseif (is_numeric($val)) {
+                $normalized[$h] = ['count' => max(1, (int) $val), 'first_seen' => $knownTs];
+            }
+        }
+
+        $trimmed = count($normalized) > 2000 ? array_slice($normalized, -2000, 2000, true) : $normalized;
         $payload = [
-            'updated_at' => time(),
+            'version' => 2,
+            'updated_at' => $nowTs,
             'range' => $rangeSeconds,
             'patterns' => (object) $trimmed,
         ];
