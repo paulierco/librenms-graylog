@@ -6,6 +6,7 @@ namespace LibreNMS\Plugins\Graylog\Services;
 
 use App\Models\Device;
 use App\Models\Eventlog;
+use Illuminate\Support\Facades\Log;
 use LibreNMS\Enum\Severity;
 use Throwable;
 
@@ -19,6 +20,17 @@ use Throwable;
 final class EventIngestionService
 {
     public const DEDUP_TTL_SECONDS = 604800; // 7 days
+    public const LOCK_TIMEOUT_SECONDS = 5.0;
+
+    public function __construct(
+        private readonly ?GraylogClient $client = null
+    ) {
+    }
+
+    public static function defaultLockPath(?string $dedupPath = null): string
+    {
+        return ($dedupPath ?? self::defaultDedupPath()).'.lock';
+    }
 
     public static function defaultDedupPath(): string
     {
@@ -90,12 +102,18 @@ final class EventIngestionService
         if (! is_string($json)) {
             return false;
         }
-        $tmp = $file.'.tmp.'.getmypid();
+        $tmp = $file.'.tmp.'.getmypid().'.'.bin2hex(random_bytes(4));
         if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
             return false;
         }
 
-        return @rename($tmp, $file);
+        if (! @rename($tmp, $file)) {
+            @unlink($tmp);
+
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -136,70 +154,95 @@ final class EventIngestionService
     /**
      * Ingest a single Graylog event into LibreNMS Eventlog idempotently.
      *
+     * Holds one exclusive file lock (`flock`) across loading seen IDs, duplicate
+     * detection, Eventlog insertion, and saving seen IDs so concurrent webhook
+     * and cron runs cannot overwrite each other or create duplicate entries.
+     *
      * @param array<string, mixed> $payload
      * @param array<string, Device>|null $sourceLookup Optional precomputed lowercase source => Device map
      * @return array{ok: bool, status: string, event_id: string, device_id: int|null}
      */
-    public function ingestSingleEvent(array $payload, ?array $sourceLookup = null, ?string $dedupPath = null): array
-    {
+    public function ingestSingleEvent(
+        array $payload,
+        ?array $sourceLookup = null,
+        ?string $dedupPath = null,
+        float $lockTimeoutSeconds = self::LOCK_TIMEOUT_SECONDS
+    ): array {
         $norm = self::normalizeWebhookEvent($payload);
         if ($norm['event_id'] === '') {
             return ['ok' => false, 'status' => 'invalid_payload', 'event_id' => '', 'device_id' => null];
         }
 
-        $seen = self::loadDedupMap($dedupPath);
-        if (self::isDuplicate($norm['event_id'], $seen)) {
-            return ['ok' => true, 'status' => 'duplicate_skipped', 'event_id' => $norm['event_id'], 'device_id' => $norm['device_id']];
+        $lockHandle = self::acquireFileLock(self::defaultLockPath($dedupPath), $lockTimeoutSeconds);
+        if ($lockHandle === null) {
+            return ['ok' => false, 'status' => 'busy', 'event_id' => $norm['event_id'], 'device_id' => $norm['device_id']];
         }
 
-        $device = $this->resolveDevice($norm['device_id'], $norm['source'], $sourceLookup);
-        $deviceId = $device !== null ? (int) $device->device_id : null;
-
-        if (class_exists(Eventlog::class)) {
-            try {
-                $sev = match ($norm['priority']) {
-                    3 => Severity::Error,
-                    2 => Severity::Warning,
-                    default => Severity::Notice,
-                };
-                $logMsg = sprintf(
-                    '[Graylog %s] %s (%s)',
-                    $norm['event_id'],
-                    $norm['message'],
-                    $norm['source'] !== '' ? $norm['source'] : 'cluster'
-                );
-                Eventlog::log($logMsg, $device ?? $deviceId, 'graylog', $sev);
-            } catch (Throwable) {
-                // Non-fatal in standalone test contexts
+        try {
+            $seen = self::loadDedupMap($dedupPath);
+            if (self::isDuplicate($norm['event_id'], $seen)) {
+                return ['ok' => true, 'status' => 'duplicate_skipped', 'event_id' => $norm['event_id'], 'device_id' => $norm['device_id']];
             }
+
+            $device = $this->resolveDevice($norm['device_id'], $norm['source'], $sourceLookup);
+            $deviceId = $device !== null ? (int) $device->device_id : null;
+
+            if (class_exists(Eventlog::class)) {
+                try {
+                    $sev = match ($norm['priority']) {
+                        3 => Severity::Error,
+                        2 => Severity::Warning,
+                        default => Severity::Notice,
+                    };
+                    $logMsg = sprintf(
+                        '[Graylog %s] %s (%s)',
+                        $norm['event_id'],
+                        $norm['message'],
+                        $norm['source'] !== '' ? $norm['source'] : 'cluster'
+                    );
+                    Eventlog::log($logMsg, $device ?? $deviceId, 'graylog', $sev);
+                } catch (Throwable $e) {
+                    self::logWriteError($norm['event_id'], $e);
+
+                    return [
+                        'ok' => false,
+                        'status' => 'write_failed',
+                        'event_id' => $norm['event_id'],
+                        'device_id' => $deviceId,
+                    ];
+                }
+            }
+
+            $seen[$norm['event_id']] = time();
+            self::saveDedupMap($seen, $dedupPath);
+
+            return ['ok' => true, 'status' => 'ingested', 'event_id' => $norm['event_id'], 'device_id' => $deviceId];
+        } finally {
+            self::releaseFileLock($lockHandle);
         }
-
-        $seen[$norm['event_id']] = time();
-        self::saveDedupMap($seen, $dedupPath);
-
-        return ['ok' => true, 'status' => 'ingested', 'event_id' => $norm['event_id'], 'device_id' => $deviceId];
     }
 
     /**
      * Pull recent Graylog Events/Alerts and ingest new ones into LibreNMS Eventlog.
      *
-     * @return array{ok: bool, ingested: int, duplicates: int, total: int, error: string|null}
+     * @return array{ok: bool, ingested: int, duplicates: int, failed: int, total: int, error: string|null}
      */
     public function ingestRecentFromGraylog(int $rangeSeconds = 900, int $limit = 50, ?string $dedupPath = null): array
     {
-        $client = new GraylogClient();
+        $client = $this->client ?? new GraylogClient();
         if (! $client->isConfigured()) {
-            return ['ok' => false, 'ingested' => 0, 'duplicates' => 0, 'total' => 0, 'error' => 'Graylog 7 plugin is not configured.'];
+            return ['ok' => false, 'ingested' => 0, 'duplicates' => 0, 'failed' => 0, 'total' => 0, 'error' => 'Graylog 7 plugin is not configured.'];
         }
 
         $res = $client->searchEvents(max(60, min(86400, $rangeSeconds)), max(1, min(100, $limit)));
         if (! empty($res['error'])) {
-            return ['ok' => false, 'ingested' => 0, 'duplicates' => 0, 'total' => 0, 'error' => $res['error']];
+            return ['ok' => false, 'ingested' => 0, 'duplicates' => 0, 'failed' => 0, 'total' => 0, 'error' => $res['error']];
         }
 
         $sourceLookup = $this->buildSourceLookup();
         $ingested = 0;
         $duplicates = 0;
+        $failed = 0;
         $events = $res['events'] ?? [];
 
         foreach ($events as $evWrap) {
@@ -211,16 +254,85 @@ final class EventIngestionService
                 $ingested++;
             } elseif ($r['status'] === 'duplicate_skipped') {
                 $duplicates++;
+            } else {
+                $failed++;
             }
         }
 
+        $ok = $failed === 0;
+        $error = $failed > 0
+            ? sprintf('%d of %d Graylog event(s) failed to ingest into LibreNMS Eventlog.', $failed, count($events))
+            : null;
+
         return [
-            'ok' => true,
+            'ok' => $ok,
             'ingested' => $ingested,
             'duplicates' => $duplicates,
+            'failed' => $failed,
             'total' => count($events),
-            'error' => null,
+            'error' => $error,
         ];
+    }
+
+    /**
+     * Acquire an exclusive advisory file lock, polling until $timeoutSeconds elapses.
+     *
+     * @return resource|null
+     */
+    private static function acquireFileLock(string $lockPath, float $timeoutSeconds)
+    {
+        $dir = dirname($lockPath);
+        if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
+            return null;
+        }
+
+        $fp = @fopen($lockPath, 'c+');
+        if (! is_resource($fp)) {
+            return null;
+        }
+
+        $deadline = microtime(true) + max(0.0, $timeoutSeconds);
+        while (true) {
+            if (@flock($fp, LOCK_EX | LOCK_NB)) {
+                return $fp;
+            }
+            if (microtime(true) >= $deadline) {
+                @fclose($fp);
+
+                return null;
+            }
+            usleep(20000);
+        }
+    }
+
+    /**
+     * @param resource $fp
+     */
+    private static function releaseFileLock($fp): void
+    {
+        @flock($fp, LOCK_UN);
+        @fclose($fp);
+    }
+
+    private static function logWriteError(string $eventId, Throwable $e): void
+    {
+        if (! class_exists(Log::class)) {
+            return;
+        }
+
+        try {
+            $rawMsg = $e->getMessage();
+            $safeMsg = class_exists(AiEvidenceService::class)
+                ? AiEvidenceService::redactSensitiveText($rawMsg)
+                : $rawMsg;
+            Log::error('Graylog event ingestion failed to write LibreNMS Eventlog entry', [
+                'event_id' => $eventId,
+                'exception' => $e::class,
+                'message' => $safeMsg,
+            ]);
+        } catch (Throwable) {
+            // Never mask write_failed if logging subsystem is unavailable
+        }
     }
 
     /**

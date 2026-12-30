@@ -44,7 +44,12 @@ final class GraylogWebhookController extends Controller
         }
 
         $res = $service->ingestSingleEvent($payload);
+        $httpStatus = match (true) {
+            $res['ok'] => 200,
+            in_array($res['status'], ['write_failed', 'busy'], true) => 503,
+            default => 422,
+        };
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $httpStatus);
     }
 }
