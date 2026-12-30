@@ -173,10 +173,16 @@ final class EventIngestionService
             return ['ok' => false, 'status' => 'invalid_payload', 'event_id' => '', 'device_id' => null];
         }
 
-        $lockHandle = self::acquireFileLock(self::defaultLockPath($dedupPath), $lockTimeoutSeconds);
-        if ($lockHandle === null) {
-            return ['ok' => false, 'status' => 'busy', 'event_id' => $norm['event_id'], 'device_id' => $norm['device_id']];
+        $lock = self::acquireFileLock(self::defaultLockPath($dedupPath), $lockTimeoutSeconds);
+        if ($lock['handle'] === null) {
+            return [
+                'ok' => false,
+                'status' => $lock['status'],
+                'event_id' => $norm['event_id'],
+                'device_id' => $norm['device_id'],
+            ];
         }
+        $lockHandle = $lock['handle'];
 
         try {
             $seen = self::loadDedupMap($dedupPath);
@@ -227,8 +233,12 @@ final class EventIngestionService
      *
      * @return array{ok: bool, ingested: int, duplicates: int, failed: int, total: int, error: string|null}
      */
-    public function ingestRecentFromGraylog(int $rangeSeconds = 900, int $limit = 50, ?string $dedupPath = null): array
-    {
+    public function ingestRecentFromGraylog(
+        int $rangeSeconds = 900,
+        int $limit = 50,
+        ?string $dedupPath = null,
+        float $lockTimeoutSeconds = self::LOCK_TIMEOUT_SECONDS
+    ): array {
         $client = $this->client ?? new GraylogClient();
         if (! $client->isConfigured()) {
             return ['ok' => false, 'ingested' => 0, 'duplicates' => 0, 'failed' => 0, 'total' => 0, 'error' => 'Graylog 7 plugin is not configured.'];
@@ -243,17 +253,18 @@ final class EventIngestionService
         $ingested = 0;
         $duplicates = 0;
         $failed = 0;
-        $events = $res['events'] ?? [];
+        $events = array_values(array_filter($res['events'] ?? [], static fn (mixed $e): bool => is_array($e)));
+        $total = count($events);
 
-        foreach ($events as $evWrap) {
-            if (! is_array($evWrap)) {
-                continue;
-            }
-            $r = $this->ingestSingleEvent($evWrap, $sourceLookup, $dedupPath);
+        foreach ($events as $idx => $evWrap) {
+            $r = $this->ingestSingleEvent($evWrap, $sourceLookup, $dedupPath, $lockTimeoutSeconds);
             if ($r['status'] === 'ingested') {
                 $ingested++;
             } elseif ($r['status'] === 'duplicate_skipped') {
                 $duplicates++;
+            } elseif ($r['status'] === 'busy' || $r['status'] === 'lock_unavailable') {
+                $failed += ($total - $idx);
+                break;
             } else {
                 $failed++;
             }
@@ -261,7 +272,7 @@ final class EventIngestionService
 
         $ok = $failed === 0;
         $error = $failed > 0
-            ? sprintf('%d of %d Graylog event(s) failed to ingest into LibreNMS Eventlog.', $failed, count($events))
+            ? sprintf('%d of %d Graylog event(s) failed to ingest into LibreNMS Eventlog.', $failed, $total)
             : null;
 
         return [
@@ -269,7 +280,7 @@ final class EventIngestionService
             'ingested' => $ingested,
             'duplicates' => $duplicates,
             'failed' => $failed,
-            'total' => count($events),
+            'total' => $total,
             'error' => $error,
         ];
     }
@@ -277,29 +288,46 @@ final class EventIngestionService
     /**
      * Acquire an exclusive advisory file lock, polling until $timeoutSeconds elapses.
      *
-     * @return resource|null
+     * Falls back to opening an existing lock file read-only (`r`) when `c+` fails
+     * (e.g. 0644 file owned by another user), since Linux `flock(LOCK_EX)` works on
+     * read-only descriptors.
+     *
+     * @return array{handle: resource|null, status: 'acquired'|'busy'|'lock_unavailable'}
      */
-    private static function acquireFileLock(string $lockPath, float $timeoutSeconds)
+    private static function acquireFileLock(string $lockPath, float $timeoutSeconds): array
     {
         $dir = dirname($lockPath);
         if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
-            return null;
+            self::logLockError($lockPath, 'Unable to create lock directory.');
+
+            return ['handle' => null, 'status' => 'lock_unavailable'];
         }
 
+        $existedBefore = is_file($lockPath);
         $fp = @fopen($lockPath, 'c+');
+        if (is_resource($fp)) {
+            if (! $existedBefore) {
+                @chmod($lockPath, 0664);
+            }
+        } elseif (is_file($lockPath)) {
+            $fp = @fopen($lockPath, 'r');
+        }
+
         if (! is_resource($fp)) {
-            return null;
+            self::logLockError($lockPath, 'Unable to open lock file.');
+
+            return ['handle' => null, 'status' => 'lock_unavailable'];
         }
 
         $deadline = microtime(true) + max(0.0, $timeoutSeconds);
         while (true) {
             if (@flock($fp, LOCK_EX | LOCK_NB)) {
-                return $fp;
+                return ['handle' => $fp, 'status' => 'acquired'];
             }
             if (microtime(true) >= $deadline) {
                 @fclose($fp);
 
-                return null;
+                return ['handle' => null, 'status' => 'busy'];
             }
             usleep(20000);
         }
@@ -312,6 +340,21 @@ final class EventIngestionService
     {
         @flock($fp, LOCK_UN);
         @fclose($fp);
+    }
+
+    private static function logLockError(string $lockPath, string $reason): void
+    {
+        if (! class_exists(Log::class)) {
+            return;
+        }
+
+        try {
+            Log::error(sprintf('Graylog event ingestion lock unavailable (%s): %s', $lockPath, $reason), [
+                'lock_path' => $lockPath,
+            ]);
+        } catch (Throwable) {
+            // Never mask lock_unavailable if logging subsystem is unavailable
+        }
     }
 
     private static function logWriteError(string $eventId, Throwable $e): void

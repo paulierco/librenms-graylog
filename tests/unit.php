@@ -551,6 +551,41 @@ check(
     'EventIngestionService returns ok=false, status=busy on flock timeout and does not write event'
 );
 
+// Read-only lock file (mode 0444, readable but not writable) still works via read-only flock fallback (skipped as root)
+$roDedup = $tmpConcDir.'/ro-events.json';
+$roLock = $roDedup.'.lock';
+file_put_contents($roLock, '');
+chmod($roLock, 0444);
+if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+    echo "SKIP: read-only lock file test skipped when running as root\n";
+} else {
+    $roFirst = $ingester->ingestSingleEvent([
+        'event' => ['id' => '01JROLOCK001', 'source' => 'RO-SW-01', 'message' => 'Read-only lock works', 'priority' => 2],
+    ], [], $roDedup);
+    $roDup = $ingester->ingestSingleEvent([
+        'event' => ['id' => '01JROLOCK001', 'source' => 'RO-SW-01', 'message' => 'Read-only lock works', 'priority' => 2],
+    ], [], $roDedup);
+    check(
+        $roFirst['ok'] === true && $roFirst['status'] === 'ingested' && $roDup['status'] === 'duplicate_skipped',
+        'EventIngestionService works when existing lock file is read-only (0444)'
+    );
+}
+@chmod($roLock, 0644);
+@unlink($roDedup);
+@unlink($roLock);
+
+// Unopenable lock path returns lock_unavailable (not busy)
+$blockFile = $tmpConcDir.'/not-a-dir';
+file_put_contents($blockFile, 'x');
+$unavailRes = $ingester->ingestSingleEvent([
+    'event' => ['id' => '01JLOCKUNAVAIL01', 'source' => 'RO-SW-01', 'message' => 'Cannot open lock', 'priority' => 2],
+], [], $blockFile.'/sub/ingested-events.json');
+check(
+    $unavailRes['ok'] === false && $unavailRes['status'] === 'lock_unavailable',
+    'EventIngestionService returns ok=false, status=lock_unavailable when lock file cannot be opened'
+);
+@unlink($blockFile);
+
 @unlink($workerScript);
 @unlink($concDedup);
 @unlink($concDedup.'.lock');
