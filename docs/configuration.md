@@ -72,6 +72,47 @@ https://<your-librenms>/plugin/graylog/webhook/events
 
 Send the secret in the `X-Graylog-Webhook-Secret` header. The webhook is off until a secret is set.
 
+## Alerts when a device stops sending logs
+
+The plugin can write a LibreNMS event log entry when a device that normally logs goes quiet, and a recovery entry when its logs return. It runs inside the existing `graylog:sync-inventory` job using the source counts already collected (no extra Graylog queries).
+
+### Turn it on
+
+Add to `/opt/librenms/.env` and run `php artisan config:clear`:
+
+| Option | Default | Purpose |
+|---|---|---|
+| `GRAYLOG_PLUGIN_SILENCE_EVENTS` | `false` | Enable silence and recovery events during `graylog:sync-inventory` |
+| `GRAYLOG_PLUGIN_SILENCE_MIN_HOURS` | `2` | Shortest quiet period (in hours) before a device can be reported silent |
+
+Schedule `graylog:sync-inventory` from cron (for example, every 10 minutes):
+
+```cron
+*/10 * * * * librenms php /opt/librenms/artisan graylog:sync-inventory >/dev/null 2>&1
+```
+
+Always use the same `--range` (default `3600`, 1 hour). Running `graylog:sync-inventory` with a different `--range` restarts learning for all devices.
+
+### Learning period
+
+Each device is tracked for at least **3 days** and **10 active sync runs** before any silence event can fire. Devices that have never logged, are down/ignored/disabled in LibreNMS, have no match candidates, or route to a regional Graylog server are never reported. Devices with an ambiguous name (shared short hostname or IP) are not monitored until they are mapped in **Settings** (`device_map`) or on the **Identity** page.
+
+After learning, a device's quiet limit is the larger of `GRAYLOG_PLUGIN_SILENCE_MIN_HOURS` and `3 ×` its second-longest quiet gap from the last 30 days (capped at 7 days), so quiet-by-nature devices adapt automatically while a single outage does not raise the limit. With the default 1-hour `--range`, a device stays active in the sync window for up to 1 hour after its last log, so it is reported about 1 hour later than its limit (for example, around 3 hours after its last log when `GRAYLOG_PLUGIN_SILENCE_MIN_HOURS=2`).
+
+### Flood protection
+
+If at least one device crosses its silence limit while 5 or more healthy learned devices (and at least 30% of healthy learned devices) are unusually quiet — quiet longer than their own second-longest gap — the plugin writes one cluster-level warning event instead of individual device alerts. The flood state stays active while at least 5 devices and 30% of healthy learned devices remain unusually quiet, suppressing per-device silence alerts and excluding flood gaps from learning. When the flood ends, non-silent devices reset their quiet timer so slower devices have a full normal period to log again before any individual alert fires.
+
+### LibreNMS alert rule
+
+Create a normal alert rule under **Alerts → Alert Rules → Create new alert rule** with **Match All (AND)** and these three conditions:
+
+1. `eventlog.type` **equal** `graylog`
+2. `eventlog.message` **begins_with** `Stopped sending logs`
+3. `eventlog.datetime` **greater_or_equal** `` `macros.past_60m` `` *(select `macros.past_60m` from the dropdown or keep the backticks so LibreNMS expands it as a macro)*
+
+> **Note:** Because the rule checks `macros.past_60m` and the silence event is written once when a device goes quiet, this alert clears by itself after 60 minutes even if the device is still silent. Check **Overview → Plugins → Graylog — Overview** to see devices that remain silent.
+
 ## AI investigation
 
 Without setup, **Quick Diagnosis** on the device tab uses built-in rules and sends nothing outside LibreNMS. To use a language model instead:
