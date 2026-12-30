@@ -350,6 +350,105 @@ try {
         $whOk->getStatusCode() === 200 && ($whOkData['status'] ?? '') === 'ingested',
         'PR A (5): webhook returns HTTP 200 on successful ingestion'
     );
+
+    // 6. Read-only lock file (mode 0444) still ingests cleanly (skipped if root)
+    $roDedup141 = $tmpDir.'/ro-141.json';
+    $roLock141 = $roDedup141.'.lock';
+    file_put_contents($roLock141, '');
+    chmod($roLock141, 0444);
+    if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+        echo "SKIP: PR A (6): read-only lock file test skipped when running as root\n";
+    } else {
+        $roRes = $service->ingestSingleEvent([
+            'event' => ['id' => '01J141ROLOCK01', 'source' => 'sw-ro', 'message' => 'RO lock test', 'priority' => 2],
+        ], [], $roDedup141);
+        $roRows = DB::table('eventlog')->where('message', 'like', '%01J141ROLOCK01%')->count();
+        check141(
+            $roRes['ok'] === true && $roRes['status'] === 'ingested' && $roRows === 1,
+            'PR A (6): read-only lock file (0444) still acquires flock(LOCK_EX) and ingests event'
+        );
+    }
+    @chmod($roLock141, 0644);
+
+    // 7. Unopenable lock path returns lock_unavailable, logs path to LibreNMS log, and webhook returns 503
+    $loggedMessages = [];
+    \Illuminate\Support\Facades\Log::listen(static function ($entry) use (&$loggedMessages): void {
+        $loggedMessages[] = (string) ($entry->message ?? '');
+    });
+    $blockingFile = $tmpDir.'/blocking-file';
+    file_put_contents($blockingFile, 'x');
+    $badDedup = $blockingFile.'/nested/ingested-events.json';
+    $badLockPath = EventIngestionService::defaultLockPath($badDedup);
+    $unavailRes = $service->ingestSingleEvent([
+        'event' => ['id' => '01J141UNAVAIL01', 'source' => 'sw-u', 'message' => 'Lock fail', 'priority' => 2],
+    ], [], $badDedup);
+    $loggedHasPath = false;
+    foreach ($loggedMessages as $lm) {
+        if (str_contains($lm, $badLockPath)) {
+            $loggedHasPath = true;
+            break;
+        }
+    }
+    check141(
+        $unavailRes['ok'] === false && $unavailRes['status'] === 'lock_unavailable' && $loggedHasPath,
+        'PR A (7): unopenable lock returns lock_unavailable and logs the lock path to LibreNMS log'
+    );
+
+    // Webhook returns HTTP 503 on lock_unavailable (point storagePath to a regular file so defaultLockPath cannot be opened)
+    $app->useStoragePath($blockingFile);
+    try {
+        $whUnavail = $webhookCtrl->receive($makeWebhookReq([
+            'event' => ['id' => '01J141WHUNAVAIL01', 'source' => 'fw-01', 'message' => 'Unavail test', 'priority' => 2],
+        ]), $service);
+        $whUnavailData = $whUnavail->getData(true);
+    } finally {
+        $app->useStoragePath($tmpStorage);
+    }
+    check141(
+        $whUnavail->getStatusCode() === 503 && ($whUnavailData['status'] ?? '') === 'lock_unavailable',
+        'PR A (7): webhook returns HTTP 503 on lock_unavailable'
+    );
+
+    // 8. ingestRecentFromGraylog() stops immediately after first busy and counts remaining events as failed
+    $busyBatchDedup = $tmpDir.'/busy-batch.json';
+    $busyBatchLock = EventIngestionService::defaultLockPath($busyBatchDedup);
+    $busyBatchEvents = [];
+    for ($i = 1; $i <= 5; $i++) {
+        $busyBatchEvents[] = ['event' => ['id' => "01J141BUSYLOOP0{$i}", 'source' => 'rtr-busy', 'message' => "Busy {$i}", 'priority' => 2]];
+    }
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(['*' => Http::response(['events' => $busyBatchEvents], 200)]);
+
+    $holderProc2 = proc_open(
+        PHP_BINARY.' -r '.escapeshellarg($lockHolderCode).' '.escapeshellarg($busyBatchLock),
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $holderPipes2
+    );
+    $lockedLine2 = is_resource($holderProc2) ? trim((string) fgets($holderPipes2[1])) : '';
+    $tStartBusy = microtime(true);
+    try {
+        $busyBatchRes = $service->ingestRecentFromGraylog(900, 50, $busyBatchDedup, 0.25);
+    } finally {
+        if (is_resource($holderProc2)) {
+            proc_terminate($holderProc2);
+            foreach ($holderPipes2 as $p) {
+                if (is_resource($p)) {
+                    fclose($p);
+                }
+            }
+            proc_close($holderProc2);
+        }
+    }
+    $busyElapsed = microtime(true) - $tStartBusy;
+    check141(
+        $lockedLine2 === 'LOCKED'
+            && $busyBatchRes['ok'] === false
+            && $busyBatchRes['ingested'] === 0
+            && $busyBatchRes['failed'] === 5
+            && $busyBatchRes['total'] === 5
+            && $busyElapsed < 1.0,
+        sprintf('PR A (8): ingestRecentFromGraylog stops after first busy (elapsed=%.2fs < 1.0s) and counts all 5 events as failed', $busyElapsed)
+    );
 } catch (Throwable $e) {
     fwrite(STDERR, $e->getMessage()."\n");
     $exitCode = 1;
