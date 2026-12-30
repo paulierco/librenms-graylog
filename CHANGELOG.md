@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 - 2026-12-30
 
-- Fixed Graylog event ingestion silently dropping events when writing to the LibreNMS event log fails: failed writes are now logged, retried on the next attempt, reported by `graylog:ingest-events`, and returned as HTTP 503 by the webhook.
+- Fixed Graylog event ingestion losing events when writing to the LibreNMS event log fails; failed writes are now logged, retried later, counted by `graylog:ingest-events`, and returned as HTTP 503 by the webhook.
 - Added an exclusive file lock around event deduplication and writing so concurrent webhook and cron runs cannot overwrite `ingested-events.json` or create duplicate entries.
-- Added optional adaptive log-silence monitoring (`GRAYLOG_PLUGIN_SILENCE_EVENTS=true`) inside `graylog:sync-inventory`: learns each device's logging rhythm over 3 days and writes Warning/Ok entries to the LibreNMS event log when logs stop or resume, with flood protection if many devices go quiet together.
-- Documented log-silence setup, learning behavior, cron schedule, and LibreNMS alert rule creation in `docs/configuration.md`.
+- Added optional log-silence monitoring (`GRAYLOG_PLUGIN_SILENCE_EVENTS=true`) to `graylog:sync-inventory`: learns each device's logging rhythm over 3 days and writes Warning/Ok event log entries when a device stops or resumes sending logs, with flood protection when many devices go quiet together.
+- Documented log-silence setup, learning period, cron schedule, and the LibreNMS alert rule in `docs/configuration.md`.
 
 ## 1.4.0 - 2026-12-28
 
