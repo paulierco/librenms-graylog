@@ -24,6 +24,8 @@ jobs:
         run: find src config routes tests -name '*.php' -exec php -l {} +
       - name: Run PHP unit tests
         run: php -d zend.assertions=1 -d assert.exception=1 tests/unit.php
+      - name: Run log-silence monitor pure tests
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/log-silence.php
       - name: Run 10k-device scale & contract tests
         run: php -d zend.assertions=1 -d assert.exception=1 tests/scale-and-contract.php
       - name: Run Blade static checks
@@ -116,6 +118,12 @@ jobs:
           LIBRENMS_PATH: ${{ github.workspace }}/librenms
           REQUIRE_LIBRENMS: '1'
         run: php -d zend.assertions=1 -d assert.exception=1 tests/regression-1.4.1.php
+      - name: Run v1.5.0 log-silence integration test suite against LibreNMS
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+          REQUIRE_LIBRENMS: '1'
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/regression-1.5.0.php
       - name: Run Task 5 cleanup-safety test against LibreNMS
         working-directory: plugin
         env:

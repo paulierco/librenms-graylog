@@ -641,7 +641,8 @@ final class FleetAuditService
         int $globalLimit = 5000,
         ?string $storePath = null,
         ?string $baselinePath = null,
-        ?int $now = null
+        ?int $now = null,
+        ?string $silenceStatePath = null
     ): array {
         $api = $this->api();
         if (! $api->isConfigured()) {
@@ -696,7 +697,7 @@ final class FleetAuditService
         if (class_exists(Device::class)) {
             $devices = Device::query()
                 ->where('disabled', 0)
-                ->select(['device_id', 'hostname', 'sysName', 'ip'])
+                ->select(['device_id', 'hostname', 'sysName', 'ip', 'status', 'ignore', 'disabled', 'location_id'])
                 ->orderBy('hostname')
                 ->get()
                 ->all();
@@ -721,6 +722,7 @@ final class FleetAuditService
             }
         }
 
+        $sourceQueryFailed = ! empty($globalErrors['error']);
         if ($unmatchedCandidates !== []) {
             $batched = $this->aggregateCandidatesInBatches($unmatchedCandidates, $range, $sourceField, $streamsFilter, GraylogDataService::BATCH_CANDIDATE_CHUNK, $matchAny);
             foreach ($batched['sources'] as $k => $info) {
@@ -731,12 +733,111 @@ final class FleetAuditService
             }
             foreach ($batched['api_errors'] as $err) {
                 $errors[] = $err;
+                $sourceQueryFailed = true;
             }
         }
 
         $written = SourceInventoryStore::write($range, $sourceField, $sourceCounts, $errorCounts, $truncated, $storePath);
         if (! $written) {
             $errors[] = 'Failed to write source inventory file to '.($storePath ?? SourceInventoryStore::defaultPath());
+        }
+
+        // Optional adaptive log-silence monitoring (reuses collected counts; never breaks inventory sync).
+        $silenceSummary = [
+            'enabled' => false,
+            'skipped' => false,
+            'tracked' => 0,
+            'learning' => 0,
+            'silent' => 0,
+            'events_written' => 0,
+            'events_failed' => 0,
+            'flood_active' => false,
+            'warning' => null,
+        ];
+        if (class_exists(LogSilenceMonitor::class) && LogSilenceMonitor::isEnabled()) {
+            $silenceSummary['enabled'] = true;
+            if ($sourceQueryFailed) {
+                $silenceSummary['skipped'] = true;
+                $silenceSummary['warning'] = 'Skipped log silence check because one or more Graylog source queries failed in this run.';
+            } else {
+                try {
+                    $regionalProfiles = class_exists(ServerRegistry::class) ? ServerRegistry::profiles() : [];
+                    $regionalLocationMap = [];
+                    foreach ($regionalProfiles as $prof) {
+                        foreach ((array) ($prof['location_ids'] ?? []) as $locId) {
+                            $regionalLocationMap[(int) $locId] = true;
+                        }
+                    }
+
+                    $observations = [];
+                    $devicesById = [];
+                    foreach ($devices as $device) {
+                        $devId = (int) $device->device_id;
+                        $devicesById[$devId] = $device;
+                        $matchMeta = $bulkMatches[$devId] ?? ['candidates' => [], 'suppressed_aliases' => []];
+                        $cands = (array) ($matchMeta['candidates'] ?? []);
+                        $suppressed = (array) ($matchMeta['suppressed_aliases'] ?? []);
+
+                        $active = false;
+                        foreach ($cands as $c) {
+                            $ck = strtolower($c);
+                            if (isset($sourceCounts[$ck]) && (int) ($sourceCounts[$ck]['count'] ?? 0) > 0) {
+                                $active = true;
+                                break;
+                            }
+                        }
+
+                        $locId = (int) ($device->location_id ?? 0);
+                        $onOtherServer = $locId > 0 && isset($regionalLocationMap[$locId]);
+                        $isUp = ((int) ($device->status ?? 0)) === 1;
+                        $isIgnored = ((int) ($device->ignore ?? 0)) !== 0;
+                        $isDisabled = ((int) ($device->disabled ?? 0)) !== 0;
+                        $eligible = $isUp && ! $isIgnored && ! $isDisabled && $cands !== [] && $suppressed === [] && ! $onOtherServer;
+
+                        $observations[] = [
+                            'device_id' => $devId,
+                            'hostname' => (string) ($device->hostname ?? ''),
+                            'active' => $active,
+                            'eligible' => $eligible,
+                            'disabled' => $isDisabled,
+                            'candidates_hash' => LogSilenceMonitor::candidatesHash($cands),
+                        ];
+                    }
+
+                    $silenceSummary = LogSilenceMonitor::run(
+                        $observations,
+                        $now ?? time(),
+                        [
+                            'config_fingerprint' => LogSilenceMonitor::configFingerprint(
+                                $api->baseUrl(),
+                                $sourceField,
+                                $streamsFilter,
+                                $matchAny,
+                                $range
+                            ),
+                            'range_seconds' => $range,
+                            'min_hours' => LogSilenceMonitor::minHours(),
+                        ],
+                        $silenceStatePath,
+                        $devicesById
+                    );
+                } catch (Throwable $e) {
+                    $safeMsg = class_exists(AiEvidenceService::class)
+                        ? AiEvidenceService::redactSensitiveText($e->getMessage())
+                        : $e->getMessage();
+                    $silenceSummary['warning'] = 'Log silence check failed: '.$safeMsg;
+                    if (class_exists(\Illuminate\Support\Facades\Log::class)) {
+                        try {
+                            \Illuminate\Support\Facades\Log::error('Graylog LogSilenceMonitor unexpected error', [
+                                'exception' => $e::class,
+                                'message' => $safeMsg,
+                            ]);
+                        } catch (Throwable) {
+                            // Never fail inventory sync on logging failure
+                        }
+                    }
+                }
+            }
         }
 
         // Update rolling PatternAnalyzer baseline (redacted) preserving immutable first_seen timestamps.
@@ -762,6 +863,7 @@ final class FleetAuditService
             'truncated' => $truncated,
             'path' => $storePath ?? SourceInventoryStore::defaultPath(),
             'errors' => $errors,
+            'silence' => $silenceSummary,
         ];
     }
 
