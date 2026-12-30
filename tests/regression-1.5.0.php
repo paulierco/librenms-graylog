@@ -356,8 +356,9 @@ try {
             && str_contains($syncOut, 'Log silence monitor: tracked ')
             && str_contains($syncOut, 'learning ')
             && str_contains($syncOut, 'silent ')
+            && str_contains($syncOut, 'not monitored ')
             && str_contains($syncOut, 'events written '),
-        'PR B (7): graylog:sync-inventory prints tracked/learning/silent/events summary line'
+        'PR B (7): graylog:sync-inventory prints tracked/learning/silent/not monitored/events summary line'
     );
 } catch (Throwable $e) {
     fwrite(STDERR, $e->getMessage()."\n");

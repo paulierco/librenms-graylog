@@ -749,6 +749,7 @@ final class FleetAuditService
             'tracked' => 0,
             'learning' => 0,
             'silent' => 0,
+            'not_monitored' => 0,
             'events_written' => 0,
             'events_failed' => 0,
             'flood_active' => false,

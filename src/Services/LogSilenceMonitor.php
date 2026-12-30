@@ -176,7 +176,7 @@ final class LogSilenceMonitor
      * @return array{
      *     state: array<string, mixed>,
      *     events: array<int, array{kind: string, device_id: int|null, severity: string, message: string}>,
-     *     stats: array{tracked: int, learning: int, silent: int, flood_active: bool}
+     *     stats: array{tracked: int, learning: int, silent: int, not_monitored: int, flood_active: bool}
      * }
      */
     public static function evaluate(array $prevState, array $observations, int $now, array $context = []): array
@@ -209,9 +209,11 @@ final class LogSilenceMonitor
         $coveredDelta = $prevLastSyncAt !== null ? min($wallDelta, $rangeSeconds) : 0;
 
         $nextDevices = [];
-        $learnedCount = 0;
+        $healthyCount = 0;
+        $unusuallyQuietCount = 0;
         $trackedCount = 0;
         $learningCount = 0;
+        $notMonitoredCount = 0;
 
         /** @var array<int, array{message: string, silent_since: int}> $wouldBecomeSilent */
         $wouldBecomeSilent = [];
@@ -250,6 +252,7 @@ final class LogSilenceMonitor
             if (! $eligible) {
                 // Down, ignored, disabled, ambiguous, unmapped, or non-primary server:
                 // never report and do not count this interval as quiet time.
+                $notMonitoredCount++;
                 $rec['was_ineligible'] = true;
                 if (is_array($rec['pending']) && (($rec['pending']['type'] ?? '') === 'silent')) {
                     $rec['pending'] = null;
@@ -263,20 +266,23 @@ final class LogSilenceMonitor
             $rec['was_ineligible'] = false;
 
             if ($active) {
-                $gapRecorded = 0;
                 if ($rec['last_active'] !== null && $rec['quiet_seconds'] > 0) {
                     $gapRecorded = (int) $rec['quiet_seconds'] + ($wasIneligible ? 0 : $coveredDelta);
-                    $rec['recent_gaps'] = self::recordGap($rec['recent_gaps'], $gapRecorded, $now);
+                    // Do not pollute recent_gaps with a flood quiet period unless already silent before the flood.
+                    if (! $prevFloodActive || $rec['silent']) {
+                        $rec['recent_gaps'] = self::recordGap($rec['recent_gaps'], $gapRecorded, $now);
+                    }
                 }
 
                 if ($rec['silent']) {
                     if (is_array($rec['pending']) && (($rec['pending']['type'] ?? '') === 'recovered') && ! empty($rec['pending']['message'])) {
                         $recMsg = (string) $rec['pending']['message'];
                     } else {
-                        $recoverySeconds = $gapRecorded > 0
-                            ? $gapRecorded
-                            : max(3600, $rec['silent_since'] !== null ? ($now - (int) $rec['silent_since']) : 3600);
-                        $recMsg = 'Sending logs to Graylog again after '.self::formatHours($recoverySeconds).'.';
+                        // Use real wall-clock time since last_active in user-facing recovery message.
+                        $wallRecoverySeconds = $rec['last_active'] !== null
+                            ? max(0, $now - (int) $rec['last_active'])
+                            : ($rec['silent_since'] !== null ? max(0, $now - (int) $rec['silent_since']) : 3600);
+                        $recMsg = 'Sending logs to Graylog again after '.self::formatHours($wallRecoverySeconds).'.';
                         $rec['pending'] = [
                             'type' => 'recovered',
                             'message' => $recMsg,
@@ -304,26 +310,34 @@ final class LogSilenceMonitor
                 && ($now - (int) $rec['first_seen']) >= self::LEARNING_MIN_SECONDS
                 && (int) $rec['active_runs'] >= self::LEARNING_MIN_ACTIVE_RUNS;
 
-            if ($isLearned) {
-                $learnedCount++;
-            } else {
+            if (! $isLearned) {
                 $learningCount++;
-            }
+            } elseif (! $rec['silent']) {
+                // Healthy = learned, eligible device that is not already marked silent.
+                $healthyCount++;
 
-            if ($isLearned && ! $active && ! $rec['silent']) {
-                $limitSeconds = self::computeLimitSeconds($rec['recent_gaps'], $now, $minHours);
-                $hasPendingSilent = is_array($rec['pending']) && (($rec['pending']['type'] ?? '') === 'silent');
-                if ((int) $rec['quiet_seconds'] > $limitSeconds || $hasPendingSilent) {
-                    $msg = ($hasPendingSilent && ! empty($rec['pending']['message']))
-                        ? (string) $rec['pending']['message']
-                        : 'Stopped sending logs to Graylog. Last logs seen '.self::formatHours((int) $rec['quiet_seconds']).' ago.';
-                    $silentSince = ($hasPendingSilent && is_numeric($rec['pending']['silent_since'] ?? null))
-                        ? (int) $rec['pending']['silent_since']
-                        : $now;
-                    $wouldBecomeSilent[$devId] = [
-                        'message' => $msg,
-                        'silent_since' => $silentSince,
-                    ];
+                if (! $active) {
+                    $secondLongest = self::secondLongestGapSeconds($rec['recent_gaps'], $now);
+                    if ((int) $rec['quiet_seconds'] > 0 && (int) $rec['quiet_seconds'] > $secondLongest) {
+                        $unusuallyQuietCount++;
+                    }
+
+                    $limitSeconds = self::computeLimitSeconds($rec['recent_gaps'], $now, $minHours);
+                    $hasPendingSilent = is_array($rec['pending']) && (($rec['pending']['type'] ?? '') === 'silent');
+                    if ((int) $rec['quiet_seconds'] > $limitSeconds || $hasPendingSilent) {
+                        // Use real wall-clock time since last_active in user-facing silent message.
+                        $wallElapsed = max(0, $now - (int) $rec['last_active']);
+                        $msg = ($hasPendingSilent && ! empty($rec['pending']['message']))
+                            ? (string) $rec['pending']['message']
+                            : 'Stopped sending logs to Graylog. Last logs seen '.self::formatHours($wallElapsed).' ago.';
+                        $silentSince = ($hasPendingSilent && is_numeric($rec['pending']['silent_since'] ?? null))
+                            ? (int) $rec['pending']['silent_since']
+                            : $now;
+                        $wouldBecomeSilent[$devId] = [
+                            'message' => $msg,
+                            'silent_since' => $silentSince,
+                        ];
+                    }
                 }
             }
 
@@ -340,16 +354,19 @@ final class LogSilenceMonitor
             ];
         }
 
-        $newlySilentCount = count($wouldBecomeSilent);
-        $floodTriggered = $newlySilentCount >= self::FLOOD_MIN_DEVICES
-            && $learnedCount > 0
-            && ($newlySilentCount / $learnedCount) >= self::FLOOD_MIN_RATIO;
+        $floodRatioMet = $unusuallyQuietCount >= self::FLOOD_MIN_DEVICES
+            && $healthyCount > 0
+            && ($unusuallyQuietCount / $healthyCount) >= self::FLOOD_MIN_RATIO;
+
+        $floodStarts = ! $prevFloodActive && $wouldBecomeSilent !== [] && $floodRatioMet;
+        $floodContinues = $prevFloodActive && $floodRatioMet;
+        $floodEnded = $prevFloodActive && ! $floodRatioMet;
 
         $nextFloodActive = false;
         $nextFloodPending = null;
 
-        if ($floodTriggered) {
-            // Do not mark individual devices silent during a fleet-wide silence flood.
+        if ($floodStarts || $floodContinues) {
+            // During a flood, write no individual "silent" events and clear any pending silent markers.
             foreach ($wouldBecomeSilent as $devId => $_info) {
                 $devKey = (string) $devId;
                 if (isset($nextDevices[$devKey]['pending']) && (($nextDevices[$devKey]['pending']['type'] ?? '') === 'silent')) {
@@ -358,12 +375,12 @@ final class LogSilenceMonitor
             }
 
             $nextFloodActive = true;
-            if (! $prevFloodActive) {
+            if ($floodStarts) {
                 $floodMsg = sprintf(
                     'Graylog: %d devices stopped sending logs at the same time. Check the Graylog input.',
-                    $newlySilentCount
+                    $unusuallyQuietCount
                 );
-                $nextFloodPending = ['count' => $newlySilentCount, 'message' => $floodMsg];
+                $nextFloodPending = ['count' => $unusuallyQuietCount, 'message' => $floodMsg];
                 $events[] = [
                     'kind' => 'flood',
                     'device_id' => null,
@@ -373,7 +390,7 @@ final class LogSilenceMonitor
             } elseif ($prevFloodPending !== null) {
                 $floodMsg = (string) ($prevFloodPending['message'] ?? sprintf(
                     'Graylog: %d devices stopped sending logs at the same time. Check the Graylog input.',
-                    $newlySilentCount
+                    $unusuallyQuietCount
                 ));
                 $nextFloodPending = $prevFloodPending;
                 $events[] = [
@@ -382,6 +399,17 @@ final class LogSilenceMonitor
                     'severity' => 'warning',
                     'message' => $floodMsg,
                 ];
+            }
+        } elseif ($floodEnded) {
+            // In the run where a flood ends, reset quiet_seconds and clear pending silent changes
+            // for all non-silent devices; write no individual silent events in this run.
+            foreach ($nextDevices as $devKey => $rec) {
+                if (empty($rec['silent'])) {
+                    $nextDevices[$devKey]['quiet_seconds'] = 0;
+                    if (is_array($rec['pending'] ?? null) && (($rec['pending']['type'] ?? '') === 'silent')) {
+                        $nextDevices[$devKey]['pending'] = null;
+                    }
+                }
             }
         } else {
             foreach ($wouldBecomeSilent as $devId => $info) {
@@ -416,6 +444,7 @@ final class LogSilenceMonitor
                 'tracked' => $trackedCount,
                 'learning' => $learningCount,
                 'silent' => $silentCount,
+                'not_monitored' => $notMonitoredCount,
                 'flood_active' => $nextFloodActive,
             ],
         ];
@@ -488,6 +517,7 @@ final class LogSilenceMonitor
      *     tracked: int,
      *     learning: int,
      *     silent: int,
+     *     not_monitored: int,
      *     events_written: int,
      *     events_failed: int,
      *     flood_active: bool,
@@ -519,6 +549,7 @@ final class LogSilenceMonitor
                 'tracked' => $stats['tracked'],
                 'learning' => $stats['learning'],
                 'silent' => $stats['silent'],
+                'not_monitored' => $stats['not_monitored'],
                 'events_written' => 0,
                 'events_failed' => 0,
                 'flood_active' => $stats['flood_active'],
@@ -575,11 +606,24 @@ final class LogSilenceMonitor
             'tracked' => $stats['tracked'],
             'learning' => $stats['learning'],
             'silent' => $finalSilent,
+            'not_monitored' => $stats['not_monitored'],
             'events_written' => $written,
             'events_failed' => $failed,
             'flood_active' => ! empty($state['flood_active']),
             'warning' => $warnings !== [] ? implode(' | ', $warnings) : null,
         ];
+    }
+
+    /**
+     * Return the second-longest quiet gap (in seconds) within the last 30 days, or 0 if fewer than 2 gaps exist.
+     *
+     * @param array<int, array{seconds: int, at: int}> $recentGaps
+     */
+    public static function secondLongestGapSeconds(array $recentGaps, int $now): int
+    {
+        $pruned = self::pruneGaps($recentGaps, $now);
+
+        return count($pruned) >= 2 ? (int) $pruned[1]['seconds'] : 0;
     }
 
     /**
@@ -590,9 +634,8 @@ final class LogSilenceMonitor
      */
     public static function computeLimitSeconds(array $recentGaps, int $now, int $minHours = self::DEFAULT_MIN_HOURS): int
     {
-        $pruned = self::pruneGaps($recentGaps, $now);
         $minSeconds = max(1, $minHours) * 3600;
-        $secondLongest = count($pruned) >= 2 ? (int) $pruned[1]['seconds'] : 0;
+        $secondLongest = self::secondLongestGapSeconds($recentGaps, $now);
         $rhythmLimit = $secondLongest * 3;
 
         return min(self::MAX_LIMIT_SECONDS, max($minSeconds, $rhythmLimit));

@@ -259,18 +259,34 @@ slCheck(
     '40% of learned devices (6/15) going quiet together writes exactly 1 flood event, no repeats, and does not mark devices silent'
 );
 
-// 5 of the 6 recover, leaving only device 1 still quiet -> flood clears and device 1 goes back to normal silent check
+// 5 of the 6 recover, leaving only device 1 still quiet -> flood ends, resets quiet_seconds=0, writes NO silent event yet
 $obsAfterFlood = [];
 for ($id = 1; $id <= 15; $id++) {
     $obsAfterFlood[] = $mkObs($id, $id !== 1);
 }
 $rFloodClear = $step($stateFlood, $obsAfterFlood, $t0 + 78 * 3600);
+$stateFlood = $rFloodClear['state'];
 slCheck(
     empty($rFloodClear['state']['flood_active'])
-        && count($rFloodClear['events']) === 1
-        && $rFloodClear['events'][0]['kind'] === 'silent'
-        && $rFloodClear['events'][0]['device_id'] === 1,
-    'When quiet count falls below flood threshold, flood clears and remaining silent device reports normally'
+        && $rFloodClear['events'] === []
+        && ($rFloodClear['state']['devices']['1']['quiet_seconds'] ?? -1) === 0
+        && empty($rFloodClear['state']['devices']['2']['recent_gaps']),
+    'When flood ends, quiet_seconds resets to 0, flood quiet period is excluded from recent_gaps, and 0 silent events fire in that run'
+);
+
+// Device 1 stays dead for a new full quiet period (> 2h: h=79, h=80, h=81) -> now reported individually
+$rPost1 = $step($stateFlood, $obsAfterFlood, $t0 + 79 * 3600);
+$stateFlood = $rPost1['state'];
+$rPost2 = $step($stateFlood, $obsAfterFlood, $t0 + 80 * 3600);
+$stateFlood = $rPost2['state'];
+$rPost3 = $step($stateFlood, $obsAfterFlood, $t0 + 81 * 3600);
+slCheck(
+    $rPost1['events'] === []
+        && $rPost2['events'] === []
+        && count($rPost3['events']) === 1
+        && $rPost3['events'][0]['kind'] === 'silent'
+        && $rPost3['events'][0]['device_id'] === 1,
+    'After flood ends, a still-dead device is reported only after a new full quiet period'
 );
 
 // ---------------------------------------------------------------------------
@@ -429,5 +445,227 @@ slCheck(
 @unlink($blockingFile);
 @unlink($retryPath);
 @rmdir($tmpDir);
+
+// ---------------------------------------------------------------------------
+// 10. Realistic 10-minute sync simulations (range 1h, 5 days learning first)
+// ---------------------------------------------------------------------------
+/**
+ * O(1) check whether a periodic log emitter (offset + k * period) emitted at least one
+ * log within (winStart, winEnd] outside [outageStart, outageEnd) and strictly before deadAt.
+ */
+$hasLogInWindow = static function (
+    int $winStart,
+    int $winEnd,
+    int $period,
+    int $offset,
+    ?int $outageStart,
+    ?int $outageEnd,
+    ?int $deadAt
+): bool {
+    $effectiveEnd = $deadAt !== null ? min($winEnd, $deadAt - 1) : $winEnd;
+    if ($effectiveEnd <= $winStart) {
+        return false;
+    }
+
+    $segments = [];
+    if ($outageStart === null || $outageEnd === null || $outageEnd <= $winStart || $outageStart > $effectiveEnd) {
+        $segments[] = [$winStart, $effectiveEnd];
+    } else {
+        $leftEnd = min($effectiveEnd, $outageStart - 1);
+        if ($leftEnd > $winStart) {
+            $segments[] = [$winStart, $leftEnd];
+        }
+        $rightStart = max($winStart, $outageEnd - 1);
+        if ($effectiveEnd > $rightStart) {
+            $segments[] = [$rightStart, $effectiveEnd];
+        }
+    }
+
+    foreach ($segments as [$a, $b]) {
+        $kMax = (int) floor(($b - $offset) / $period);
+        $cand = $offset + $kMax * $period;
+        if ($cand > $a && $cand <= $b) {
+            return true;
+        }
+    }
+
+    return false;
+};
+
+$runSim = static function (
+    array $deviceSpecs,
+    int $startTs,
+    int $totalHours,
+    ?int $outageStart = null,
+    ?int $outageEnd = null
+) use ($baseCtx, $hasLogInWindow): array {
+    $simState = [];
+    $allEvents = [];
+    $endTs = $startTs + $totalHours * 3600;
+    for ($t = $startTs; $t <= $endTs; $t += 600) {
+        $obs = [];
+        foreach ($deviceSpecs as $spec) {
+            $id = (int) $spec['id'];
+            $downStart = $spec['down_start'] ?? null;
+            $downEnd = $spec['down_end'] ?? null;
+            $isDown = $downStart !== null && $downEnd !== null && $t >= $downStart && $t < $downEnd;
+            $active = $isDown
+                ? false
+                : $hasLogInWindow($t - 3600, $t, (int) $spec['period'], (int) $spec['offset'], $outageStart, $outageEnd, $spec['dead_at'] ?? null);
+            $obs[] = [
+                'device_id' => $id,
+                'hostname' => "sim-{$id}.example.test",
+                'active' => $active,
+                'eligible' => ! $isDown,
+                'candidates_hash' => $spec['hash'],
+            ];
+        }
+        $res = LogSilenceMonitor::evaluate($simState, $obs, $t, $baseCtx);
+        $simState = $res['state'];
+        foreach ($res['events'] as $ev) {
+            $simState = LogSilenceMonitor::markEventWritten($simState, $ev);
+            $allEvents[] = $ev;
+        }
+    }
+
+    return ['state' => $simState, 'events' => $allEvents];
+};
+
+$countByKind = static function (array $events): array {
+    $counts = ['flood' => 0, 'silent' => 0, 'recovered' => 0];
+    foreach ($events as $ev) {
+        $k = (string) ($ev['kind'] ?? '');
+        $counts[$k] = ($counts[$k] ?? 0) + 1;
+    }
+
+    return $counts;
+};
+
+$makeMix100 = static function (?int $deadDeviceId = null, ?int $deadAt = null): array {
+    $specs = [];
+    for ($i = 1; $i <= 100; $i++) {
+        if ($i <= 25) {
+            $period = 60;
+        } elseif ($i <= 50) {
+            $period = 1200;
+        } else {
+            $period = 3000;
+        }
+        $specs[] = [
+            'id' => $i,
+            'period' => $period,
+            'offset' => ($i * 197) % $period,
+            'hash' => LogSilenceMonitor::candidatesHash(["sim-{$i}.example.test"]),
+            'dead_at' => ($deadDeviceId === $i) ? $deadAt : null,
+        ];
+    }
+
+    return $specs;
+};
+
+// 10a. 100 devices (25x 1m, 25x 20m, 50x 50m, staggered starts); 5d learning; Graylog input dead 6h then returns -> 1 flood, 0 silent, 0 recovered
+$outageStart10a = $t0 + 5 * 86400;
+$outageEnd10a = $outageStart10a + 6 * 3600;
+$sim10a = $runSim($makeMix100(), $t0, 5 * 24 + 18, $outageStart10a, $outageEnd10a);
+$c10a = $countByKind($sim10a['events']);
+slCheck(
+    $c10a['flood'] === 1 && $c10a['silent'] === 0 && $c10a['recovered'] === 0,
+    sprintf('100 mixed devices (25x1m, 25x20m, 50x50m) + 6h input outage -> exactly 1 flood, 0 silent, 0 recovered (got f=%d s=%d r=%d)', $c10a['flood'], $c10a['silent'], $c10a['recovered'])
+);
+
+// 10b. 70 devices every 1m + 30 devices every 3h; 5d learning; input dead 12h then returns -> 1 flood, 0 silent, 0 recovered
+$specs10b = [];
+for ($i = 1; $i <= 100; $i++) {
+    $period = $i <= 70 ? 60 : 10800;
+    $specs10b[] = [
+        'id' => $i,
+        'period' => $period,
+        'offset' => ($i * 353) % $period,
+        'hash' => LogSilenceMonitor::candidatesHash(["sim-{$i}.example.test"]),
+        'dead_at' => null,
+    ];
+}
+$outageStart10b = $t0 + 5 * 86400;
+$outageEnd10b = $outageStart10b + 12 * 3600;
+$sim10b = $runSim($specs10b, $t0, 5 * 24 + 24, $outageStart10b, $outageEnd10b);
+$c10b = $countByKind($sim10b['events']);
+slCheck(
+    $c10b['flood'] === 1 && $c10b['silent'] === 0 && $c10b['recovered'] === 0,
+    sprintf('70x1m + 30x3h devices + 12h input outage -> exactly 1 flood, 0 silent, 0 recovered (got f=%d s=%d r=%d)', $c10b['flood'], $c10b['silent'], $c10b['recovered'])
+);
+
+// 10c. Same as 10a, except device #77 never returns -> 1 flood event, then 1 silent event for device #77 only
+$sim10c = $runSim($makeMix100(77, $outageStart10a), $t0, 5 * 24 + 18, $outageStart10a, $outageEnd10a);
+$c10c = $countByKind($sim10c['events']);
+$silentDevs10c = array_values(array_map(
+    static fn (array $e): ?int => $e['device_id'],
+    array_filter($sim10c['events'], static fn (array $e): bool => $e['kind'] === 'silent')
+));
+slCheck(
+    $c10c['flood'] === 1
+        && $c10c['silent'] === 1
+        && $c10c['recovered'] === 0
+        && $silentDevs10c === [77],
+    sprintf('100 mixed devices + 6h outage where device #77 never returns -> 1 flood + 1 silent for #77 only (got f=%d s=%d r=%d)', $c10c['flood'], $c10c['silent'], $c10c['recovered'])
+);
+
+// 10d. 1 dead device out of 100, and 4 dead devices out of 100 -> each reported individually, 0 flood
+$deadTime = $t0 + 5 * 86400;
+$sim1Dead = $runSim($makeMix100(12, $deadTime), $t0, 5 * 24 + 8);
+$c1Dead = $countByKind($sim1Dead['events']);
+slCheck(
+    $c1Dead['flood'] === 0 && $c1Dead['silent'] === 1 && $c1Dead['recovered'] === 0 && $sim1Dead['events'][0]['device_id'] === 12,
+    '1 dead device out of 100 is reported individually with 0 flood events'
+);
+
+$specs4Dead = $makeMix100();
+foreach ([5, 30, 60, 95] as $did) {
+    $specs4Dead[$did - 1]['dead_at'] = $deadTime;
+}
+$sim4Dead = $runSim($specs4Dead, $t0, 5 * 24 + 8);
+$c4Dead = $countByKind($sim4Dead['events']);
+$silentIds4 = array_map(static fn (array $e): ?int => $e['device_id'], $sim4Dead['events']);
+sort($silentIds4);
+slCheck(
+    $c4Dead['flood'] === 0 && $c4Dead['silent'] === 4 && $c4Dead['recovered'] === 0 && $silentIds4 === [5, 30, 60, 95],
+    '4 dead devices out of 100 are each reported individually with 0 flood events'
+);
+
+// 10e. Device down for 24h, comes back up and sends no logs -> message shows real wall-clock hours (~26h, not ~2h), and recovery shows real wall-clock hours too
+$downStart = $t0 + 5 * 86400;
+$downEnd = $downStart + 24 * 3600;
+$specsDown24 = [[
+    'id' => 501,
+    'period' => 60,
+    'offset' => 0,
+    'hash' => LogSilenceMonitor::candidatesHash(['sim-501.example.test']),
+    'dead_at' => $downStart,
+    'down_start' => $downStart,
+    'down_end' => $downEnd,
+]];
+$simDown24 = $runSim($specsDown24, $t0, 5 * 24 + 30);
+$down24Events = $simDown24['events'];
+$down24Msg = $down24Events[0]['message'] ?? '';
+slCheck(
+    count($down24Events) === 1
+        && $down24Events[0]['kind'] === 'silent'
+        && $down24Msg === 'Stopped sending logs to Graylog. Last logs seen about 26 hours ago.'
+        && ! str_contains($down24Msg, 'about 2 hours ago'),
+    'Device down 24h then up with no logs reports real wall-clock time ("about 26 hours ago"), not quiet_seconds ("about 2 hours ago")'
+);
+// Recovery 1h later (at 5d + 31h = ~31h since last_active) also reports real wall-clock hours
+$recDown24 = $step($simDown24['state'], [[
+    'device_id' => 501,
+    'hostname' => 'sim-501.example.test',
+    'active' => true,
+    'eligible' => true,
+    'candidates_hash' => LogSilenceMonitor::candidatesHash(['sim-501.example.test']),
+]], $t0 + (5 * 24 + 30) * 3600 + 600);
+slCheck(
+    count($recDown24['events']) === 1
+        && $recDown24['events'][0]['kind'] === 'recovered'
+        && $recDown24['events'][0]['message'] === 'Sending logs to Graylog again after about 30 hours.',
+    'Recovery after 24h downtime + silent period also reports real wall-clock hours ("about 30 hours")'
+);
 
 echo "\nAll {$passed} LogSilenceMonitor pure assertions passed.\n";

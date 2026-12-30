@@ -91,11 +91,17 @@ Schedule `graylog:sync-inventory` from cron (for example, every 10 minutes):
 */10 * * * * librenms php /opt/librenms/artisan graylog:sync-inventory >/dev/null 2>&1
 ```
 
+Always use the same `--range` (default `3600`, 1 hour). Running `graylog:sync-inventory` with a different `--range` restarts learning for all devices.
+
 ### Learning period
 
-Each device is tracked for at least **3 days** and **10 active sync runs** before any silence event can fire. Devices that have never logged, are down/ignored/disabled in LibreNMS, have ambiguous names, or route to a regional Graylog server are never reported.
+Each device is tracked for at least **3 days** and **10 active sync runs** before any silence event can fire. Devices that have never logged, are down/ignored/disabled in LibreNMS, have no match candidates, or route to a regional Graylog server are never reported. Devices with an ambiguous name (shared short hostname or IP) are not monitored until they are mapped in **Settings** (`device_map`) or on the **Identity** page.
 
-After learning, a device's quiet limit is the larger of `GRAYLOG_PLUGIN_SILENCE_MIN_HOURS` and `3 ×` its second-longest quiet gap from the last 30 days (capped at 7 days), so quiet-by-nature devices adapt automatically while a single outage does not raise the limit. If 5 or more devices (and at least 30% of learned devices) go quiet together, one cluster-level warning event is written instead of per-device alerts.
+After learning, a device's quiet limit is the larger of `GRAYLOG_PLUGIN_SILENCE_MIN_HOURS` and `3 ×` its second-longest quiet gap from the last 30 days (capped at 7 days), so quiet-by-nature devices adapt automatically while a single outage does not raise the limit. With the default 1-hour `--range`, a device stays active in the sync window for up to 1 hour after its last log, so it is reported about 1 hour later than its limit (for example, around 3 hours after its last log when `GRAYLOG_PLUGIN_SILENCE_MIN_HOURS=2`).
+
+### Flood protection
+
+If at least one device crosses its silence limit while 5 or more healthy learned devices (and at least 30% of healthy learned devices) are unusually quiet — quiet longer than their own second-longest gap — the plugin writes one cluster-level warning event instead of individual device alerts. The flood state stays active while at least 5 devices and 30% of healthy learned devices remain unusually quiet, suppressing per-device silence alerts and excluding flood gaps from learning. When the flood ends, non-silent devices reset their quiet timer so slower devices have a full normal period to log again before any individual alert fires.
 
 ### LibreNMS alert rule
 

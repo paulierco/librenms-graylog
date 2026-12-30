@@ -64,10 +64,11 @@ final class SyncInventoryCommand extends Command
                 $this->warn('Log silence monitor: '.(string) $silence['warning']);
             }
             $this->line(sprintf(
-                'Log silence monitor: tracked %d | learning %d | silent %d | events written %d',
+                'Log silence monitor: tracked %d | learning %d | silent %d | not monitored %d | events written %d',
                 (int) ($silence['tracked'] ?? 0),
                 (int) ($silence['learning'] ?? 0),
                 (int) ($silence['silent'] ?? 0),
+                (int) ($silence['not_monitored'] ?? 0),
                 (int) ($silence['events_written'] ?? 0)
             ));
         }
