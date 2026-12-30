@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed Graylog event ingestion silently dropping events when writing to the LibreNMS event log fails: failed writes are now logged, retried on the next attempt, reported by `graylog:ingest-events`, and returned as HTTP 503 by the webhook.
+- Added an exclusive file lock around event deduplication and writing so concurrent webhook and cron runs cannot overwrite `ingested-events.json` or create duplicate entries.
+
 ## 1.4.0 - 2026-12-28
 
 - New look, matching the Semaphore plugin: shared stylesheet (`hooks/styles.blade.php`), coloured severity stripes, softer badges, clearer summary cards and empty states.

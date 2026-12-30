@@ -459,6 +459,138 @@ $second = $ingester->ingestSingleEvent([
 ], [], $tmpDedup);
 check($first['status'] === 'ingested' && $second['status'] === 'duplicate_skipped', 'EventIngestionService deduplicates Graylog events idempotently by event ID');
 @unlink($tmpDedup);
+@unlink($tmpDedup.'.lock');
+
+// 17b. v1.4.1 Two-process concurrent ingestion & flock timeout (busy)
+$tmpConcDir = sys_get_temp_dir().'/librenms-graylog-conc-'.getmypid().'-'.bin2hex(random_bytes(3));
+@mkdir($tmpConcDir, 0775, true);
+$concDedup = $tmpConcDir.'/ingested-events.json';
+$concLog = $tmpConcDir.'/written-events.log';
+$workerScript = $tmpConcDir.'/worker.php';
+$repoRootEsc = var_export(realpath(__DIR__.'/..'), true);
+$workerCode = <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace LibreNMS\Enum {
+    enum Severity: int { case Unknown = 0; case Ok = 1; case Info = 2; case Notice = 3; case Warning = 4; case Error = 5; }
+}
+namespace App\Models {
+    use LibreNMS\Enum\Severity;
+    class Eventlog {
+        public static string $outFile = '';
+        public static int $delayUs = 80000;
+        public static function log(string $text, mixed $device = null, ?string $type = null, Severity $severity = Severity::Info): void {
+            if (self::$delayUs > 0) {
+                usleep(self::$delayUs);
+            }
+            file_put_contents(self::$outFile, $text."\n", FILE_APPEND | LOCK_EX);
+        }
+    }
+}
+namespace {
+    require_once REPO_ROOT.'/src/Services/AiEvidenceService.php';
+    require_once REPO_ROOT.'/src/Services/EventIngestionService.php';
+    \App\Models\Eventlog::$outFile = $argv[2];
+    $timeout = isset($argv[3]) ? (float) $argv[3] : 5.0;
+    $svc = new \LibreNMS\Plugins\Graylog\Services\EventIngestionService();
+    $res = $svc->ingestSingleEvent([
+        'event' => [
+            'id' => '01JCONCURRENTEVENT01',
+            'source' => 'RO-CORE-01',
+            'message' => 'BGP peer flap',
+            'priority' => 3,
+        ],
+    ], [], $argv[1], $timeout);
+    echo json_encode($res);
+}
+PHP;
+file_put_contents($workerScript, str_replace('REPO_ROOT', $repoRootEsc, $workerCode));
+
+$cmdWorker = PHP_BINARY.' '.escapeshellarg($workerScript).' '.escapeshellarg($concDedup).' '.escapeshellarg($concLog);
+$spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+$p1 = proc_open($cmdWorker, $spec, $pipes1);
+$p2 = proc_open($cmdWorker, $spec, $pipes2);
+$out1 = is_resource($p1) ? (string) stream_get_contents($pipes1[1]) : '';
+$out2 = is_resource($p2) ? (string) stream_get_contents($pipes2[1]) : '';
+foreach ([$pipes1, $pipes2] as $pp) {
+    foreach ($pp as $pipe) {
+        if (is_resource($pipe)) {
+            fclose($pipe);
+        }
+    }
+}
+if (is_resource($p1)) {
+    proc_close($p1);
+}
+if (is_resource($p2)) {
+    proc_close($p2);
+}
+$r1 = json_decode(trim($out1), true);
+$r2 = json_decode(trim($out2), true);
+$statuses = [is_array($r1) ? ($r1['status'] ?? '') : '', is_array($r2) ? ($r2['status'] ?? '') : ''];
+sort($statuses);
+$writtenLines = is_file($concLog) ? array_values(array_filter(explode("\n", trim((string) file_get_contents($concLog))))) : [];
+check(
+    $statuses === ['duplicate_skipped', 'ingested'] && count($writtenLines) === 1,
+    'EventIngestionService concurrent two-process ingestion creates exactly 1 entry and skips the duplicate'
+);
+
+// Lock timeout returns ok=false, status=busy without writing
+$busyLockFp = fopen($concDedup.'.lock', 'c+');
+$gotLock = is_resource($busyLockFp) && flock($busyLockFp, LOCK_EX);
+$busyCmd = PHP_BINARY.' '.escapeshellarg($workerScript).' '.escapeshellarg($concDedup).' '.escapeshellarg($concLog).' 0.15';
+$busyOut = (string) shell_exec($busyCmd);
+if (is_resource($busyLockFp)) {
+    flock($busyLockFp, LOCK_UN);
+    fclose($busyLockFp);
+}
+$busyRes = json_decode(trim($busyOut), true);
+$writtenLinesAfterBusy = is_file($concLog) ? array_values(array_filter(explode("\n", trim((string) file_get_contents($concLog))))) : [];
+check(
+    $gotLock && is_array($busyRes) && ($busyRes['ok'] ?? true) === false && ($busyRes['status'] ?? '') === 'busy' && count($writtenLinesAfterBusy) === 1,
+    'EventIngestionService returns ok=false, status=busy on flock timeout and does not write event'
+);
+
+// Read-only lock file (mode 0444, readable but not writable) still works via read-only flock fallback (skipped as root)
+$roDedup = $tmpConcDir.'/ro-events.json';
+$roLock = $roDedup.'.lock';
+file_put_contents($roLock, '');
+chmod($roLock, 0444);
+if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+    echo "SKIP: read-only lock file test skipped when running as root\n";
+} else {
+    $roFirst = $ingester->ingestSingleEvent([
+        'event' => ['id' => '01JROLOCK001', 'source' => 'RO-SW-01', 'message' => 'Read-only lock works', 'priority' => 2],
+    ], [], $roDedup);
+    $roDup = $ingester->ingestSingleEvent([
+        'event' => ['id' => '01JROLOCK001', 'source' => 'RO-SW-01', 'message' => 'Read-only lock works', 'priority' => 2],
+    ], [], $roDedup);
+    check(
+        $roFirst['ok'] === true && $roFirst['status'] === 'ingested' && $roDup['status'] === 'duplicate_skipped',
+        'EventIngestionService works when existing lock file is read-only (0444)'
+    );
+}
+@chmod($roLock, 0644);
+@unlink($roDedup);
+@unlink($roLock);
+
+// Unopenable lock path returns lock_unavailable (not busy)
+$blockFile = $tmpConcDir.'/not-a-dir';
+file_put_contents($blockFile, 'x');
+$unavailRes = $ingester->ingestSingleEvent([
+    'event' => ['id' => '01JLOCKUNAVAIL01', 'source' => 'RO-SW-01', 'message' => 'Cannot open lock', 'priority' => 2],
+], [], $blockFile.'/sub/ingested-events.json');
+check(
+    $unavailRes['ok'] === false && $unavailRes['status'] === 'lock_unavailable',
+    'EventIngestionService returns ok=false, status=lock_unavailable when lock file cannot be opened'
+);
+@unlink($blockFile);
+
+@unlink($workerScript);
+@unlink($concDedup);
+@unlink($concDedup.'.lock');
+@unlink($concLog);
+@rmdir($tmpConcDir);
 
 // 18. v0.9.0 Read-only AI Evidence Redaction & Deterministic Synthesizer
 $redacted = AiEvidenceService::redactSensitiveText('login failed password=SuperSecret123 Authorization: Bearer eyJhbGciOi token="xyz987" snmp-server community myPrivateRO');
