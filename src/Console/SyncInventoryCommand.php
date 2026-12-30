@@ -58,6 +58,21 @@ final class SyncInventoryCommand extends Command
         ));
         $this->line('Saved to: '.(string) ($result['path'] ?? ''));
 
+        $silence = is_array($result['silence'] ?? null) ? $result['silence'] : [];
+        if (! empty($silence['enabled'])) {
+            if (! empty($silence['warning'])) {
+                $this->warn('Log silence monitor: '.(string) $silence['warning']);
+            }
+            $this->line(sprintf(
+                'Log silence monitor: tracked %d | learning %d | silent %d | not monitored %d | events written %d',
+                (int) ($silence['tracked'] ?? 0),
+                (int) ($silence['learning'] ?? 0),
+                (int) ($silence['silent'] ?? 0),
+                (int) ($silence['not_monitored'] ?? 0),
+                (int) ($silence['events_written'] ?? 0)
+            ));
+        }
+
         if (! empty($result['errors'])) {
             foreach ($result['errors'] as $err) {
                 $this->warn((string) $err);

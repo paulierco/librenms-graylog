@@ -67,4 +67,8 @@ return [
 
     // Optional JSON array of regional Graylog server profiles
     'servers' => (string) env('GRAYLOG_PLUGIN_SERVERS', ''),
+
+    // Log-silence monitoring during graylog:sync-inventory (off by default)
+    'silence_events' => filter_var(env('GRAYLOG_PLUGIN_SILENCE_EVENTS', false), FILTER_VALIDATE_BOOL),
+    'silence_min_hours' => (int) env('GRAYLOG_PLUGIN_SILENCE_MIN_HOURS', 2),
 ];
