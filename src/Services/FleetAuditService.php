@@ -307,17 +307,12 @@ final class FleetAuditService
         }
 
         $eventsRes = $fetch("graylog_plugin:events:{$range}", static fn (): array => $api->searchEvents($range, 20));
-        $streamsRes = $canViewGlobal ? $fetch('graylog_plugin:streams', static fn (): array => $api->listStreams()) : ['streams' => [], 'error' => null];
-        $inputsRes = $canViewGlobal ? $fetch('graylog_plugin:inputs', static fn (): array => $api->listInputs()) : ['inputs' => [], 'error' => null];
-
-        foreach (['streams' => $streamsRes, 'inputs' => $inputsRes, 'events' => $eventsRes] as $label => $res) {
-            if (! empty($res['error'])) {
-                $base['errors'][] = ucfirst($label).': '.$res['error'];
-            }
+        if (! empty($eventsRes['error'])) {
+            $base['errors'][] = 'Events: '.$eventsRes['error'];
         }
 
-        $base['streams'] = $canViewGlobal ? ($streamsRes['streams'] ?? []) : [];
-        $base['inputs'] = $canViewGlobal ? ($inputsRes['inputs'] ?? []) : [];
+        $base['streams'] = [];
+        $base['inputs'] = [];
 
         $matchedSourceKeys = [];
         $topDevices = [];
@@ -338,10 +333,23 @@ final class FleetAuditService
         }
 
         $locNames = $this->resolveLocationNames($devices);
+        $nowTs = time();
+        $rangeStartTs = $nowTs - $range;
+        $silenceFresh = false;
         $silenceDevices = [];
-        if (class_exists(LogSilenceMonitor::class)) {
+        if (class_exists(LogSilenceMonitor::class) && LogSilenceMonitor::isEnabled()) {
             $silenceState = LogSilenceMonitor::loadState();
-            $silenceDevices = is_array($silenceState['devices'] ?? null) ? $silenceState['devices'] : [];
+            $silenceVersion = (int) ($silenceState['version'] ?? 0);
+            $silenceLastSyncAt = is_numeric($silenceState['last_sync_at'] ?? null) ? (int) $silenceState['last_sync_at'] : 0;
+            if (
+                $silenceVersion === LogSilenceMonitor::STATE_VERSION
+                && $silenceLastSyncAt > 0
+                && ($nowTs - $silenceLastSyncAt) <= 7200
+                && is_array($silenceState['devices'] ?? null)
+            ) {
+                $silenceFresh = true;
+                $silenceDevices = $silenceState['devices'];
+            }
         }
 
         // Global live (non-truncated) and cached (non-truncated) inventories show whether a suppressed alias has logs.
@@ -422,13 +430,26 @@ final class FleetAuditService
                     'audit_label' => $classification['label'],
                 ];
             } elseif ($classification['state'] === GraylogDataService::AUDIT_SILENT) {
-                $silRec = is_array($silenceDevices[(string) $id] ?? null) ? $silenceDevices[(string) $id] : null;
-                $lastActiveTs = ($silRec !== null && is_numeric($silRec['last_active'] ?? null) && (int) $silRec['last_active'] > 0)
-                    ? (int) $silRec['last_active']
-                    : null;
+                $lastActiveTs = null;
+                if ($silenceFresh) {
+                    $silRec = is_array($silenceDevices[(string) $id] ?? null) ? $silenceDevices[(string) $id] : null;
+                    $expectedHash = LogSilenceMonitor::candidatesHash($candidates);
+                    if (
+                        $silRec !== null
+                        && (string) ($silRec['candidates_hash'] ?? '') === $expectedHash
+                        && is_numeric($silRec['last_active'] ?? null)
+                        && (int) $silRec['last_active'] > 0
+                    ) {
+                        $candTs = (int) $silRec['last_active'];
+                        // Ignore times newer than the start of the selected window because this page says there are no logs in it.
+                        if ($candTs < $rangeStartTs) {
+                            $lastActiveTs = $candTs;
+                        }
+                    }
+                }
                 $lastLogLabel = $lastActiveTs !== null
-                    ? 'Last log '.LogSilenceMonitor::formatHours(max(0, time() - $lastActiveTs)).' ago.'
-                    : 'Last log: unknown';
+                    ? 'Last log '.LogSilenceMonitor::formatHours(max(0, $nowTs - $lastActiveTs)).' ago.'
+                    : 'Last log: unknown.';
                 $silentDevices[] = [
                     'device' => $device,
                     'location_name' => $devLocName,

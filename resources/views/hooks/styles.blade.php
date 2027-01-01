@@ -187,5 +187,14 @@
     .gl-status-title { font-size:19px; }
     .gl-wrap { overflow-x:clip; }
     .gl-wrap .btn-group { flex-wrap:wrap; }
+    .gl-stack-wrap { overflow-x:visible; border:0; }
+    .gl-stack-table, .gl-stack-table tbody, .gl-stack-table tr, .gl-stack-table td { display:block; width:100% !important; min-width:0 !important; box-sizing:border-box; }
+    .gl-stack-table thead { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); border:0; }
+    .gl-stack-table > tbody > tr { padding:10px 12px; border-bottom:1px solid var(--gl-rule); position:relative; }
+    .gl-stack-table > tbody > tr:last-child { border-bottom:0; }
+    .gl-stack-table > tbody > tr > td { border-bottom:0 !important; padding:3px 0 !important; text-align:left !important; white-space:normal !important; overflow-wrap:anywhere; word-break:break-word; box-shadow:none !important; }
+    .gl-stripes.gl-stack-table tbody tr:has(.label-danger) { box-shadow:inset 3px 0 0 var(--gl-err); }
+    .gl-stripes.gl-stack-table tbody tr:not(:has(.label-danger)):has(.label-warning) { box-shadow:inset 3px 0 0 var(--gl-warn); }
+    .gl-stripes.gl-stack-table tbody tr:not(:has(.label-danger, .label-warning)):has(.label-success) { box-shadow:inset 3px 0 0 var(--gl-ok); }
 }
 </style>

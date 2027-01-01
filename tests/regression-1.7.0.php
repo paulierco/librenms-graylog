@@ -322,9 +322,203 @@ try {
     check170(
         ($ovRest['totals']['authorized_devices'] ?? -1) === 1
             && ($ovRest['totals']['shadow_sources'] ?? -1) === 0
-            && str_contains($htmlRest, 'All 1 devices are sending logs')
+            && str_contains($htmlRest, 'The only device is sending logs')
             && ! str_contains($htmlRest, 'unmanaged-01.example.test'),
-        'D2: restricted user sees totals for 1 device only and zero shadow sources'
+        'D2: restricted user sees totals for 1 device only, singular headline, and zero shadow sources'
+    );
+
+    // --- PR #10 review fixes (points 1-8) ---
+    // Point 1 & 2: Stopped logging vs No logs + strict LogSilenceMonitor validation
+    $silencePath = \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::defaultStatePath();
+    $silentCands = [];
+    foreach ($ovAdmin['silentDevices'] as $sd) {
+        if ((int) $sd['device']->device_id === (int) $devSilent->device_id) {
+            $silentCands = (array) ($sd['candidates'] ?? []);
+        }
+    }
+    $silentHash = \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::candidatesHash($silentCands);
+
+    // 2a: monitor disabled -> unknown & "No logs"
+    $app['config']->set('graylog_plugin.silence_events', false);
+    \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::saveState([
+        'version' => \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::STATE_VERSION,
+        'last_sync_at' => time() - 60,
+        'devices' => [
+            (string) $devSilent->device_id => [
+                'last_active' => time() - (6 * 3600),
+                'candidates_hash' => $silentHash,
+            ],
+        ],
+    ], $silencePath);
+    CacheManager::invalidateAll();
+    $htmlSilDisabled = $renderOv($admin, $svc->fleetOverview($admin, 3600, true));
+    check170(
+        str_contains($htmlSilDisabled, 'No logs')
+            && ! str_contains($htmlSilDisabled, 'Stopped logging')
+            && str_contains($htmlSilDisabled, 'Last log: unknown.'),
+        'Review 1/2a: disabled silence monitor shows "No logs" and "Last log: unknown."'
+    );
+
+    // 2b: monitor enabled, stale state (> 2h) -> unknown & "No logs"
+    $app['config']->set('graylog_plugin.silence_events', true);
+    \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::saveState([
+        'version' => \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::STATE_VERSION,
+        'last_sync_at' => time() - 7500,
+        'devices' => [
+            (string) $devSilent->device_id => [
+                'last_active' => time() - (6 * 3600),
+                'candidates_hash' => $silentHash,
+            ],
+        ],
+    ], $silencePath);
+    CacheManager::invalidateAll();
+    $htmlSilStale = $renderOv($admin, $svc->fleetOverview($admin, 3600, true));
+    check170(
+        ! str_contains($htmlSilStale, 'Stopped logging') && str_contains($htmlSilStale, 'Last log: unknown.'),
+        'Review 2b: stale silence monitor (>2h) shows "No logs" and "Last log: unknown."'
+    );
+
+    // 2c: monitor enabled, fresh, wrong candidates_hash -> unknown & "No logs"
+    \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::saveState([
+        'version' => \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::STATE_VERSION,
+        'last_sync_at' => time() - 60,
+        'devices' => [
+            (string) $devSilent->device_id => [
+                'last_active' => time() - (6 * 3600),
+                'candidates_hash' => 'outdated-hash',
+            ],
+        ],
+    ], $silencePath);
+    CacheManager::invalidateAll();
+    $htmlSilHash = $renderOv($admin, $svc->fleetOverview($admin, 3600, true));
+    check170(
+        ! str_contains($htmlSilHash, 'Stopped logging') && str_contains($htmlSilHash, 'Last log: unknown.'),
+        'Review 2c: changed candidates_hash shows "No logs" and "Last log: unknown."'
+    );
+
+    // 2d: monitor enabled, fresh, matching hash, last_active inside selected range -> unknown & "No logs"
+    \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::saveState([
+        'version' => \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::STATE_VERSION,
+        'last_sync_at' => time() - 60,
+        'devices' => [
+            (string) $devSilent->device_id => [
+                'last_active' => time() - 1800,
+                'candidates_hash' => $silentHash,
+            ],
+        ],
+    ], $silencePath);
+    CacheManager::invalidateAll();
+    $htmlSilInRange = $renderOv($admin, $svc->fleetOverview($admin, 3600, true));
+    check170(
+        ! str_contains($htmlSilInRange, 'Stopped logging') && str_contains($htmlSilInRange, 'Last log: unknown.'),
+        'Review 2d: last_active newer than selected range start shows "No logs" and "Last log: unknown."'
+    );
+
+    // 2e: monitor enabled, fresh, matching hash, last_active older than range -> "Stopped logging" & "Last log about 6 hours ago."
+    \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::saveState([
+        'version' => \LibreNMS\Plugins\Graylog\Services\LogSilenceMonitor::STATE_VERSION,
+        'last_sync_at' => time() - 60,
+        'devices' => [
+            (string) $devSilent->device_id => [
+                'last_active' => time() - (6 * 3600),
+                'candidates_hash' => $silentHash,
+            ],
+        ],
+    ], $silencePath);
+    CacheManager::invalidateAll();
+    $htmlSilValid = $renderOv($admin, $svc->fleetOverview($admin, 3600, true));
+    check170(
+        str_contains($htmlSilValid, 'Stopped logging') && str_contains($htmlSilValid, 'Last log about 6 hours ago.'),
+        'Review 1/2e: valid fresh silence monitor shows "Stopped logging" and "Last log about 6 hours ago."'
+    );
+    @unlink($silencePath);
+    $app['config']->set('graylog_plugin.silence_events', false);
+
+    // Point 3: Responsive mobile CSS + ARIA table roles
+    $stylesSrc = (string) file_get_contents(__DIR__.'/../resources/views/hooks/styles.blade.php');
+    check170(
+        str_contains($htmlAdmin, 'role="table"')
+            && str_contains($htmlAdmin, 'role="row"')
+            && str_contains($htmlAdmin, 'role="cell"')
+            && str_contains($ovSrc, 'gl-stack-table')
+            && str_contains($stylesSrc, '.gl-stack-table'),
+        'Review 3: stacked mobile table preserves ARIA roles and defines <=600px CSS'
+    );
+
+    // Point 4: Anomaly event label from EventNormalizer::catalog() with code in title
+    $ovWithAnom = $ovAdmin;
+    $ovWithAnom['anomalies'] = [[
+        'normalized_event' => 'routing.ospf.down',
+        'template' => 'OSPF neighbor down',
+        'count' => 12,
+        'affected_sources' => 2,
+        'is_new' => true,
+        'change_pct' => null,
+    ]];
+    $htmlAnom = $renderOv($admin, $ovWithAnom);
+    check170(
+        str_contains($htmlAnom, 'title="routing.ospf.down"')
+            && str_contains($htmlAnom, '>OSPF Adjacency Down</span>'),
+        'Review 4: anomaly shows EventNormalizer catalog label with code in title'
+    );
+
+    // Point 5: Overview makes NO requests for streams or inputs
+    $serverNoSI = new FakeGraylogServer();
+    $serverNoSI->sources = ['core-01.example.test' => 50];
+    $serverNoSI->install();
+    CacheManager::invalidateAll();
+    $svc->fleetOverview($admin, 3600, true);
+    $siPaths = [];
+    foreach ($serverNoSI->requests as $req) {
+        $p = (string) ($req['path'] ?? parse_url((string) ($req['url'] ?? ''), PHP_URL_PATH));
+        if (str_contains($p, '/api/streams') || str_contains($p, '/api/system/inputs')) {
+            $siPaths[] = $p;
+        }
+    }
+    check170(
+        $siPaths === [],
+        'Review 5: opening Overview makes no request for streams or inputs',
+        $siPaths !== [] ? 'called: '.implode(', ', $siPaths) : ''
+    );
+
+    // Point 6: Singular wording (1 of 1 device, 1 of 48 devices)
+    $ov1of1 = $ovRest;
+    $ov1of1['topDevices'] = [];
+    $ov1of1['silentDevices'] = [[
+        'device' => $devLog,
+        'location_name' => 'SiteA',
+        'reachable' => true,
+        'remediation' => 'logging host <GRAYLOG_IP>',
+        'last_active_ts' => null,
+        'last_log_label' => 'Last log: unknown.',
+    ]];
+    $ov1of1['unknownDevices'] = [];
+    $ov1of1['totals']['authorized_devices'] = 1;
+    $html1of1 = $renderOv($restricted, $ov1of1);
+    $ov1of48 = $ov1of1;
+    $ov1of48['totals']['authorized_devices'] = 48;
+    $ov1of48['topDevices'] = array_fill(0, 47, ['device' => $devLog, 'messages' => 10, 'errors' => 0]);
+    $html1of48 = $renderOv($admin, $ov1of48);
+    check170(
+        str_contains($html1of1, '1 of 1 device needs attention')
+            && str_contains($html1of48, '1 of 48 devices needs attention'),
+        'Review 6: singular phrasing for "1 of 1 device needs attention" and "1 of 48 devices needs attention"'
+    );
+
+    // Point 7: Port tab and Overview alerts format timestamps in browser local time with UTC title
+    $ptSrc = (string) file_get_contents(__DIR__.'/../resources/views/hooks/port-tab.blade.php');
+    check170(
+        str_contains($ptSrc, 'd.getFullYear()')
+            && str_contains($ptSrc, 'd.getHours()')
+            && str_contains($ovSrc, 'gl-local-ts')
+            && str_contains($ovSrc, 'd.getFullYear()'),
+        'Review 7: port tab and Overview alerts convert timestamps to browser local time with UTC title'
+    );
+
+    // Point 8: <GRAYLOG_IP> replacement hint next to Copy button
+    check170(
+        str_contains($html1of1, 'Replace <code>&lt;GRAYLOG_IP&gt;</code> with your Graylog address'),
+        'Review 8: syslog setup shows <GRAYLOG_IP> hint next to Copy button'
     );
 
     // 5. Graylog down: never says "all good"

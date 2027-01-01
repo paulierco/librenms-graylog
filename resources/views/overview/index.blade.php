@@ -12,6 +12,7 @@
     $invMode = $inventoryMeta['mode'] ?? 'live';
     $invAge = $inventoryMeta['age_seconds'] ?? null;
     $deviceTabEnabled = (bool) \LibreNMS\Plugins\Graylog\Services\SettingsStore::cfg('graylog_plugin.device_tab', true);
+    $evCatalog = \LibreNMS\Plugins\Graylog\Services\EventNormalizer::catalog();
 
     $rangeLabels = [900 => 'Last 15 minutes', 3600 => 'Last hour', 21600 => 'Last 6 hours', 86400 => 'Last 24 hours', 604800 => 'Last 7 days'];
     $rangeHuman = $rangeLabels[$range] ?? ('Last '.max(1, (int) round($range / 60)).' min');
@@ -29,7 +30,8 @@
         $isUp = ! empty($sItem['reachable']);
         $loc = trim((string) ($sItem['location_name'] ?? ''));
         $metaLine = trim(($sDev->os ?? '').($loc !== '' ? ', '.$loc : ''), ', ');
-        $lastLogText = (string) ($sItem['last_log_label'] ?? 'Last log: unknown');
+        $lastLogText = rtrim((string) ($sItem['last_log_label'] ?? 'Last log: unknown.'), '.').'.';
+        $hasLastLog = ($sItem['last_active_ts'] ?? null) !== null;
         if ($isUp) {
             $countUpSilent++;
             $attentionRows[] = [
@@ -37,7 +39,7 @@
                 'hostname' => (string) $sDev->hostname,
                 'device_id' => (int) $sDev->device_id,
                 'meta' => $metaLine,
-                'problem' => 'Stopped logging',
+                'problem' => $hasLastLog ? 'Stopped logging' : 'No logs',
                 'detail' => $lastLogText.' LibreNMS can reach it, but Graylog has no logs from it in this window.',
                 'action' => 'setup',
                 'remediation' => (string) ($sItem['remediation'] ?? ''),
@@ -105,6 +107,8 @@
     $attentionCount = $countUpSilent + $countName + $countDown;
     $sumCheck = $countLogging + $countUpSilent + $countName + $countDown + $countNotChecked;
 
+    $devWord = $totalDevices === 1 ? 'device' : 'devices';
+    $needVerb = $attentionCount === 1 ? 'needs' : 'need';
     if ($auditDown) {
         $headline = 'Graylog could not be reached — device status is unknown.';
         $subline = $rangeHuman.'. Devices are not marked as silent during an outage.';
@@ -113,16 +117,18 @@
         $subline = $rangeHuman.'.';
     } elseif ($countNotChecked > 0 || $auditState === 'incomplete_results') {
         if ($attentionCount > 0) {
-            $headline = "{$attentionCount} of {$totalDevices} devices need attention ({$countNotChecked} not checked)";
+            $headline = "{$attentionCount} of {$totalDevices} {$devWord} {$needVerb} attention ({$countNotChecked} not checked)";
         } else {
-            $headline = "{$countNotChecked} of {$totalDevices} devices could not be checked";
+            $headline = "{$countNotChecked} of {$totalDevices} {$devWord} could not be checked";
         }
         $subline = number_format($countLogging).' logging normally. '.$rangeHuman.'.';
     } elseif ($attentionCount === 0) {
-        $headline = "All {$totalDevices} devices are sending logs";
+        $headline = $totalDevices === 1
+            ? 'The only device is sending logs'
+            : "All {$totalDevices} devices are sending logs";
         $subline = $rangeHuman.'.';
     } else {
-        $headline = "{$attentionCount} of {$totalDevices} devices need attention";
+        $headline = "{$attentionCount} of {$totalDevices} {$devWord} {$needVerb} attention";
         $subline = number_format($countLogging).' '.($countLogging === 1 ? 'device is' : 'devices are').' sending logs normally. '.$rangeHuman.'.';
     }
 
@@ -227,16 +233,16 @@
                             </div>
                         </div>
                     </div>
-                    <div class="table-responsive">
-                        <table class="table table-condensed table-hover gl-stripes" id="gl-attention-table">
-                            <thead>
-                                <tr>
-                                    <th>Device</th>
-                                    <th>Problem</th>
-                                    <th>What to do</th>
+                    <div class="table-responsive gl-stack-wrap">
+                        <table class="table table-condensed table-hover gl-stripes gl-stack-table" id="gl-attention-table" role="table">
+                            <thead role="rowgroup">
+                                <tr role="row">
+                                    <th role="columnheader">Device</th>
+                                    <th role="columnheader">Problem</th>
+                                    <th role="columnheader">What to do</th>
                                 </tr>
                             </thead>
-                            <tbody>
+                            <tbody role="rowgroup">
                                 @forelse ($attentionRows as $idx => $row)
                                     @php
                                         $devUrl = $deviceTabEnabled
@@ -244,24 +250,29 @@
                                             : url('/device/'.$row['device_id']);
                                         $setupId = 'gl-setup-'.$idx;
                                     @endphp
-                                    <tr class="gl-att-row" data-cat="{{ $row['category'] }}">
-                                        <td>
+                                    <tr class="gl-att-row" data-cat="{{ $row['category'] }}" role="row">
+                                        <td role="cell">
                                             <a href="{{ $devUrl }}"><strong>{{ $row['hostname'] }}</strong></a>
                                             @if ($row['meta'] !== '')
                                                 <div class="text-muted" style="font-size:11px;">{{ $row['meta'] }}</div>
                                             @endif
                                         </td>
-                                        <td>
+                                        <td role="cell">
                                             <span class="label {{ $row['badge_class'] }}">{{ $row['problem'] }}</span>
                                             <div class="text-muted" style="font-size:11px;margin-top:3px;">{{ $row['detail'] }}</div>
                                             @if ($row['action'] === 'setup' && $row['remediation'] !== '')
                                                 <div class="gl-setup-box" id="{{ $setupId }}" hidden>
                                                     <code>{{ $row['remediation'] }}</code>
-                                                    <button type="button" class="btn btn-default btn-xs gl-copy-btn" data-copy-text="{{ $row['remediation'] }}">Copy</button>
+                                                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                                                        @if (str_contains($row['remediation'], '<GRAYLOG_IP>'))
+                                                            <span class="text-muted" style="font-size:11px;">Replace <code>&lt;GRAYLOG_IP&gt;</code> with your Graylog address</span>
+                                                        @endif
+                                                        <button type="button" class="btn btn-default btn-xs gl-copy-btn" data-copy-text="{{ $row['remediation'] }}">Copy</button>
+                                                    </div>
                                                 </div>
                                             @endif
                                         </td>
-                                        <td style="white-space:nowrap;">
+                                        <td role="cell" style="white-space:nowrap;">
                                             @if ($row['action'] === 'setup' && $row['remediation'] !== '')
                                                 <button type="button" class="btn btn-default btn-xs gl-setup-toggle" aria-expanded="false" aria-controls="{{ $setupId }}">Show syslog setup</button>
                                             @elseif ($row['action'] === 'identity')
@@ -276,8 +287,8 @@
                                         </td>
                                     </tr>
                                 @empty
-                                    <tr>
-                                        <td colspan="3" class="text-center text-muted" style="padding:16px;">
+                                    <tr role="row">
+                                        <td colspan="3" role="cell" class="text-center text-muted" style="padding:16px;">
                                             @if ($auditDown)
                                                 Graylog could not be reached. No devices are listed as silent.
                                             @elseif ($totalDevices === 0)
@@ -341,30 +352,34 @@
                 {{-- New or unusual messages --}}
                 <div class="panel panel-default" id="gl-anom-panel">
                     <div class="panel-heading"><strong>New or unusual messages</strong></div>
-                    <div class="table-responsive">
-                        <table class="table table-condensed table-hover gl-stripes" id="gl-anom-table">
-                            <thead>
-                                <tr>
-                                    <th>Message</th>
-                                    <th class="text-right">Why</th>
+                    <div class="table-responsive gl-stack-wrap">
+                        <table class="table table-condensed table-hover gl-stripes gl-stack-table" id="gl-anom-table" role="table">
+                            <thead role="rowgroup">
+                                <tr role="row">
+                                    <th role="columnheader">Message</th>
+                                    <th role="columnheader" class="text-right">Why</th>
                                 </tr>
                             </thead>
-                            <tbody>
+                            <tbody role="rowgroup">
                                 @forelse ($anomalies as $an)
                                     @php
                                         $anCount = (int) ($an['count'] ?? 0);
                                         $anSources = (int) ($an['affected_sources'] ?? 0);
                                         $anText = (string) ($an['template'] ?? '');
                                     @endphp
-                                    <tr class="gl-page-row">
-                                        <td style="font-size:12px;word-break:break-word;">
+                                    <tr class="gl-page-row" role="row">
+                                        <td role="cell" style="font-size:12px;word-break:break-word;">
                                             @if (! empty($an['normalized_event']))
-                                                <span class="gl-ev-tag">{{ $an['normalized_event'] }}</span>
+                                                @php
+                                                    $evCode = (string) $an['normalized_event'];
+                                                    $evLabel = (string) ($evCatalog[$evCode]['label'] ?? $evCode);
+                                                @endphp
+                                                <span class="gl-ev-tag" title="{{ $evCode }}">{{ $evLabel }}</span>
                                             @endif
                                             <div class="gl-msg-cell">{{ \Illuminate\Support\Str::limit($anText, 120) }}</div>
                                             <div class="text-muted" style="font-size:11px;">{{ number_format($anCount) }} times on {{ number_format($anSources) }} {{ $anSources === 1 ? 'device' : 'devices' }}</div>
                                         </td>
-                                        <td class="text-right" style="white-space:nowrap;">
+                                        <td role="cell" class="text-right" style="white-space:nowrap;">
                                             @if (! empty($an['is_new']))
                                                 <span class="label label-info">New today</span>
                                             @elseif (($an['change_pct'] ?? null) !== null && $an['change_pct'] >= 100)
@@ -485,7 +500,8 @@
                                     $isAlert = ! empty($evWrap['alert']);
                                 @endphp
                                 <tr class="gl-page-row">
-                                    <td style="white-space:nowrap;font-size:11px;">{{ $ev['timestamp'] ?? '' }}</td>
+                                    @php $evTs = (string) ($ev['timestamp'] ?? ''); @endphp
+                                    <td class="gl-local-ts" data-utc="{{ $evTs }}" title="{{ $evTs }}" style="white-space:nowrap;font-size:11px;">{{ $evTs }}</td>
                                     <td>{{ $ev['message'] ?? '' }}</td>
                                     <td><span class="label {{ $isAlert ? 'label-danger' : 'label-info' }}">{{ $isAlert ? 'Alert' : 'Event' }}</span></td>
                                 </tr>
@@ -503,6 +519,22 @@
 
 <script>
 (function () {
+    function pad2(n) { return (n < 10 ? '0' : '') + n; }
+    function formatTs(iso) {
+        if (!iso) return '';
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
+            + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+    }
+    document.querySelectorAll('.gl-local-ts').forEach(function (el) {
+        var utc = el.getAttribute('data-utc') || '';
+        if (utc) {
+            el.setAttribute('title', utc);
+            el.textContent = formatTs(utc);
+        }
+    });
+
     function copyText(text, btn) {
         function done(ok) {
             var old = btn.textContent;
