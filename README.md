@@ -2,7 +2,7 @@
 
 See your Graylog logs inside LibreNMS, matched to the right device.
 
-![Graylog tab on a device page](docs/screenshots/device-tab.jpg)
+![Graylog tab on a device page, with made-up devices](docs/screenshots/device-tab.jpg)
 
 ## What it does
 
