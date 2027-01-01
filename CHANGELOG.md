@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Redesigned the Device Graylog tab around a single search row (search, time range, Live on/off, Export CSV/JSON dropdown, and Share link) with no "More" menu, active filter chips with `×` and "Clear all", and a "Saved searches" menu combining Settings filters with existing browser bookmarks.
+- Added the left "Narrow down" panel with full-window Severity counts loaded after the messages (showing "Numbers not available" on failure, never `0`) plus page-scoped counts marked "on this page" for What happened, Port (with port search and dropdown), Part of the device (with `×` to hide), and Stream.
+- Replaced the chart with a 90 px unstretched bar chart showing hover tooltips, click-to-zoom, a "Zoom out" button, and browser local time by default with a remembered UTC switch (custom date inputs follow the active timezone while requests stay in UTC).
+- Renamed views to "Messages", "Group repeats", and "With alerts and changes", added expanded row actions ("Show 5 min around it", "Hide messages like this", "Open port" when matched, and "Copy"), kept open rows and the current page intact during live refresh, and moved source identity and related tools into a collapsible "Device info & related tools" footer section.
+
 ## 1.7.0 - 2027-01-01
 
 Streams, Inputs, and stream rules moved from Fleet Overview to the **Graylog server** page. Since v1.6.0, at most 8 interactive Graylog requests run at the same time (`GRAYLOG_PLUGIN_MAX_INTERACTIVE_CONCURRENCY`, now documented in `docs/configuration.md`).

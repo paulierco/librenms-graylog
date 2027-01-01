@@ -6,6 +6,66 @@
             .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
+    function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+    function detectTimeZoneName() {
+        try {
+            return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local';
+        } catch (e) {
+            return 'Local';
+        }
+    }
+
+    function formatTsInMode(iso, tzMode) {
+        if (!iso) return '';
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        if (tzMode === 'utc') {
+            return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
+                + ' ' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds());
+        }
+        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
+            + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+    }
+
+    function formatAxisTimeInMode(iso, tzMode) {
+        if (!iso) return '';
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        if (tzMode === 'utc') {
+            return pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes());
+        }
+        return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    }
+
+    function isoToDatetimeLocalInput(iso, tzMode) {
+        if (!iso) return '';
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        if (tzMode === 'utc') {
+            return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
+                + 'T' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes());
+        }
+        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
+            + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    }
+
+    function datetimeLocalInputToUtcIso(val, tzMode) {
+        var m = String(val || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+        if (!m) return '';
+        var y = parseInt(m[1], 10);
+        var mo = parseInt(m[2], 10);
+        var da = parseInt(m[3], 10);
+        var hh = parseInt(m[4], 10);
+        var mm = parseInt(m[5], 10);
+        var ss = m[6] ? parseInt(m[6], 10) : 0;
+        var d = tzMode === 'utc'
+            ? new Date(Date.UTC(y, mo - 1, da, hh, mm, ss))
+            : new Date(y, mo - 1, da, hh, mm, ss);
+        if (isNaN(d.getTime())) return '';
+        return d.toISOString();
+    }
+
     function shouldShowAmbiguousNotice(data, filters) {
         if (!data || !data.ok) return false;
         var rows = Array.isArray(data.rows) ? data.rows : [];
@@ -28,16 +88,174 @@
         return msg;
     }
 
+    function findMatchingPortId(row, ports) {
+        if (!row || !Array.isArray(ports) || !ports.length) return null;
+        var haystack = String(row.message || '');
+        var f = row.fields || {};
+        if (f.interface) haystack += ' ' + String(f.interface);
+        if (f.port) haystack += ' ' + String(f.port);
+        if (f.ifName) haystack += ' ' + String(f.ifName);
+        var sorted = ports.slice().sort(function (a, b) {
+            return String(b.name || '').length - String(a.name || '').length;
+        });
+        for (var i = 0; i < sorted.length; i++) {
+            var p = sorted[i];
+            var name = String(p.name || '').trim();
+            if (!name) continue;
+            var safe = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            var re = /^\d+$/.test(name)
+                ? new RegExp('\\b(?:port|interface|intf)\\s+' + safe + '(?![A-Za-z0-9/])', 'i')
+                : new RegExp('(^|[^A-Za-z0-9/])' + safe + '($|[^A-Za-z0-9/])', 'i');
+            if (re.test(haystack)) {
+                return Number(p.port_id);
+            }
+        }
+        return null;
+    }
+
+    function buildHidePatternFromRow(row) {
+        if (!row) return '';
+        var origMsg = String(row.message || '');
+        // Split message at variable parts: digits, slashes, IPs, MACs, IDs, times, and punctuation boundaries.
+        var rawTokens = origMsg.split(/[\s,;:()\[\]{}=<>|]+/);
+        var runs = [];
+        var curRun = [];
+        for (var i = 0; i < rawTokens.length; i++) {
+            var tok = rawTokens[i];
+            if (!tok) {
+                if (curRun.length) { runs.push(curRun); curRun = []; }
+                continue;
+            }
+            var isVariable = /[\d\/\\@#%$*+~`"'^!?]/.test(tok) || !/^[A-Za-z][A-Za-z_-]*$/.test(tok);
+            if (isVariable) {
+                if (curRun.length) { runs.push(curRun); curRun = []; }
+            } else {
+                curRun.push(tok);
+            }
+        }
+        if (curRun.length) runs.push(curRun);
+
+        function phraseExistsInMessage(phrase, message) {
+            var pWords = String(phrase || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+            var mWords = String(message || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+            if (!pWords.length || pWords.length > mWords.length) return false;
+            for (var a = 0; a <= mWords.length - pWords.length; a++) {
+                var ok = true;
+                for (var b = 0; b < pWords.length; b++) {
+                    if (mWords[a + b] !== pWords[b]) { ok = false; break; }
+                }
+                if (ok) return true;
+            }
+            return false;
+        }
+
+        // Longest run of >= 2 consecutive fixed words
+        var bestRun = [];
+        for (var r = 0; r < runs.length; r++) {
+            if (runs[r].length >= 2 && runs[r].length > bestRun.length) {
+                bestRun = runs[r];
+            }
+        }
+        if (bestRun.length >= 2) {
+            var bestPhrase = bestRun.join(' ');
+            if (phraseExistsInMessage(bestPhrase, origMsg)) return bestPhrase;
+        }
+
+        // Fallback: single fixed word with >= 5 letters
+        var bestWord = '';
+        for (var r2 = 0; r2 < runs.length; r2++) {
+            for (var w = 0; w < runs[r2].length; w++) {
+                var cand = runs[r2][w];
+                if (cand.length >= 5 && cand.length > bestWord.length && phraseExistsInMessage(cand, origMsg)) {
+                    bestWord = cand;
+                }
+            }
+        }
+        if (bestWord !== '') return bestWord;
+
+        // Fallback: subsystem name ONLY if it actually appears in the message
+        if (row.subsystem) {
+            var subTok = String(row.subsystem).split('/')[0].trim();
+            if (subTok.length >= 5 && !/[\d\/]/.test(subTok) && phraseExistsInMessage(subTok, origMsg)) {
+                return subTok;
+            }
+        }
+        return '';
+    }
+
+    function humanRangeLabel(sec) {
+        var n = parseInt(sec, 10) || 3600;
+        if (n % 86400 === 0) {
+            var d = n / 86400;
+            return d === 1 ? 'Last day' : 'Last ' + d + ' days';
+        }
+        if (n % 3600 === 0) {
+            var h = n / 3600;
+            return h === 1 ? 'Last hour' : 'Last ' + h + ' hours';
+        }
+        var m = Math.max(1, Math.round(n / 60));
+        return m === 1 ? 'Last 1 minute' : 'Last ' + m + ' minutes';
+    }
+
+    function formatTermChipLabel(term, catalog) {
+        var raw = String(term == null ? '' : term).trim();
+        var isExc = /^NOT\s+/i.test(raw);
+        var body = raw.replace(/^NOT\s+/i, '').trim();
+        var unwrapped = (body.length >= 2 && body.charAt(0) === '(' && body.charAt(body.length - 1) === ')')
+            ? body.slice(1, -1).trim()
+            : body;
+        var cat = catalog || {};
+        var keys = Object.keys(cat);
+        for (var i = 0; i < keys.length; i++) {
+            var entry = cat[keys[i]];
+            if (!entry || !entry.lucene) continue;
+            var luc = String(entry.lucene).trim();
+            if (body === luc || unwrapped === luc || ('(' + luc + ')') === body) {
+                return { label: String(entry.label || keys[i]), title: raw, isExc: isExc, isEvent: true };
+            }
+        }
+        var clean = body.replace(/^"(.*)"$/, '$1');
+        return { label: (isExc ? 'Hide ' : '') + clean, title: raw, isExc: isExc, isEvent: false };
+    }
+
+    function computeSeverityCounts(st) {
+        var s = st || {};
+        var err = Number(s.error || 0);
+        var warn = Number(s.warning || 0);
+        var info = Number(s.info || 0);
+        var unk = Number(s.unknown || 0);
+        var all = typeof s.total === 'number' ? Number(s.total) : (err + warn + info + unk);
+        return { err: err, warnOrWorse: err + warn, all: all, unknown: unk };
+    }
+
+    function shouldDeferLiveUpdate(ctx) {
+        var c = ctx || {};
+        return Boolean(c.hasOpenRow) || Number(c.page || 1) > 1 || Number(c.scrollY || 0) > 120;
+    }
+
     if (typeof window !== 'undefined') {
         window.__glDeviceNotice = {
             shouldShowAmbiguousNotice: shouldShowAmbiguousNotice,
             buildAmbiguousNoticeHtml: buildAmbiguousNoticeHtml
+        };
+        window.__glDeviceTz = {
+            detectTimeZoneName: detectTimeZoneName,
+            formatTsInMode: formatTsInMode,
+            formatAxisTimeInMode: formatAxisTimeInMode,
+            isoToDatetimeLocalInput: isoToDatetimeLocalInput,
+            datetimeLocalInputToUtcIso: datetimeLocalInputToUtcIso
+        };
+        window.__glDeviceHelpers = {
+            findMatchingPortId: findMatchingPortId,
+            buildHidePatternFromRow: buildHidePatternFromRow
         };
     }
 
     var root = document.getElementById('gl-device-app');
     if (!root) return;
 
+    var deviceId = root.getAttribute('data-device-id') || '';
+    var deviceUrlBase = String(root.getAttribute('data-device-url-base') || ('/device/' + encodeURIComponent(deviceId))).replace(/\/+$/, '');
     var searchUrl = root.getAttribute('data-search-url');
     var timelineUrl = root.getAttribute('data-timeline-url');
     var investigateUrl = root.getAttribute('data-investigate-url');
@@ -45,11 +263,30 @@
     var identityUrl = root.getAttribute('data-identity-url') || '';
     var csrf = root.getAttribute('data-csrf');
 
+    var devicePorts = [];
+    var quickFilters = [];
+    var eventCatalog = {};
+    try { devicePorts = JSON.parse(root.getAttribute('data-ports-json') || '[]') || []; } catch (e) {}
+    try { quickFilters = JSON.parse(root.getAttribute('data-quick-filters-json') || '[]') || []; } catch (e) {}
+    try { eventCatalog = JSON.parse(root.getAttribute('data-event-catalog-json') || '{}') || {}; } catch (e) {}
+
+    var portById = {};
+    devicePorts.forEach(function (p) { portById[String(p.port_id)] = p; });
+
+    var tzKey = 'librenms_graylog_tz_v1';
+    var savedTz = 'local';
+    try {
+        var rawTz = localStorage.getItem(tzKey);
+        if (rawTz === 'utc' || rawTz === 'local') savedTz = rawTz;
+    } catch (e) {}
+
     var state = {
         range: parseInt(root.getAttribute('data-default-range') || '3600', 10),
+        prevWindow: null,
         from: root.getAttribute('data-initial-from') || '',
         to: root.getAttribute('data-initial-to') || '',
         limit: parseInt(root.getAttribute('data-default-limit') || '50', 10),
+        settingsLimit: parseInt(root.getAttribute('data-settings-limit') || root.getAttribute('data-default-limit') || '50', 10),
         page: 1,
         q: root.getAttribute('data-initial-q') || '',
         extraTerms: [],
@@ -57,9 +294,15 @@
         stream: root.getAttribute('data-initial-stream') || '',
         level: root.getAttribute('data-initial-level') || '',
         viewMode: root.getAttribute('data-initial-view') || 'raw',
-        tzMode: 'utc',
+        tzMode: savedTz,
+        tzName: detectTimeZoneName(),
         lastRows: [],
-        timer: null
+        severityTotals: null,
+        facetsError: false,
+        openRowKeys: {},
+        liveIntervalSec: 0,
+        timer: null,
+        reqSeq: 0
     };
     if (state.portId === '0') state.portId = '';
 
@@ -71,7 +314,6 @@
     var errBox = document.getElementById('gl-error-box');
     var ambigBox = document.getElementById('gl-ambiguous-notice');
     var histoEl = document.getElementById('gl-histogram');
-    var subBar = document.getElementById('gl-sub-bar');
     var summaryEl = document.getElementById('gl-summary-count');
     var winTotalsEl = document.getElementById('gl-window-totals');
     var pageInfoEl = document.getElementById('gl-page-info');
@@ -81,16 +323,29 @@
     var csvLink = document.getElementById('gl-export-csv');
     var jsonLink = document.getElementById('gl-export-json');
     var queryInput = document.getElementById('gl-query');
+    var rangeSelect = document.getElementById('gl-range-select');
     var portSelect = document.getElementById('gl-port');
     var streamSelect = document.getElementById('gl-stream');
-    var levelSelect = document.getElementById('gl-level');
     var limitSelect = document.getElementById('gl-limit');
     var autoRefreshEl = document.getElementById('gl-autorefresh');
-    var moreWrap = document.getElementById('gl-more-wrap');
-    var moreBtn = document.getElementById('gl-more-btn');
-    var moreMenu = document.getElementById('gl-more-menu');
-    var moreBadge = document.getElementById('gl-more-badge');
+    var liveBtn = document.getElementById('gl-live-btn');
+    var tzBtn = document.getElementById('gl-tz-btn');
+    var zoomOutBtn = document.getElementById('gl-zoom-out-btn');
+    var activeChipsEl = document.getElementById('gl-active-chips');
+    var clearBtn = document.getElementById('gl-clear-btn');
     var tsColHead = document.getElementById('gl-ts-col-head');
+    var facetSevEl = document.getElementById('gl-facet-severity');
+    var facetEvEl = document.getElementById('gl-facet-events');
+    var facetPortEl = document.getElementById('gl-facet-ports');
+    var facetSubEl = document.getElementById('gl-facet-subsystems');
+    var absBarEl = document.getElementById('gl-abs-bar');
+    var absFromEl = document.getElementById('gl-abs-from');
+    var absToEl = document.getElementById('gl-abs-to');
+    var absTzLabel = document.getElementById('gl-abs-tz-label');
+    var liveNewBtn = document.getElementById('gl-live-new-btn');
+    var narrowToggle = document.getElementById('gl-narrow-toggle');
+    var narrowAside = document.getElementById('gl-narrow-aside');
+    var narrowBadge = document.getElementById('gl-narrow-badge');
 
     function copyTextWithFallback(text, onDone) {
         function fallback() {
@@ -118,37 +373,35 @@
         }
     }
 
-    function updateMoreBadge() {
-        if (!moreBadge) return;
-        var active = 0;
-        if (state.portId) active++;
-        if (state.stream) active++;
-        if (autoRefreshEl && parseInt(autoRefreshEl.value || '0', 10) > 0) active++;
-        moreBadge.textContent = String(active);
-        moreBadge.style.display = active > 0 ? 'inline-block' : 'none';
-    }
-
-    function setMoreOpen(open) {
-        if (!moreMenu || !moreBtn) return;
-        moreMenu.style.display = open ? 'block' : 'none';
-        moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
-
-    if (moreBtn && moreMenu) {
-        moreBtn.addEventListener('click', function (ev) {
+    function wireDropdown(wrapId, btnId, menuId) {
+        var wrap = document.getElementById(wrapId);
+        var btn = document.getElementById(btnId);
+        var menu = document.getElementById(menuId);
+        if (!wrap || !btn || !menu) return function () {};
+        function setOpen(open) {
+            menu.style.display = open ? 'block' : 'none';
+            btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        btn.addEventListener('click', function (ev) {
             ev.stopPropagation();
-            setMoreOpen(moreMenu.style.display === 'none');
+            setOpen(menu.style.display === 'none');
         });
         document.addEventListener('click', function (ev) {
-            if (moreWrap && !moreWrap.contains(ev.target)) {
-                setMoreOpen(false);
-            }
+            if (!wrap.contains(ev.target)) setOpen(false);
         });
         document.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Escape') {
-                setMoreOpen(false);
-            }
+            if (ev.key === 'Escape') setOpen(false);
         });
+        return setOpen;
+    }
+
+    var setExportOpen = wireDropdown('gl-export-wrap', 'gl-export-btn', 'gl-export-menu');
+    var setSavedOpen = wireDropdown('gl-saved-wrap', 'gl-saved-btn', 'gl-saved-menu');
+
+    function rowStableKey(row) {
+        if (!row) return '';
+        if (row.id) return 'id:' + String(row.id);
+        return 'tm:' + String(row.timestamp || '') + '|' + String(row.message || '').slice(0, 80);
     }
 
     function sevKey(level) {
@@ -158,8 +411,41 @@
         return level <= 6 ? 'info' : 'debug';
     }
 
+    function sevLabel(level) {
+        var map = { '2': 'Critical or worse', '3': 'Error or worse', '4': 'Warning or worse', '5': 'Notice or worse', '6': 'Info or worse', '7': 'Debug or worse' };
+        return map[String(level)] || ('Level <= ' + level);
+    }
+
+    function eventLabelFor(code) {
+        if (!code) return '';
+        var entry = eventCatalog[String(code)];
+        return (entry && entry.label) ? String(entry.label) : String(code);
+    }
+
+    function formatTs(iso) {
+        return formatTsInMode(iso, state.tzMode);
+    }
+
+    function updateTzUi() {
+        if (tzBtn) {
+            tzBtn.textContent = state.tzMode === 'utc'
+                ? 'UTC · Switch to local time'
+                : 'Local time (' + state.tzName + ') · Switch to UTC';
+        }
+        if (absTzLabel) {
+            absTzLabel.textContent = state.tzMode === 'utc'
+                ? 'Choose dates (UTC):'
+                : 'Choose dates (' + state.tzName + '):';
+        }
+        if (absFromEl && state.from) absFromEl.value = isoToDatetimeLocalInput(state.from, state.tzMode);
+        if (absToEl && state.to) absToEl.value = isoToDatetimeLocalInput(state.to, state.tzMode);
+        if (tsColHead) {
+            tsColHead.textContent = state.tzMode === 'utc' ? 'Time (UTC)' : 'Time (' + state.tzName + ')';
+        }
+    }
+
     function emptyRowHtml() {
-        return '<tr><td colspan="5" style="padding:14px;"><div class="gl-empty">' +
+        return '<tr role="row"><td colspan="4" role="cell" style="padding:14px;"><div class="gl-empty">' +
             '<div class="gl-empty-icon"><i class="fa fa-inbox" aria-hidden="true"></i></div>' +
             '<div><div class="gl-empty-title">No logs found</div>' +
             '<div class="gl-empty-body">Try a longer time range, or clear the search and filters.</div></div></div></td></tr>';
@@ -167,43 +453,67 @@
 
     function sevBadge(level, name) {
         var cls = 'gl-sev-debug';
-        if (level !== null && level <= 3) cls = 'gl-sev-err';
-        else if (level === 4) cls = 'gl-sev-warn';
-        else if (level !== null && level <= 6) cls = 'gl-sev-info';
-        var label = (level !== null ? '(' + level + ') ' : '') + (name || 'Unknown');
-        return '<span class="gl-sev-badge ' + cls + '">' + esc(label) + '</span>';
-    }
-
-    function formatTs(iso) {
-        if (!iso) return '';
-        if (state.tzMode !== 'local') return String(iso);
-        var d = new Date(iso);
-        if (isNaN(d.getTime())) return String(iso);
-        return d.getFullYear() + '-' +
-            String(d.getMonth() + 1).padStart(2, '0') + '-' +
-            String(d.getDate()).padStart(2, '0') + ' ' +
-            String(d.getHours()).padStart(2, '0') + ':' +
-            String(d.getMinutes()).padStart(2, '0') + ':' +
-            String(d.getSeconds()).padStart(2, '0');
+        if (level !== null && level !== undefined) {
+            if (level <= 3) cls = 'gl-sev-err';
+            else if (level === 4) cls = 'gl-sev-warn';
+            else if (level <= 6) cls = 'gl-sev-info';
+        } else {
+            cls = 'gl-sev-unk';
+        }
+        var label = name || (level !== null && level !== undefined ? ('Level ' + level) : 'Unknown');
+        return '<span class="gl-sev-badge ' + cls + '" title="Syslog level ' + esc(level == null ? '?' : level) + '">' + esc(label) + '</span>';
     }
 
     function highlightMsg(text, query) {
-        var escaped = esc(text);
-        if (!query || !query.trim()) return escaped;
+        var plain = String(text == null ? '' : text);
+        if (!query || !query.trim()) return esc(plain);
+        // Strip NOT clauses (NOT field:"...", NOT "...", NOT word) so hidden words are never highlighted
+        var cleanedQ = String(query)
+            .replace(/\bNOT\s+[A-Za-z0-9_.-]+:"(?:\\.|[^"\\])*"/gi, ' ')
+            .replace(/\bNOT\s+"(?:\\.|[^"\\])*"/gi, ' ')
+            .replace(/\bNOT\s+\S+/gi, ' ');
         var tokens = [];
         var re = /"([^"]{2,40})"|\b([A-Za-z0-9._\/-]{3,32})\b/g;
         var m;
-        while ((m = re.exec(query)) !== null && tokens.length < 6) {
+        while ((m = re.exec(cleanedQ)) !== null && tokens.length < 8) {
             var tok = (m[1] || m[2] || '').trim();
             if (!tok || /^(AND|OR|NOT|level|source|action|gl2_remote_ip)$/i.test(tok)) continue;
             tokens.push(tok);
         }
-        if (!tokens.length) return escaped;
+        if (!tokens.length) return esc(plain);
+
+        // Find all match spans in the PLAIN text first, merge overlaps, then escape each segment separately
+        var ranges = [];
         tokens.forEach(function (tok) {
-            var safeTok = esc(tok).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            escaped = escaped.replace(new RegExp('(' + safeTok + ')', 'gi'), '<mark style="padding:0 2px;background:#fff3cd;color:#000;">$1</mark>');
+            var reTok = new RegExp(tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+            var tm;
+            while ((tm = reTok.exec(plain)) !== null) {
+                if (tm[0].length > 0) {
+                    ranges.push([tm.index, tm.index + tm[0].length]);
+                }
+                if (reTok.lastIndex === tm.index) reTok.lastIndex++;
+            }
         });
-        return escaped;
+        if (!ranges.length) return esc(plain);
+        ranges.sort(function (a, b) { return a[0] - b[0] || b[1] - a[1]; });
+        var merged = [ranges[0]];
+        for (var i = 1; i < ranges.length; i++) {
+            var prev = merged[merged.length - 1];
+            if (ranges[i][0] <= prev[1]) {
+                if (ranges[i][1] > prev[1]) prev[1] = ranges[i][1];
+            } else {
+                merged.push(ranges[i]);
+            }
+        }
+        var out = '';
+        var cursor = 0;
+        merged.forEach(function (r) {
+            if (r[0] > cursor) out += esc(plain.slice(cursor, r[0]));
+            out += '<mark style="padding:0 2px;background:#fff3cd;color:#000;">' + esc(plain.slice(r[0], r[1])) + '</mark>';
+            cursor = r[1];
+        });
+        if (cursor < plain.length) out += esc(plain.slice(cursor));
+        return out;
     }
 
     function buildParams() {
@@ -226,8 +536,8 @@
     function syncShareUrl() {
         if (!window.history || !window.history.replaceState) return;
         var p = buildParams();
-        p.delete('limit');
-        p.delete('page');
+        if (state.page === 1) p.delete('page');
+        if (state.limit === state.settingsLimit) p.delete('limit');
         if (state.viewMode !== 'raw') p.set('view', state.viewMode);
         var qs = p.toString();
         window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
@@ -265,16 +575,22 @@
         return parts.join(' AND ');
     }
 
-    function appendQueryTerm(term) {
-        var clean = String(term == null ? '' : term).trim();
-        if (!clean) return;
+    function syncUnsavedQuery() {
+        if (!queryInput) return;
         if (!Array.isArray(state.extraTerms)) state.extraTerms = [];
         var curVal = String(queryInput.value == null ? '' : queryInput.value).trim();
         var composed = composeFlatQuery(queryInput._baseQuery != null ? queryInput._baseQuery : state.q, state.extraTerms);
         if (curVal !== composed) {
             state.extraTerms = [];
             queryInput._baseQuery = curVal;
+            state.q = curVal;
         }
+    }
+
+    function appendQueryTerm(term) {
+        var clean = String(term == null ? '' : term).trim();
+        if (!clean) return;
+        syncUnsavedQuery();
         if (state.extraTerms.indexOf(clean) === -1) {
             state.extraTerms.push(clean);
         }
@@ -290,121 +606,487 @@
         appendQueryTerm(term);
     }
 
-    function renderSubsystemChips(subsystems) {
-        if (!subBar) return;
-        if (!subsystems || !subsystems.length) {
-            subBar.style.display = 'none';
-            subBar.innerHTML = '';
-            return;
+    function renderActiveChips() {
+        if (!activeChipsEl) return;
+        activeChipsEl.innerHTML = '';
+        var count = 0;
+
+        function addChip(label, isExc, ariaLabel, onRemove, titleText) {
+            count++;
+            var span = document.createElement('span');
+            span.className = 'gl-dt-chip' + (isExc ? ' is-exc' : '');
+            if (titleText) span.title = titleText;
+            span.appendChild(document.createTextNode(label + ' '));
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'gl-dt-chip-x';
+            btn.setAttribute('aria-label', ariaLabel);
+            btn.textContent = '×';
+            btn.addEventListener('click', onRemove);
+            span.appendChild(btn);
+            activeChipsEl.appendChild(span);
         }
-        subBar.style.display = 'flex';
-        subBar.innerHTML = '';
 
-        var lbl = document.createElement('span');
-        lbl.className = 'text-muted';
-        lbl.style.fontSize = '11px';
-        lbl.textContent = 'Subsystems (click to filter, × to hide):';
-        subBar.appendChild(lbl);
-
-        subsystems.forEach(function (sub) {
-            var token = String(sub.name || '').split('/')[0];
-            var escapedTok = token.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-            var chip = document.createElement('span');
-            chip.className = 'gl-sub-chip';
-
-            var incBtn = document.createElement('button');
-            incBtn.type = 'button';
-            incBtn.className = 'gl-sub-chip-btn';
-            incBtn.title = 'Filter to ' + sub.name;
-            incBtn.textContent = sub.name + ' (' + sub.count + ')';
-            incBtn.addEventListener('click', function () { appendQueryTerm('"' + escapedTok + '"'); });
-
-            var excBtn = document.createElement('button');
-            excBtn.type = 'button';
-            excBtn.className = 'gl-sub-chip-x';
-            excBtn.title = 'Exclude ' + token + ' from results';
-            excBtn.textContent = '×';
-            excBtn.addEventListener('click', function () { appendQueryTerm('NOT "' + escapedTok + '"'); });
-
-            chip.appendChild(incBtn);
-            chip.appendChild(excBtn);
-            subBar.appendChild(chip);
+        if (state.level !== '') {
+            addChip(sevLabel(state.level), false, 'Remove severity filter', function () {
+                state.level = '';
+                state.page = 1;
+                loadLogs();
+            });
+        }
+        if (state.portId) {
+            var pInfo = portById[String(state.portId)];
+            var pLbl = pInfo ? ('Port ' + pInfo.name) : ('Port #' + state.portId);
+            addChip(pLbl, false, 'Remove port filter', function () {
+                state.portId = '';
+                if (portSelect) portSelect.value = '';
+                state.page = 1;
+                loadLogs();
+            });
+        }
+        if (state.stream) {
+            var stLbl = 'Stream ' + state.stream.slice(0, 12);
+            if (streamSelect) {
+                Array.prototype.forEach.call(streamSelect.options, function (o) {
+                    if (o.value === state.stream && o.text) stLbl = 'Stream: ' + o.text;
+                });
+            }
+            addChip(stLbl, false, 'Remove stream filter', function () {
+                state.stream = '';
+                if (streamSelect) streamSelect.value = '';
+                state.page = 1;
+                loadLogs();
+            });
+        }
+        if (state.from && state.to) {
+            addChip(formatTs(state.from) + ' → ' + formatTs(state.to), false, 'Remove custom date range', function () {
+                syncUnsavedQuery();
+                resetToLastHour();
+            });
+        }
+        var baseQ = String(queryInput._baseQuery != null ? queryInput._baseQuery : '').trim();
+        if (baseQ !== '') {
+            var baseChip = formatTermChipLabel(baseQ, eventCatalog);
+            var baseLbl = baseChip.isEvent ? baseChip.label : ('Search: ' + (baseQ.length > 42 ? baseQ.slice(0, 42) + '…' : baseQ));
+            addChip(baseLbl, baseChip.isExc, 'Remove search filter', function () {
+                var kept = state.extraTerms.slice();
+                state.extraTerms = kept;
+                queryInput._baseQuery = '';
+                state.q = composeFlatQuery('', kept);
+                queryInput.value = state.q;
+                state.page = 1;
+                loadLogs();
+            }, baseChip.title);
+        }
+        (state.extraTerms || []).forEach(function (term, idx) {
+            var info = formatTermChipLabel(term, eventCatalog);
+            addChip(info.label, info.isExc, (info.isExc ? 'Stop hiding ' : 'Remove ') + info.label, function () {
+                state.extraTerms.splice(idx, 1);
+                state.q = composeFlatQuery(queryInput._baseQuery || '', state.extraTerms);
+                queryInput.value = state.q;
+                state.page = 1;
+                loadLogs();
+            }, info.title);
         });
+
+        if (clearBtn) clearBtn.style.display = count > 0 ? '' : 'none';
+        if (zoomOutBtn) zoomOutBtn.style.display = Boolean(state.prevWindow) ? '' : 'none';
+        if (narrowBadge) narrowBadge.textContent = String(count);
     }
 
-    function renderHistogram(buckets) {
+    function ensureRangeOption(sec) {
+        if (!rangeSelect) return;
+        var val = String(sec);
+        var found = false;
+        for (var i = 0; i < rangeSelect.options.length; i++) {
+            if (rangeSelect.options[i].value === val) { found = true; break; }
+        }
+        if (!found) {
+            var opt = document.createElement('option');
+            opt.value = val;
+            opt.text = humanRangeLabel(sec);
+            var customOpt = rangeSelect.querySelector('option[value="custom"]');
+            if (customOpt) rangeSelect.insertBefore(opt, customOpt);
+            else rangeSelect.appendChild(opt);
+        }
+        rangeSelect.value = val;
+    }
+
+    function restoreZoomWindow() {
+        var prev = state.prevWindow;
+        state.prevWindow = null;
+        state.page = 1;
+        if (prev && prev.from && prev.to) {
+            state.from = prev.from;
+            state.to = prev.to;
+            if (rangeSelect) rangeSelect.value = 'custom';
+            if (absBarEl) absBarEl.style.display = 'flex';
+            updateTzUi();
+        } else {
+            var targetRange = (prev && prev.range) ? prev.range : 3600;
+            state.from = '';
+            state.to = '';
+            state.range = targetRange;
+            if (absBarEl) absBarEl.style.display = 'none';
+            ensureRangeOption(targetRange);
+        }
+        loadLogs();
+    }
+
+    function resetToLastHour() {
+        state.from = '';
+        state.to = '';
+        state.range = 3600;
+        state.prevWindow = null;
+        state.page = 1;
+        if (absBarEl) absBarEl.style.display = 'none';
+        ensureRangeOption(3600);
+        loadLogs();
+    }
+
+    function renderSeverityFacet(st, unavailable) {
+        if (!facetSevEl) return;
+        facetSevEl.innerHTML = '';
+        if (unavailable || !st) {
+            var na = document.createElement('div');
+            na.className = 'gl-facet-na';
+            na.textContent = 'Numbers not available';
+            facetSevEl.appendChild(na);
+            if (winTotalsEl) winTotalsEl.textContent = 'Numbers not available';
+            return;
+        }
+        var sc = computeSeverityCounts(st);
+        var items = [
+            { label: 'Error or worse', lvl: '3', count: sc.err, color: 'var(--gl-err)' },
+            { label: 'Warning or worse', lvl: '4', count: sc.warnOrWorse, color: 'var(--gl-warn)' },
+            { label: 'All', lvl: '', count: sc.all, color: 'var(--gl-info)' }
+        ];
+        items.forEach(function (it) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'gl-facet-btn' + (state.level === it.lvl ? ' is-active' : '');
+            var l = document.createElement('span');
+            l.className = 'gl-facet-label';
+            l.style.color = it.color;
+            l.style.fontWeight = '600';
+            l.textContent = it.label;
+            var c = document.createElement('span');
+            c.className = 'gl-facet-count';
+            c.textContent = it.count.toLocaleString();
+            btn.appendChild(l);
+            btn.appendChild(c);
+            btn.addEventListener('click', function () {
+                syncUnsavedQuery();
+                state.level = it.lvl === '' ? '' : (state.level === it.lvl ? '' : it.lvl);
+                state.page = 1;
+                loadLogs();
+            });
+            facetSevEl.appendChild(btn);
+        });
+        if (sc.unknown > 0) {
+            var unkNote = document.createElement('div');
+            unkNote.className = 'gl-facet-na';
+            unkNote.textContent = 'Without severity: ' + sc.unknown.toLocaleString();
+            facetSevEl.appendChild(unkNote);
+        }
+        if (winTotalsEl) {
+            winTotalsEl.innerHTML =
+                '<span class="gl-key-err">&#9632; ' + Number(st.error || 0).toLocaleString() + ' err</span> &nbsp;' +
+                '<span class="gl-key-warn">&#9632; ' + Number(st.warning || 0).toLocaleString() + ' warn</span> &nbsp;' +
+                '<span class="gl-key-info">&#9632; ' + Number(st.info || 0).toLocaleString() + ' info</span>';
+        }
+    }
+
+    function renderRowScopedFacets(rows, subsystems) {
+        // What happened (normalized events on this page)
+        if (facetEvEl) {
+            facetEvEl.innerHTML = '';
+            var evCounts = {};
+            (rows || []).forEach(function (r) {
+                if (r.normalized_event) {
+                    var k = String(r.normalized_event);
+                    evCounts[k] = (evCounts[k] || 0) + 1;
+                }
+            });
+            var evKeys = Object.keys(evCounts).sort(function (a, b) { return evCounts[b] - evCounts[a]; }).slice(0, 6);
+            if (!evKeys.length) {
+                var emptyEv = document.createElement('div');
+                emptyEv.className = 'gl-facet-na';
+                emptyEv.textContent = 'No events tagged on this page.';
+                facetEvEl.appendChild(emptyEv);
+            } else {
+                evKeys.forEach(function (code) {
+                    var entry = eventCatalog[code] || {};
+                    var btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'gl-facet-btn';
+                    btn.title = code;
+                    var l = document.createElement('span');
+                    l.className = 'gl-facet-label';
+                    l.textContent = entry.label || code;
+                    var c = document.createElement('span');
+                    c.className = 'gl-facet-count';
+                    c.textContent = String(evCounts[code]);
+                    btn.appendChild(l);
+                    btn.appendChild(c);
+                    btn.addEventListener('click', function () {
+                        var term = entry.lucene || ('"' + code + '"');
+                        appendQueryTerm(term);
+                    });
+                    facetEvEl.appendChild(btn);
+                });
+            }
+        }
+
+        // Ports seen on this page (click = select port_id)
+        if (facetPortEl) {
+            facetPortEl.innerHTML = '';
+            var pCounts = {};
+            (rows || []).forEach(function (r) {
+                var pid = findMatchingPortId(r, devicePorts);
+                if (pid !== null) pCounts[pid] = (pCounts[pid] || 0) + 1;
+            });
+            var pIds = Object.keys(pCounts).sort(function (a, b) { return pCounts[b] - pCounts[a]; }).slice(0, 5);
+            pIds.forEach(function (pid) {
+                var info = portById[String(pid)];
+                if (!info) return;
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'gl-facet-btn' + (state.portId === String(pid) ? ' is-active' : '');
+                var l = document.createElement('span');
+                l.className = 'gl-facet-label';
+                l.textContent = info.name + (info.alias ? ' ' + info.alias : '');
+                var c = document.createElement('span');
+                c.className = 'gl-facet-count';
+                c.textContent = String(pCounts[pid]);
+                btn.appendChild(l);
+                btn.appendChild(c);
+                btn.addEventListener('click', function () {
+                    syncUnsavedQuery();
+                    state.portId = state.portId === String(pid) ? '' : String(pid);
+                    if (portSelect) portSelect.value = state.portId;
+                    state.page = 1;
+                    loadLogs();
+                });
+                facetPortEl.appendChild(btn);
+            });
+        }
+
+        // Part of the device (subsystems on this page, with × to hide)
+        if (facetSubEl) {
+            facetSubEl.innerHTML = '';
+            var list = Array.isArray(subsystems) ? subsystems.slice(0, 8) : [];
+            if (!list.length) {
+                var emptySub = document.createElement('div');
+                emptySub.className = 'gl-facet-na';
+                emptySub.textContent = 'None listed on this page.';
+                facetSubEl.appendChild(emptySub);
+            } else {
+                list.forEach(function (sub) {
+                    var token = String(sub.name || '').split('/')[0];
+                    var escapedTok = token.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                    var rowDiv = document.createElement('div');
+                    rowDiv.className = 'gl-facet-row';
+
+                    var incBtn = document.createElement('button');
+                    incBtn.type = 'button';
+                    incBtn.className = 'gl-facet-btn';
+                    incBtn.title = 'Filter to ' + sub.name;
+                    var l = document.createElement('span');
+                    l.className = 'gl-facet-label';
+                    l.textContent = sub.name;
+                    var c = document.createElement('span');
+                    c.className = 'gl-facet-count';
+                    c.textContent = String(sub.count);
+                    incBtn.appendChild(l);
+                    incBtn.appendChild(c);
+                    incBtn.addEventListener('click', function () { appendQueryTerm('"' + escapedTok + '"'); });
+
+                    var excBtn = document.createElement('button');
+                    excBtn.type = 'button';
+                    excBtn.className = 'gl-facet-x';
+                    excBtn.title = 'Hide ' + token;
+                    excBtn.setAttribute('aria-label', 'Hide ' + token);
+                    excBtn.textContent = '×';
+                    excBtn.addEventListener('click', function () { appendQueryTerm('NOT "' + escapedTok + '"'); });
+
+                    rowDiv.appendChild(incBtn);
+                    rowDiv.appendChild(excBtn);
+                    facetSubEl.appendChild(rowDiv);
+                });
+            }
+        }
+    }
+
+    function renderHistogram(buckets, unavailable) {
+        if (!histoEl) return;
+        if (unavailable) {
+            histoEl.innerHTML = '<div class="gl-facet-na" style="padding:32px 0;text-align:center;">Chart not available</div>';
+            return;
+        }
         if (!buckets || !buckets.length) {
-            histoEl.innerHTML = '<div class="text-muted text-center" style="padding-top:26px;font-size:12px;">No messages in selected window</div>';
+            histoEl.innerHTML = '<div class="text-muted text-center" style="padding:34px 0;font-size:12px;">No messages in this time range.</div>';
             return;
         }
         var maxVal = 0;
         buckets.forEach(function (b) { if (b.total > maxVal) maxVal = b.total; });
         if (maxVal === 0) {
-            histoEl.innerHTML = '<div class="text-muted text-center" style="padding-top:26px;font-size:12px;">No messages in selected window</div>';
+            histoEl.innerHTML = '<div class="text-muted text-center" style="padding:34px 0;font-size:12px;">No messages in this time range.</div>';
             return;
         }
-        var w = 1000, h = 76, padB = 18, plotH = h - padB;
-        var step = (w - 10) / buckets.length;
-        var barW = Math.max(4, Math.min(48, Math.floor(step) - 2));
-        var svg = ['<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" style="width:100%;height:76px;display:block;">'];
-        svg.push('<line x1="5" y1="' + plotH + '" x2="' + (w - 5) + '" y2="' + plotH + '" stroke="currentColor" stroke-opacity="0.15" stroke-width="1" />');
 
+        histoEl.innerHTML = '';
+        var tip = document.createElement('div');
+        tip.className = 'gl-chart-tip';
+        tip.style.display = 'none';
+        histoEl.appendChild(tip);
+
+        var barsWrap = document.createElement('div');
+        barsWrap.className = 'gl-chart-bars';
+        barsWrap.setAttribute('role', 'group');
+        barsWrap.setAttribute('aria-label', 'Message volume bars');
+
+        var plotH = 88;
         buckets.forEach(function (b, idx) {
-            var x = 5 + idx * step + Math.max(0, (step - barW) / 2);
-            var hUnk = ((b.unknown || 0) / maxVal) * plotH;
-            var hInfo = (b.info / maxVal) * plotH;
-            var hWarn = (b.warning / maxVal) * plotH;
-            var hErr = (b.error / maxVal) * plotH;
-            var y = plotH;
+            var barBtn = document.createElement('button');
+            barBtn.type = 'button';
+            barBtn.className = 'gl-chart-bar';
+            var axisLbl = b.start_iso ? formatAxisTimeInMode(b.start_iso, state.tzMode) : String(b.bucket || '');
+            var fullTime = b.start_iso ? formatTs(b.start_iso) : String(b.bucket || '');
+            var tipText = fullTime + ' — ' + b.total + ' total (' + (b.error || 0) + ' err, ' + (b.warning || 0) + ' warn, ' + (b.info || 0) + ' info' + ((b.unknown || 0) > 0 ? ', ' + b.unknown + ' unk' : '') + ')';
+            barBtn.setAttribute('aria-label', tipText + '. Click to zoom in.');
+            barBtn.setAttribute('title', tipText);
 
-            if (b.total === 0) {
-                svg.push('<rect x="' + x.toFixed(1) + '" y="0" width="' + barW + '" height="' + plotH + '" fill="transparent"><title>' + esc(b.bucket) + ': 0 messages</title></rect>');
+            function addSeg(val, cls) {
+                if (!val) return;
+                var seg = document.createElement('span');
+                seg.className = 'gl-chart-seg ' + cls;
+                seg.style.height = Math.max(2, Math.round((val / maxVal) * plotH)) + 'px';
+                barBtn.appendChild(seg);
             }
-            if (hUnk > 0) {
-                y -= hUnk;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hUnk.toFixed(1) + '" style="fill:var(--gl-idle)"><title>' + esc(b.bucket) + ': ' + (b.unknown || 0) + ' unknown severity</title></rect>');
+            addSeg(b.error || 0, 'is-err');
+            addSeg(b.warning || 0, 'is-warn');
+            addSeg(b.info || 0, 'is-info');
+            addSeg(b.unknown || 0, 'is-unk');
+
+            function showTip() {
+                tip.textContent = tipText;
+                tip.style.display = 'block';
+                var pct = ((idx + 0.5) / buckets.length) * 100;
+                tip.style.left = Math.max(15, Math.min(85, pct)) + '%';
             }
-            if (hInfo > 0) {
-                y -= hInfo;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hInfo.toFixed(1) + '" style="fill:var(--gl-info)"><title>' + esc(b.bucket) + ': ' + b.total + ' total (' + b.error + ' err, ' + b.warning + ' warn, ' + b.info + ' info' + ((b.unknown || 0) > 0 ? ', ' + b.unknown + ' unk' : '') + ')</title></rect>');
-            }
-            if (hWarn > 0) {
-                y -= hWarn;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hWarn.toFixed(1) + '" style="fill:var(--gl-warn)"><title>' + esc(b.bucket) + ': ' + b.warning + ' warning</title></rect>');
-            }
-            if (hErr > 0) {
-                y -= hErr;
-                svg.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW + '" height="' + hErr.toFixed(1) + '" style="fill:var(--gl-err)"><title>' + esc(b.bucket) + ': ' + b.error + ' error</title></rect>');
-            }
-            if (b.start_iso && b.end_iso) {
-                svg.push('<rect class="gl-histo-zoom" data-start-iso="' + esc(b.start_iso) + '" data-end-iso="' + esc(b.end_iso) + '" x="' + x.toFixed(1) + '" y="0" width="' + barW + '" height="' + plotH + '" fill="transparent" style="cursor:pointer;"><title>' + esc(b.bucket) + ': ' + b.total + ' total (click to zoom)</title></rect>');
-            }
-            if (idx === 0 || idx === buckets.length - 1 || idx % Math.max(1, Math.floor(buckets.length / 6)) === 0) {
-                svg.push('<text x="' + x.toFixed(1) + '" y="' + (h - 3) + '" font-size="11" fill="currentColor" opacity="0.65">' + esc(b.bucket) + '</text>');
-            }
-        });
-        svg.push('</svg>');
-        histoEl.innerHTML = svg.join('');
-        histoEl.querySelectorAll('.gl-histo-zoom').forEach(function (rect) {
-            rect.addEventListener('click', function () {
-                var sIso = rect.getAttribute('data-start-iso');
-                var eIso = rect.getAttribute('data-end-iso');
-                if (!sIso || !eIso) return;
-                state.from = sIso;
-                state.to = eIso;
+            function hideTip() { tip.style.display = 'none'; }
+            barBtn.addEventListener('mouseenter', showTip);
+            barBtn.addEventListener('focus', showTip);
+            barBtn.addEventListener('mouseleave', hideTip);
+            barBtn.addEventListener('blur', hideTip);
+
+            barBtn.addEventListener('click', function () {
+                if (!b.start_iso || !b.end_iso) return;
+                syncUnsavedQuery();
+                if (!state.prevWindow) {
+                    state.prevWindow = { range: state.range, from: state.from, to: state.to };
+                }
+                state.from = b.start_iso;
+                state.to = b.end_iso;
                 state.page = 1;
-                var absBar = document.getElementById('gl-abs-bar');
-                if (absBar) absBar.style.display = 'flex';
-                var absFrom = document.getElementById('gl-abs-from');
-                var absTo = document.getElementById('gl-abs-to');
-                if (absFrom) absFrom.value = sIso.slice(0, 16);
-                if (absTo) absTo.value = eIso.slice(0, 16);
-                document.querySelectorAll('.gl-range-btn').forEach(function (b) { b.className = 'btn btn-default gl-range-btn'; });
-                var absTgl = document.getElementById('gl-abs-toggle');
-                if (absTgl) absTgl.className = 'btn btn-primary';
+                if (rangeSelect) rangeSelect.value = 'custom';
+                if (absBarEl) absBarEl.style.display = 'flex';
+                updateTzUi();
                 loadLogs();
             });
+
+            barsWrap.appendChild(barBtn);
         });
+        histoEl.appendChild(barsWrap);
+
+        var axis = document.createElement('div');
+        axis.className = 'gl-chart-axis';
+        var ticks = [0, Math.floor((buckets.length - 1) * 0.25), Math.floor((buckets.length - 1) * 0.5), Math.floor((buckets.length - 1) * 0.75), buckets.length - 1];
+        var used = {};
+        ticks.forEach(function (i) {
+            if (used[i] || !buckets[i]) return;
+            used[i] = true;
+            var s = document.createElement('span');
+            s.textContent = buckets[i].start_iso ? formatAxisTimeInMode(buckets[i].start_iso, state.tzMode) : String(buckets[i].bucket || '');
+            axis.appendChild(s);
+        });
+        histoEl.appendChild(axis);
+    }
+
+    function buildRowActions(row) {
+        var bar = document.createElement('div');
+        bar.className = 'gl-row-actions';
+
+        // 1. Show 5 min around it
+        var aroundBtn = document.createElement('button');
+        aroundBtn.type = 'button';
+        aroundBtn.className = 'btn btn-default btn-xs';
+        aroundBtn.textContent = 'Show 5 min around it';
+        aroundBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            syncUnsavedQuery();
+            var d = new Date(row.timestamp || '');
+            if (isNaN(d.getTime())) return;
+            if (!state.prevWindow) {
+                state.prevWindow = { range: state.range, from: state.from, to: state.to };
+            }
+            state.from = new Date(d.getTime() - 150000).toISOString();
+            state.to = new Date(d.getTime() + 150000).toISOString();
+            state.page = 1;
+            if (rangeSelect) rangeSelect.value = 'custom';
+            if (absBarEl) absBarEl.style.display = 'flex';
+            updateTzUi();
+            loadLogs();
+        });
+        bar.appendChild(aroundBtn);
+
+        // 2. Hide messages like this
+        var hidePat = buildHidePatternFromRow(row);
+        var hideBtn = document.createElement('button');
+        hideBtn.type = 'button';
+        hideBtn.className = 'btn btn-default btn-xs';
+        hideBtn.textContent = 'Hide messages like this';
+        if (!hidePat) {
+            hideBtn.disabled = true;
+            hideBtn.title = 'No fixed text to hide';
+        } else {
+            hideBtn.title = 'Hide messages containing "' + hidePat + '"';
+            hideBtn.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                var escapedPat = hidePat.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                appendQueryTerm('NOT "' + escapedPat + '"');
+            });
+        }
+        bar.appendChild(hideBtn);
+
+        // 3. Open port (only if port is known on this device; uses LibreNMS url() base)
+        var matchedPortId = findMatchingPortId(row, devicePorts);
+        if (matchedPortId !== null && deviceId) {
+            var portLink = document.createElement('a');
+            portLink.className = 'btn btn-default btn-xs';
+            portLink.href = deviceUrlBase + '/tab=port/port=' + encodeURIComponent(String(matchedPortId)) + '/';
+            portLink.textContent = 'Open port';
+            portLink.addEventListener('click', function (ev) { ev.stopPropagation(); });
+            bar.appendChild(portLink);
+        }
+
+        // 4. Copy
+        var copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'btn btn-default btn-xs';
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            var txt = formatTs(row.timestamp) + ' ' + (row.level_name || '') + ' ' + (row.message || '');
+            copyTextWithFallback(txt.trim(), function (ok) {
+                copyBtn.textContent = ok ? '✓ Copied' : 'Copy failed';
+                setTimeout(function () { copyBtn.textContent = 'Copy'; }, 1500);
+            });
+        });
+        bar.appendChild(copyBtn);
+
+        return bar;
     }
 
     function buildFieldsGrid(row) {
@@ -469,14 +1151,20 @@
         return grid;
     }
 
-    function bindExpandableRow(tr, detailTr) {
+    function bindExpandableRow(tr, detailTr, key) {
+        var initiallyOpen = Boolean(key && state.openRowKeys[key]);
         tr.setAttribute('tabindex', '0');
         tr.setAttribute('role', 'button');
-        tr.setAttribute('aria-expanded', 'false');
+        tr.setAttribute('aria-expanded', initiallyOpen ? 'true' : 'false');
+        detailTr.style.display = initiallyOpen ? '' : 'none';
         function toggleDetail() {
             var open = detailTr.style.display === 'none';
             detailTr.style.display = open ? '' : 'none';
             tr.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (key) {
+                if (open) state.openRowKeys[key] = true;
+                else delete state.openRowKeys[key];
+            }
         }
         tr.addEventListener('click', toggleDetail);
         tr.addEventListener('keydown', function (ev) {
@@ -506,7 +1194,7 @@
         rows.forEach(function (row) {
             var key = (row.level != null ? row.level : 'x') + '|' + (row.subsystem || '') + '|' + normalizePattern(row.message);
             if (!groups[key]) {
-                groups[key] = { sample: row, items: [], firstTs: row.timestamp, lastTs: row.timestamp };
+                groups[key] = { key: 'grp:' + key, sample: row, items: [], firstTs: row.timestamp, lastTs: row.timestamp };
                 order.push(key);
             }
             groups[key].items.push(row);
@@ -524,28 +1212,32 @@
             if (cnt > 1 && g.firstTs !== g.lastTs) {
                 tsHtml += '<div class="text-muted" style="font-size:10px;">since ' + esc(formatTs(g.firstTs)) + '</div>';
             }
+            var evHtml = '<span class="gl-cnt-badge">&times;' + cnt + '</span>';
+            if (row.subsystem) evHtml += ' <span class="gl-sub-badge">' + esc(row.subsystem) + '</span>';
 
             var tr = document.createElement('tr');
             tr.className = 'gl-row';
+            tr.setAttribute('role', 'row');
             tr.setAttribute('data-sev', sevKey(row.level));
             tr.innerHTML =
-                '<td style="white-space:nowrap;font-size:12px;">' + tsHtml + '</td>' +
-                '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
-                '<td>' + (row.subsystem ? '<span class="gl-sub-badge">' + esc(row.subsystem) + '</span>' : '<span class="text-muted">—</span>') + '</td>' +
-                '<td style="font-size:12px;"><span class="gl-cnt-badge">&times;' + cnt + '</span></td>' +
-                '<td class="gl-msg-cell">' + esc(row.message) + '</td>';
+                '<td role="cell" style="white-space:nowrap;font-size:11px;" title="' + esc(g.lastTs || '') + '">' + tsHtml + '</td>' +
+                '<td role="cell">' + sevBadge(row.level, row.level_name) + '</td>' +
+                '<td role="cell">' + evHtml + '</td>' +
+                '<td role="cell" class="gl-dt-msg-wrap">' + esc(row.message) + '</td>';
 
             var detailTr = document.createElement('tr');
             detailTr.className = 'gl-fields-row';
-            detailTr.style.display = 'none';
+            detailTr.setAttribute('role', 'row');
             var td = document.createElement('td');
-            td.colSpan = 5;
+            td.colSpan = 4;
+            td.setAttribute('role', 'cell');
 
+            td.appendChild(buildRowActions(row));
             if (cnt > 1) {
                 var heading = document.createElement('div');
                 heading.style.fontSize = '11px';
                 heading.style.fontWeight = '600';
-                heading.textContent = cnt + ' occurrences in this page:';
+                heading.textContent = cnt + ' occurrences on this page:';
                 td.appendChild(heading);
 
                 var ul = document.createElement('ul');
@@ -557,10 +1249,9 @@
                 });
                 td.appendChild(ul);
             }
-
             td.appendChild(buildFieldsGrid(row));
             detailTr.appendChild(td);
-            bindExpandableRow(tr, detailTr);
+            bindExpandableRow(tr, detailTr, g.key);
             tbody.appendChild(tr);
             tbody.appendChild(detailTr);
         });
@@ -573,28 +1264,41 @@
         }
         tbody.innerHTML = '';
         rows.forEach(function (row) {
+            var rKey = rowStableKey(row);
             var tr = document.createElement('tr');
             tr.className = 'gl-row';
+            tr.setAttribute('role', 'row');
             tr.setAttribute('data-sev', sevKey(row.level));
-            var subHtml = row.subsystem ? '<span class="gl-sub-badge">' + esc(row.subsystem) + '</span>' : '<code>' + esc(row.source || row.gl2_remote_ip) + '</code>';
+
+            var matchedPid = findMatchingPortId(row, devicePorts);
+            var evParts = [];
             if (row.normalized_event) {
-                subHtml += '<div><span class="gl-ev-tag">' + esc(row.normalized_event) + '</span></div>';
+                evParts.push('<span class="gl-ev-tag" title="' + esc(row.normalized_event) + '">' + esc(eventLabelFor(row.normalized_event)) + '</span>');
+            } else if (row.subsystem) {
+                evParts.push('<span class="gl-sub-badge">' + esc(row.subsystem) + '</span>');
+            } else if (row.facility) {
+                evParts.push('<span class="text-muted" style="font-size:11px;">' + esc(row.facility) + '</span>');
             }
+            if (matchedPid !== null && portById[String(matchedPid)]) {
+                evParts.push('<div class="text-muted" style="font-size:11px;">' + esc(portById[String(matchedPid)].name) + '</div>');
+            }
+
             tr.innerHTML =
-                '<td style="white-space:nowrap;font-size:12px;">' + esc(formatTs(row.timestamp)) + '</td>' +
-                '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
-                '<td>' + subHtml + '</td>' +
-                '<td style="font-size:12px;">' + esc(row.facility) + '</td>' +
-                '<td class="gl-msg-cell">' + highlightMsg(row.message, state.q) + '</td>';
+                '<td role="cell" style="white-space:nowrap;font-size:11px;" title="' + esc(row.timestamp || '') + '">' + esc(formatTs(row.timestamp)) + '</td>' +
+                '<td role="cell">' + sevBadge(row.level, row.level_name) + '</td>' +
+                '<td role="cell">' + (evParts.join('') || '<span class="text-muted">—</span>') + '</td>' +
+                '<td role="cell" class="gl-dt-msg-wrap">' + highlightMsg(row.message, state.q) + '</td>';
 
             var detailTr = document.createElement('tr');
             detailTr.className = 'gl-fields-row';
-            detailTr.style.display = 'none';
+            detailTr.setAttribute('role', 'row');
             var td = document.createElement('td');
-            td.colSpan = 5;
+            td.colSpan = 4;
+            td.setAttribute('role', 'cell');
+            td.appendChild(buildRowActions(row));
             td.appendChild(buildFieldsGrid(row));
             detailTr.appendChild(td);
-            bindExpandableRow(tr, detailTr);
+            bindExpandableRow(tr, detailTr, rKey);
             tbody.appendChild(tr);
             tbody.appendChild(detailTr);
         });
@@ -620,7 +1324,7 @@
 
     function loadTimeline() {
         if (!tlBody || !timelineUrl) return;
-        tlBody.innerHTML = '<div class="text-muted text-center" style="padding: 16px;">Loading correlated incident timeline…</div>';
+        tlBody.innerHTML = '<div class="text-muted text-center" style="padding:16px;">Loading alerts and changes&hellip;</div>';
         var tp = new URLSearchParams();
         if (state.from && state.to) {
             tp.set('from', state.from);
@@ -639,7 +1343,7 @@
                         + ' · Alerts: ' + (c.alert || 0) + ' · Eventlog: ' + (c.eventlog || 0);
                 }
                 if (!evs.length) {
-                    tlBody.innerHTML = '<div class="text-muted text-center" style="padding: 16px;">No correlated incidents, alerts, or notable logs in this window.</div>';
+                    tlBody.innerHTML = '<div class="text-muted text-center" style="padding:16px;">No alerts, changes, or notable logs in this window.</div>';
                     return;
                 }
                 tlBody.innerHTML = evs.map(function (ev) {
@@ -659,11 +1363,11 @@
                         : '';
                     return '<div class="' + cls + '">' +
                         '<div style="font-size:11px;" class="text-muted">' +
-                            '<strong>' + esc(formatTs(ev.timestamp)) + '</strong> · <span class="label label-default">' + esc(ev.source_label) + '</span>' + badgeHtml + ifHtml +
+                            '<strong title="' + esc(ev.timestamp || '') + '">' + esc(formatTs(ev.timestamp)) + '</strong> · <span class="label label-default">' + esc(ev.source_label) + '</span>' + badgeHtml + ifHtml +
                         '</div>' +
                         '<div style="font-weight:600;margin-top:2px;">' + esc(ev.title) + '</div>' +
                         actorHtml + alertFollowHtml +
-                        '<div class="gl-msg-cell" style="margin-top:2px;">' + esc(ev.message) + '</div>' +
+                        '<div class="gl-dt-msg-wrap" style="margin-top:2px;">' + esc(ev.message) + '</div>' +
                     '</div>';
                 }).join('');
             })
@@ -673,6 +1377,7 @@
     }
 
     function renderTable() {
+        var col3 = document.getElementById('gl-col3-head');
         if (state.viewMode === 'timeline') {
             if (msgPanel) msgPanel.style.display = 'none';
             if (tlPanel) tlPanel.style.display = '';
@@ -681,9 +1386,8 @@
         }
         if (tlPanel) tlPanel.style.display = 'none';
         if (msgPanel) msgPanel.style.display = '';
-        var col4 = document.getElementById('gl-col4-head');
-        if (col4) col4.textContent = state.viewMode === 'grouped' ? 'Count' : 'Facility';
-        if (tsColHead) tsColHead.textContent = state.tzMode === 'local' ? 'Timestamp (Local)' : 'Timestamp (UTC)';
+        if (col3) col3.textContent = state.viewMode === 'grouped' ? 'Repeats' : 'Event';
+        updateTzUi();
         if (state.viewMode === 'grouped') {
             renderGroupedRows(state.lastRows);
         } else {
@@ -692,36 +1396,162 @@
     }
 
     var activeController = null;
+    var activeFacetController = null;
     var inFlight = false;
 
+    function updatePagingUi(data) {
+        var hasExactTotal = state.severityTotals && typeof state.severityTotals.total === 'number'
+            ? true
+            : (data && typeof data.total === 'number');
+        var totalNum = (state.severityTotals && typeof state.severityTotals.total === 'number')
+            ? state.severityTotals.total
+            : (data && typeof data.total === 'number' ? data.total : null);
+        var offset = (state.page - 1) * state.limit;
+        var fromRow = state.lastRows.length ? offset + 1 : 0;
+        var toRow = offset + state.lastRows.length;
+        var totalLabel = hasExactTotal
+            ? Number(totalNum).toLocaleString()
+            : (state.lastRows.length >= state.limit ? state.limit + ' or more' : String(state.lastRows.length));
+        var atHardLimit = (offset + state.limit) >= 10000;
+        var atEnd = hasExactTotal ? (toRow >= totalNum) : (state.lastRows.length < state.limit);
+
+        if (summaryEl) {
+            summaryEl.textContent = hasExactTotal
+                ? Number(totalNum).toLocaleString() + (totalNum === 1 ? ' message' : ' messages')
+                : state.lastRows.length + ' shown';
+        }
+        if (pageInfoEl) {
+            pageInfoEl.textContent = state.lastRows.length
+                ? (fromRow + ' to ' + toRow + ' of ' + totalLabel + (atHardLimit ? ' · Narrow the search to see older logs' : ''))
+                : '0 messages';
+        }
+        if (prevBtn) prevBtn.disabled = state.page <= 1;
+        if (nextBtn) nextBtn.disabled = atEnd || atHardLimit;
+    }
+
+    function loadFacets(seq, params, isAutoRefresh) {
+        if (activeFacetController && typeof activeFacetController.abort === 'function') {
+            activeFacetController.abort();
+        }
+        activeFacetController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        var fp = new URLSearchParams(params.toString());
+        fp.set('facets_only', '1');
+        var opts = { headers: { 'Accept': 'application/json' } };
+        if (activeFacetController) opts.signal = activeFacetController.signal;
+
+        if (!isAutoRefresh && facetSevEl && !state.severityTotals) {
+            facetSevEl.innerHTML = '<div class="gl-facet-na">Loading counts&hellip;</div>';
+        }
+
+        fetch(searchUrl + '?' + fp.toString(), opts)
+            .then(parseJsonOrAuthError)
+            .then(function (fd) {
+                if (seq !== state.reqSeq) return;
+                if (!fd || !fd.ok || !fd.severity_totals) {
+                    if (isAutoRefresh) return;
+                    state.severityTotals = null;
+                    state.facetsError = true;
+                    renderSeverityFacet(null, true);
+                    renderHistogram([], true);
+                    updatePagingUi(null);
+                    return;
+                }
+                state.severityTotals = fd.severity_totals;
+                state.facetsError = false;
+                renderSeverityFacet(fd.severity_totals, false);
+                renderHistogram(fd.histogram || [], false);
+                updatePagingUi(fd);
+            })
+            .catch(function (err) {
+                if (err && err.name === 'AbortError') return;
+                if (seq !== state.reqSeq || isAutoRefresh) return;
+                state.severityTotals = null;
+                state.facetsError = true;
+                renderSeverityFacet(null, true);
+                renderHistogram([], true);
+                updatePagingUi(null);
+            });
+    }
+
+    function checkNewestForLiveBanner() {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        var probe = new URLSearchParams(buildParams().toString());
+        probe.set('limit', '1');
+        probe.set('page', '1');
+        probe.set('defer_facets', '1');
+        fetch(searchUrl + '?' + probe.toString(), { headers: { 'Accept': 'application/json' } })
+            .then(parseJsonOrAuthError)
+            .then(function (d) {
+                if (!d || !d.ok || !Array.isArray(d.rows) || !d.rows.length) return;
+                var newestKey = rowStableKey(d.rows[0]);
+                var currentTopKey = state.lastRows.length ? rowStableKey(state.lastRows[0]) : '';
+                if (newestKey && newestKey !== currentTopKey && liveNewBtn) {
+                    liveNewBtn.style.display = '';
+                }
+            })
+            .catch(function () {});
+    }
+
     function loadLogs(isAutoRefresh) {
-        if (isAutoRefresh && inFlight) return;
+        if (isAutoRefresh) {
+            if ((typeof document !== 'undefined' && document.hidden) || inFlight) return;
+            if (shouldDeferLiveUpdate({
+                hasOpenRow: Object.keys(state.openRowKeys || {}).length > 0,
+                page: state.page,
+                scrollY: (typeof window !== 'undefined' ? (window.scrollY || window.pageYOffset || 0) : 0)
+            })) {
+                checkNewestForLiveBanner();
+                return;
+            }
+        }
         if (activeController && typeof activeController.abort === 'function') {
             activeController.abort();
         }
+        if (activeFacetController && typeof activeFacetController.abort === 'function') {
+            activeFacetController.abort();
+        }
         activeController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         inFlight = true;
+        var mySeq = ++state.reqSeq;
+        var prevScrollY = isAutoRefresh && typeof window !== 'undefined' ? (window.scrollY || 0) : null;
+        if (!isAutoRefresh && liveNewBtn) liveNewBtn.style.display = 'none';
 
-        updateMoreBadge();
+        renderActiveChips();
         syncShareUrl();
         updateExportLinks();
-        errBox.style.display = 'none';
-        if (ambigBox) ambigBox.style.display = 'none';
         if (!isAutoRefresh) {
-            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">Querying Graylog 7…</td></tr>';
+            if (errBox) errBox.style.display = 'none';
+            if (ambigBox) ambigBox.style.display = 'none';
+            if (tbody) {
+                tbody.innerHTML = '<tr role="row"><td colspan="4" role="cell" class="text-center text-muted" style="padding:18px;">Loading messages&hellip;</td></tr>';
+            }
         }
 
+        var params = buildParams();
+        var msgParams = new URLSearchParams(params.toString());
+        msgParams.set('defer_facets', '1');
         var fetchOpts = { headers: { 'Accept': 'application/json' } };
         if (activeController) fetchOpts.signal = activeController.signal;
 
-        fetch(searchUrl + '?' + buildParams().toString(), fetchOpts)
+        fetch(searchUrl + '?' + msgParams.toString(), fetchOpts)
             .then(parseJsonOrAuthError)
             .then(function (data) {
-                if (!data.ok && data.error) {
+                if (mySeq !== state.reqSeq) return;
+                if (!data.ok && data.error && errBox) {
                     errBox.style.display = 'block';
                     errBox.textContent = data.error;
+                    if (!isAutoRefresh) {
+                        state.lastRows = [];
+                        if (summaryEl) summaryEl.textContent = '';
+                        if (pageInfoEl) pageInfoEl.textContent = '';
+                        if (prevBtn) prevBtn.disabled = true;
+                        if (nextBtn) nextBtn.disabled = true;
+                    }
+                    return;
                 }
                 state.lastRows = data.rows || [];
+                if (!isAutoRefresh) state.severityTotals = data.severity_totals || null;
+
                 var suppressed = Array.isArray(data.suppressed_aliases) ? data.suppressed_aliases : [];
                 if (ambigBox) {
                     if (shouldShowAmbiguousNotice(data, state)) {
@@ -731,75 +1561,139 @@
                         ambigBox.style.display = 'none';
                     }
                 }
-                renderSubsystemChips(data.subsystems || []);
-                renderHistogram(data.histogram || []);
-                renderTable();
 
-                var st = data.severity_totals;
-                if (st && winTotalsEl) {
-                    var unkHtml = Number(st.unknown || 0) > 0
-                        ? ' &nbsp; <span class="gl-key-unk">&#9632; Unknown: <strong>' + Number(st.unknown).toLocaleString() + '</strong></span>'
-                        : '';
-                    winTotalsEl.innerHTML =
-                        '<span class="gl-key-err">&#9632; Error (&le;3): <strong>' + Number(st.error || 0).toLocaleString() + '</strong></span> &nbsp; ' +
-                        '<span class="gl-key-warn">&#9632; Warning (4): <strong>' + Number(st.warning || 0).toLocaleString() + '</strong></span> &nbsp; ' +
-                        '<span class="gl-key-info">&#9632; Info/Debug (5-7): <strong>' + Number(st.info || 0).toLocaleString() + '</strong></span>' +
-                        unkHtml;
+                renderRowScopedFacets(state.lastRows, data.subsystems || []);
+                if (!(isAutoRefresh && state.viewMode === 'timeline')) {
+                    renderTable();
+                }
+                updatePagingUi(data);
+                if (prevScrollY !== null && typeof window !== 'undefined' && window.scrollTo) {
+                    window.scrollTo(window.scrollX || 0, prevScrollY);
                 }
 
-                var hasExactTotal = typeof data.total === 'number';
-                var totalLabel = hasExactTotal
-                    ? Number(data.total).toLocaleString()
-                    : (state.lastRows.length >= state.limit ? state.limit + ' or more' : state.lastRows.length + ' or more');
-                var offset = (state.page - 1) * state.limit;
-                var atHardLimit = (offset + state.limit) >= 10000;
-                var atEnd = hasExactTotal ? (offset + state.lastRows.length >= data.total) : (state.lastRows.length < state.limit);
-                summaryEl.textContent = '(' + state.lastRows.length + ' shown / ' + totalLabel + ' in window)';
-                pageInfoEl.textContent = 'Page ' + state.page + ' — showing ' + state.lastRows.length + ' of ' + totalLabel
-                    + (atHardLimit ? ' · Narrow the search to see older logs' : '');
-                prevBtn.disabled = state.page <= 1;
-                nextBtn.disabled = atEnd || atHardLimit;
                 if (data.deep_link && deepLink) {
                     deepLink.href = data.deep_link;
                     deepLink.style.display = '';
                 }
+
+                // Load full-window severity facets & histogram AFTER messages render
+                if (data.ok) {
+                    if (data.facets_deferred) {
+                        loadFacets(mySeq, params, isAutoRefresh);
+                    } else {
+                        renderSeverityFacet(data.severity_totals, !data.severity_totals);
+                        renderHistogram(data.histogram || [], false);
+                    }
+                } else if (!isAutoRefresh) {
+                    renderSeverityFacet(null, true);
+                    renderHistogram([], true);
+                }
             })
             .catch(function (err) {
                 if (err && err.name === 'AbortError') return;
-                errBox.style.display = 'block';
-                errBox.textContent = 'Request failed: ' + err.message;
-                tbody.innerHTML = '';
+                if (mySeq !== state.reqSeq) return;
+                if (errBox) {
+                    errBox.style.display = 'block';
+                    errBox.textContent = 'Request failed: ' + err.message;
+                }
+                if (!isAutoRefresh) {
+                    state.lastRows = [];
+                    if (tbody) tbody.innerHTML = '';
+                    if (summaryEl) summaryEl.textContent = '';
+                    if (pageInfoEl) pageInfoEl.textContent = '';
+                    if (prevBtn) prevBtn.disabled = true;
+                    if (nextBtn) nextBtn.disabled = true;
+                    renderSeverityFacet(null, true);
+                    renderHistogram([], true);
+                }
             })
             .finally(function () {
                 inFlight = false;
             });
     }
 
+    // Search form
     document.getElementById('gl-search-form').addEventListener('submit', function (e) {
         e.preventDefault();
         setBaseQuery(queryInput.value);
-        state.stream = streamSelect ? streamSelect.value : '';
-        state.level = levelSelect ? levelSelect.value : '';
-        state.limit = limitSelect ? (parseInt(limitSelect.value, 10) || 50) : 50;
         state.page = 1;
         loadLogs();
     });
 
-    document.getElementById('gl-clear-btn').addEventListener('click', function () {
-        setBaseQuery('');
-        state.portId = '';
-        state.level = '';
-        state.stream = '';
-        state.page = 1;
-        if (portSelect) portSelect.value = '';
-        if (levelSelect) levelSelect.value = '';
-        if (streamSelect) streamSelect.value = '';
-        document.querySelectorAll('#gl-quick-pills .gl-pill').forEach(function (p, i) {
-            p.classList.toggle('active', i === 0);
+    if (clearBtn) {
+        clearBtn.addEventListener('click', function () {
+            setBaseQuery('');
+            state.portId = '';
+            state.level = '';
+            state.stream = '';
+            state.page = 1;
+            if (portSelect) portSelect.value = '';
+            if (streamSelect) streamSelect.value = '';
+            if (state.from && state.to) {
+                resetToLastHour();
+                return;
+            }
+            loadLogs();
         });
-        loadLogs();
-    });
+    }
 
+    if (zoomOutBtn) {
+        zoomOutBtn.addEventListener('click', function () {
+            syncUnsavedQuery();
+            restoreZoomWindow();
+        });
+    }
+
+    // Range select
+    if (rangeSelect) {
+        rangeSelect.addEventListener('change', function () {
+            syncUnsavedQuery();
+            var val = rangeSelect.value;
+            if (val === 'custom') {
+                if (absBarEl) absBarEl.style.display = 'flex';
+                if (!state.from || !state.to) {
+                    var now = new Date();
+                    var prev = new Date(now.getTime() - state.range * 1000);
+                    if (absFromEl) absFromEl.value = isoToDatetimeLocalInput(prev.toISOString(), state.tzMode);
+                    if (absToEl) absToEl.value = isoToDatetimeLocalInput(now.toISOString(), state.tzMode);
+                }
+                updateTzUi();
+                return;
+            }
+            if (absBarEl) absBarEl.style.display = 'none';
+            state.from = '';
+            state.to = '';
+            state.prevWindow = null;
+            state.range = parseInt(val, 10) || 3600;
+            state.page = 1;
+            loadLogs();
+        });
+    }
+
+    // Custom date bar (always converted to UTC ISO before requesting server)
+    var absApply = document.getElementById('gl-abs-apply');
+    if (absApply && absFromEl && absToEl) {
+        absApply.addEventListener('click', function () {
+            syncUnsavedQuery();
+            var fIso = datetimeLocalInputToUtcIso(absFromEl.value, state.tzMode);
+            var tIso = datetimeLocalInputToUtcIso(absToEl.value, state.tzMode);
+            if (!fIso || !tIso) return;
+            state.prevWindow = null;
+            state.from = fIso;
+            state.to = tIso;
+            state.page = 1;
+            loadLogs();
+        });
+    }
+    var absReset = document.getElementById('gl-abs-reset');
+    if (absReset) {
+        absReset.addEventListener('click', function () {
+            syncUnsavedQuery();
+            resetToLastHour();
+        });
+    }
+
+    // Port search + selects
     var portSearchEl = document.getElementById('gl-port-search');
     if (portSearchEl && portSelect) {
         var allPortOpts = Array.prototype.slice.call(portSelect.options).map(function (o) {
@@ -821,179 +1715,190 @@
         });
     }
 
-    [portSelect, streamSelect, levelSelect, limitSelect].forEach(function (el) {
+    [portSelect, streamSelect, limitSelect].forEach(function (el) {
         if (!el) return;
         el.addEventListener('change', function () {
+            syncUnsavedQuery();
             state.portId = portSelect ? portSelect.value : '';
             state.stream = streamSelect ? streamSelect.value : '';
-            state.level = levelSelect ? levelSelect.value : '';
             state.limit = limitSelect ? (parseInt(limitSelect.value, 10) || 50) : 50;
             state.page = 1;
             loadLogs();
         });
     });
 
-    document.querySelectorAll('.gl-range-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            document.querySelectorAll('.gl-range-btn').forEach(function (b) {
-                b.className = 'btn btn-default gl-range-btn';
-            });
-            btn.className = 'btn btn-primary gl-range-btn';
-            var absTgl = document.getElementById('gl-abs-toggle');
-            if (absTgl) absTgl.className = 'btn btn-default';
-            var absBar = document.getElementById('gl-abs-bar');
-            if (absBar) absBar.style.display = 'none';
-            state.from = '';
-            state.to = '';
-            state.range = parseInt(btn.getAttribute('data-range'), 10);
-            state.page = 1;
-            loadLogs();
-        });
-    });
-
-    var absToggle = document.getElementById('gl-abs-toggle');
-    var absBarEl = document.getElementById('gl-abs-bar');
-    var absFromEl = document.getElementById('gl-abs-from');
-    var absToEl = document.getElementById('gl-abs-to');
-    function toDatetimeLocalUtc(iso) {
-        if (!iso) return '';
-        var m = String(iso).match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
-        return m ? m[1] : '';
-    }
-    if (absFromEl && state.from) absFromEl.value = toDatetimeLocalUtc(state.from);
-    if (absToEl && state.to) absToEl.value = toDatetimeLocalUtc(state.to);
-    setBaseQuery(state.q);
-    if (absToggle && absBarEl) {
-        absToggle.addEventListener('click', function () {
-            absBarEl.style.display = absBarEl.style.display === 'none' ? 'flex' : 'none';
-        });
-    }
-    var absApply = document.getElementById('gl-abs-apply');
-    if (absApply && absFromEl && absToEl) {
-        absApply.addEventListener('click', function () {
-            if (!absFromEl.value || !absToEl.value) return;
-            state.from = absFromEl.value + ':00Z';
-            state.to = absToEl.value + ':00Z';
-            state.page = 1;
-            document.querySelectorAll('.gl-range-btn').forEach(function (b) { b.className = 'btn btn-default gl-range-btn'; });
-            if (absToggle) absToggle.className = 'btn btn-primary';
-            loadLogs();
-        });
-    }
-    var absReset = document.getElementById('gl-abs-reset');
-    if (absReset) {
-        absReset.addEventListener('click', function () {
-            state.from = '';
-            state.to = '';
-            if (absBarEl) absBarEl.style.display = 'none';
-            if (absToggle) absToggle.className = 'btn btn-default';
-            state.page = 1;
-            loadLogs();
+    if (narrowToggle && narrowAside) {
+        narrowToggle.addEventListener('click', function () {
+            var open = narrowAside.classList.toggle('is-open');
+            narrowToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
         });
     }
 
-    var tzBtn = document.getElementById('gl-tz-btn');
+    if (liveNewBtn) {
+        liveNewBtn.addEventListener('click', function () {
+            liveNewBtn.style.display = 'none';
+            state.openRowKeys = {};
+            state.page = 1;
+            loadLogs(false);
+        });
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden && state.timer) {
+                clearInterval(state.timer);
+                state.timer = null;
+            } else if (!document.hidden && state.liveIntervalSec > 0 && !state.timer) {
+                state.timer = setInterval(function () { loadLogs(true); }, state.liveIntervalSec * 1000);
+                loadLogs(true);
+            }
+        });
+    }
+
+    // Timezone switch (remembered in localStorage)
     if (tzBtn) {
         tzBtn.addEventListener('click', function () {
-            state.tzMode = state.tzMode === 'utc' ? 'local' : 'utc';
-            tzBtn.textContent = state.tzMode === 'utc' ? 'UTC' : 'Local TZ';
+            state.tzMode = state.tzMode === 'local' ? 'utc' : 'local';
+            try { localStorage.setItem(tzKey, state.tzMode); } catch (e) {}
+            updateTzUi();
+            renderActiveChips();
             renderTable();
+            if (!state.facetsError && state.severityTotals) {
+                loadFacets(state.reqSeq, buildParams());
+            }
         });
     }
 
+    // Share link
     var copyLinkBtn = document.getElementById('gl-copy-link-btn');
     if (copyLinkBtn) {
         copyLinkBtn.addEventListener('click', function () {
             syncShareUrl();
             copyTextWithFallback(window.location.href, function (ok) {
-                copyLinkBtn.innerHTML = ok ? '<i class="fa fa-check"></i> Copied' : '<i class="fa fa-times"></i> Failed';
-                setTimeout(function () { copyLinkBtn.innerHTML = '<i class="fa fa-link"></i> Share'; }, 1500);
+                copyLinkBtn.textContent = ok ? '✓ Copied' : 'Copy failed';
+                setTimeout(function () { copyLinkBtn.textContent = 'Share link'; }, 1500);
             });
         });
     }
 
+    if (csvLink) csvLink.addEventListener('click', function () { setExportOpen(false); });
+    if (jsonLink) jsonLink.addEventListener('click', function () { setExportOpen(false); });
+
+    // Saved searches (Settings filters + browser localStorage key preserved!)
     var bmKey = 'librenms_graylog_bookmarks_v1';
-    var bmBar = document.getElementById('gl-bookmarks-bar');
+    var bmListEl = document.getElementById('gl-bookmarks-list');
     var bmBtn = document.getElementById('gl-bookmark-btn');
     function loadBookmarks() {
         try { return JSON.parse(localStorage.getItem(bmKey) || '[]') || []; } catch (e) { return []; }
     }
     function renderBookmarks() {
-        if (!bmBar) return;
+        if (!bmListEl) return;
         var list = loadBookmarks();
-        if (!list.length) { bmBar.style.display = 'none'; bmBar.innerHTML = ''; return; }
-        bmBar.style.display = 'flex';
-        bmBar.innerHTML = '<span class="text-muted"><i class="fa fa-bookmark"></i> Saved:</span>';
+        bmListEl.innerHTML = '';
+        if (!list.length) {
+            var empty = document.createElement('div');
+            empty.className = 'gl-facet-na';
+            empty.textContent = 'No saved searches yet.';
+            bmListEl.appendChild(empty);
+            return;
+        }
         list.forEach(function (bm, idx) {
-            var span = document.createElement('span');
-            span.className = 'gl-sub-chip';
+            var row = document.createElement('div');
+            row.className = 'gl-facet-row';
             var go = document.createElement('button');
             go.type = 'button';
-            go.className = 'gl-sub-chip-btn';
+            go.className = 'gl-dt-dd-item';
             go.textContent = bm.name;
             go.addEventListener('click', function () {
                 setBaseQuery(bm.q || '');
                 state.level = bm.level || '';
                 state.stream = bm.stream || '';
-                if (levelSelect) levelSelect.value = state.level;
                 if (streamSelect) streamSelect.value = state.stream;
                 state.page = 1;
+                setSavedOpen(false);
                 loadLogs();
             });
             var del = document.createElement('button');
             del.type = 'button';
-            del.className = 'gl-sub-chip-x';
+            del.className = 'gl-facet-x';
+            del.setAttribute('aria-label', 'Delete ' + bm.name);
             del.textContent = '×';
-            del.addEventListener('click', function () {
+            del.addEventListener('click', function (ev) {
+                ev.stopPropagation();
                 var cur = loadBookmarks();
                 cur.splice(idx, 1);
                 try { localStorage.setItem(bmKey, JSON.stringify(cur)); } catch (e) {}
                 renderBookmarks();
             });
-            span.appendChild(go);
-            span.appendChild(del);
-            bmBar.appendChild(span);
+            row.appendChild(go);
+            row.appendChild(del);
+            bmListEl.appendChild(row);
         });
     }
     if (bmBtn) {
         bmBtn.addEventListener('click', function () {
-            var name = window.prompt('Bookmark name for this search:', state.q || 'Custom filter');
+            var name = window.prompt('Name for this saved search:', state.q || 'Custom filter');
             if (!name || !name.trim()) return;
             var cur = loadBookmarks();
             cur.push({ name: name.trim().slice(0, 40), q: state.q, level: state.level, stream: state.stream });
             try { localStorage.setItem(bmKey, JSON.stringify(cur.slice(-12))); } catch (e) {}
             renderBookmarks();
-            setMoreOpen(false);
+            setSavedOpen(true);
         });
     }
+    document.querySelectorAll('.gl-saved-qf').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            setBaseQuery(btn.getAttribute('data-qf-query') || '');
+            state.level = btn.getAttribute('data-qf-level') || '';
+            state.page = 1;
+            setSavedOpen(false);
+            loadLogs();
+        });
+    });
     renderBookmarks();
 
+    // View mode tabs
     document.querySelectorAll('.gl-view-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
             document.querySelectorAll('.gl-view-btn').forEach(function (b) {
-                b.className = 'btn btn-default gl-view-btn';
+                var active = b === btn;
+                b.className = 'btn ' + (active ? 'btn-primary' : 'btn-default') + ' gl-view-btn';
+                b.setAttribute('aria-pressed', active ? 'true' : 'false');
             });
-            btn.className = 'btn btn-primary gl-view-btn';
             state.viewMode = btn.getAttribute('data-view') || 'raw';
             syncShareUrl();
             renderTable();
         });
     });
 
-    document.querySelectorAll('#gl-quick-pills .gl-pill').forEach(function (pill) {
-        pill.addEventListener('click', function () {
-            document.querySelectorAll('#gl-quick-pills .gl-pill').forEach(function (p) { p.classList.remove('active'); });
-            pill.classList.add('active');
-            setBaseQuery(pill.getAttribute('data-qf-query') || '');
-            state.level = pill.getAttribute('data-qf-level') || '';
-            if (levelSelect) levelSelect.value = state.level;
-            state.page = 1;
-            loadLogs();
+    // Live mode & refresh interval (preserves open rows and current page!)
+    function applyAutoRefresh(sec) {
+        if (state.timer) { clearInterval(state.timer); state.timer = null; }
+        state.liveIntervalSec = sec;
+        if (autoRefreshEl) autoRefreshEl.value = String(sec);
+        if (liveBtn) {
+            liveBtn.setAttribute('aria-pressed', sec > 0 ? 'true' : 'false');
+            liveBtn.textContent = sec > 0 ? ('Live: on (' + sec + 's)') : 'Live: off';
+        }
+        if (sec > 0) {
+            state.timer = setInterval(function () { loadLogs(true); }, sec * 1000);
+        }
+    }
+
+    if (liveBtn) {
+        liveBtn.addEventListener('click', function () {
+            applyAutoRefresh(state.liveIntervalSec > 0 ? 0 : 15);
         });
-    });
+    }
+    if (autoRefreshEl) {
+        autoRefreshEl.addEventListener('change', function (e) {
+            applyAutoRefresh(parseInt(e.target.value, 10) || 0);
+        });
+    }
+    var refreshBtn = document.getElementById('gl-refresh-btn');
+    if (refreshBtn) refreshBtn.addEventListener('click', function () { loadLogs(false); });
 
-    document.getElementById('gl-refresh-btn').addEventListener('click', function () { loadLogs(false); });
-
+    // Quick Diagnosis / AI Investigation
     var aiBtn = document.getElementById('gl-ai-btn');
     var aiPanel = document.getElementById('gl-ai-panel');
     var aiClose = document.getElementById('gl-ai-close');
@@ -1005,7 +1910,7 @@
 
     function runAiInvestigation() {
         if (!investigateUrl || !aiOut) return;
-        aiOut.innerHTML = '<div class="text-muted">Analyzing bounded, redacted evidence…</div>';
+        aiOut.innerHTML = '<div class="text-muted">Analyzing bounded, redacted evidence&hellip;</div>';
         var body = new URLSearchParams();
         body.append('_token', csrf);
         if (state.from && state.to) {
@@ -1023,8 +1928,14 @@
         })
         .then(parseJsonOrAuthError)
         .then(function (d) {
-            if (aiModeBadge) aiModeBadge.textContent = d.mode === 'local_llm' ? 'Local LLM' : 'Deterministic';
-            if (aiConfBadge) { aiConfBadge.textContent = d.confidence ? ('Confidence: ' + d.confidence) : ''; aiConfBadge.style.display = d.confidence ? '' : 'none'; }
+            if (aiModeBadge) {
+                aiModeBadge.textContent = d.mode === 'local_llm' ? 'Local LLM' : 'Deterministic';
+                aiModeBadge.style.display = '';
+            }
+            if (aiConfBadge) {
+                aiConfBadge.textContent = d.confidence ? ('Confidence: ' + d.confidence) : '';
+                aiConfBadge.style.display = d.confidence ? '' : 'none';
+            }
             var parts = [];
             parts.push('<div style="margin-bottom:8px;"><strong>Likely cause:</strong> ' + esc(d.likely_cause || '') + '</div>');
             if (d.evidence && d.evidence.length) {
@@ -1050,7 +1961,6 @@
         aiBtn.addEventListener('click', function () {
             var isHidden = aiPanel.style.display === 'none';
             aiPanel.style.display = isHidden ? '' : 'none';
-            setMoreOpen(false);
             if (isHidden && aiQ) aiQ.focus();
         });
     }
@@ -1064,18 +1974,11 @@
         });
     }
 
-    prevBtn.addEventListener('click', function () { if (state.page > 1) { state.page--; loadLogs(); } });
-    nextBtn.addEventListener('click', function () { state.page++; loadLogs(); });
+    if (prevBtn) prevBtn.addEventListener('click', function () { if (state.page > 1) { state.page--; loadLogs(); } });
+    if (nextBtn) nextBtn.addEventListener('click', function () { state.page++; loadLogs(); });
 
-    if (autoRefreshEl) {
-        autoRefreshEl.addEventListener('change', function (e) {
-            if (state.timer) { clearInterval(state.timer); state.timer = null; }
-            var sec = parseInt(e.target.value, 10);
-            if (sec > 0) { state.timer = setInterval(function () { loadLogs(true); }, sec * 1000); }
-            updateMoreBadge();
-        });
-    }
-
+    setBaseQuery(state.q);
+    updateTzUi();
     loadLogs();
 })();
 </script>
