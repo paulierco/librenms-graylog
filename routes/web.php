@@ -32,6 +32,9 @@ Route::middleware(['web', 'auth'])->prefix('plugin/graylog')->name('graylog_plug
     Route::get('/explorer/search', [GraylogExplorerController::class, 'search'])
         ->name('explorer.search');
 
+    Route::get('/explorer/export', [GraylogExplorerController::class, 'export'])
+        ->name('explorer.export');
+
     // Graylog Infrastructure Health Dashboard & JSON Metrics (admin / global-read)
     Route::get('/health', [GraylogHealthController::class, 'index'])
         ->name('health');

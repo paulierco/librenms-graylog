@@ -46,6 +46,7 @@
 </div>
 
 @if ($configured)
+    @include('graylog_plugin::partials.log-helpers')
     @include('graylog_plugin::device.tabs.partials.scripts')
 @endif
 </x-device.page>

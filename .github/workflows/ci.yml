@@ -173,6 +173,17 @@ jobs:
         env:
           TZ: Europe/Bucharest
         run: node tests/device-tab-v180-pr11-fixes.test.js
+      - name: Run v1.9.0 live mode fixes Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/device-tab-v190-live.test.js
+      - name: Run v1.9.0 Explorer & Settings integration tests against LibreNMS
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+          REQUIRE_LIBRENMS: '1'
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/regression-1.9.0.php
       - name: Run Task 5 cleanup-safety test against LibreNMS
         working-directory: plugin
         env:

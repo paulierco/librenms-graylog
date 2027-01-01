@@ -1,23 +1,55 @@
 @extends('layouts.librenmsv1')
 
-@section('title', 'Graylog 7 — Network Log Explorer')
+@section('title', 'Graylog — Log Explorer')
 
 @section('content')
 @include('graylog_plugin::hooks.styles')
-<div class="container-fluid gl-wrap">
-    @include('graylog_plugin::partials.nav', ['active' => 'explorer'])
+@php
+    $knownRanges = [900, 3600, 21600, 86400, 604800];
+    $rangeInt = (int) ($initialRange ?? $defaultRange ?? 3600);
+    $hasCustomPreset = ! in_array($rangeInt, $knownRanges, true);
+    $selRangeVal = ! empty($initialFrom) ? 'custom' : (string) $rangeInt;
+    $humanRange = static function (int $sec): string {
+        if ($sec % 86400 === 0) {
+            $d = intdiv($sec, 86400);
 
-    <div class="gl-head">
-        <h3>
-            <i class="fa fa-search gl-head-icon" aria-hidden="true"></i> Log Explorer
-        </h3>
-        <div class="gl-head-actions">
-            <a id="gl-exp-deeplink" href="{{ $publicUrl ?: '#' }}" target="_blank" rel="noopener noreferrer"
-               class="btn btn-default btn-sm" style="{{ $publicUrl === '' ? 'display:none;' : '' }}">
-                Open in Graylog <i class="fa fa-external-link" aria-hidden="true"></i>
-            </a>
-        </div>
-    </div>
+            return $d === 1 ? 'Last day' : "Last {$d} days";
+        }
+        if ($sec % 3600 === 0) {
+            $h = intdiv($sec, 3600);
+
+            return $h === 1 ? 'Last hour' : "Last {$h} hours";
+        }
+        $m = max(1, (int) round($sec / 60));
+
+        return $m === 1 ? 'Last 1 minute' : "Last {$m} minutes";
+    };
+    $initLimit = (int) ($initialLimit ?? $defaultLimit ?? 50);
+    $limOptions = [25, 50, 100, 250];
+    if (! in_array($initLimit, $limOptions, true)) {
+        $limOptions[] = $initLimit;
+        sort($limOptions);
+    }
+@endphp
+<div class="container-fluid gl-wrap" id="gl-explorer-app"
+     data-search-url="{{ route('graylog_plugin.explorer.search') }}"
+     data-export-url="{{ ! empty($canExport) ? route('graylog_plugin.explorer.export') : '' }}"
+     data-device-base-url="{{ url('/device') }}"
+     data-identity-url="{{ ! empty($isAdmin) ? route('graylog_plugin.identity') : '' }}"
+     data-default-range="{{ $rangeInt }}"
+     data-default-limit="{{ $initLimit }}"
+     data-settings-limit="{{ (int) ($settingsDefaultLimit ?? 50) }}"
+     data-initial-q="{{ $initialQuery ?? '' }}"
+     data-initial-loc="{{ (int) ($initialLocationId ?? 0) }}"
+     data-initial-os="{{ $initialOs ?? '' }}"
+     data-initial-group="{{ (int) ($initialGroupId ?? 0) }}"
+     data-initial-event="{{ $initialEventType ?? '' }}"
+     data-initial-level="{{ $initialLevel ?? '' }}"
+     data-initial-device="{{ (int) ($initialDeviceId ?? 0) }}"
+     data-initial-from="{{ $initialFrom ?? '' }}"
+     data-initial-to="{{ $initialTo ?? '' }}"
+     data-event-catalog-json='@json($eventCatalog ?? [])'>
+    @include('graylog_plugin::partials.nav', ['active' => 'explorer'])
 
     @if (! $configured)
         <div class="gl-empty">
@@ -28,268 +60,827 @@
             </div>
         </div>
     @else
-        <div class="gl-card">
-            <form id="gl-exp-form">
-                <div class="row">
-                    <div class="col-sm-6 col-md-3" style="margin-bottom: 8px;">
-                        <label style="font-size: 11px;" for="gl-exp-loc">Location</label>
-                        <select id="gl-exp-loc" class="form-control input-sm">
-                            <option value="">All locations ({{ count($locations) }})</option>
-                            @foreach ($locations as $loc)
-                                <option value="{{ $loc['id'] }}">{{ $loc['name'] }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div class="col-sm-6 col-md-3" style="margin-bottom: 8px;">
-                        <label style="font-size: 11px;" for="gl-exp-os">Vendor / OS</label>
-                        <select id="gl-exp-os" class="form-control input-sm">
-                            <option value="">All OS ({{ count($oses) }})</option>
-                            @foreach ($oses as $osName)
-                                <option value="{{ $osName }}">{{ $osName }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div class="col-sm-6 col-md-3" style="margin-bottom: 8px;">
-                        <label style="font-size: 11px;" for="gl-exp-group">Device Group</label>
-                        <select id="gl-exp-group" class="form-control input-sm">
-                            <option value="">All groups ({{ count($deviceGroups) }})</option>
-                            @foreach ($deviceGroups as $grp)
-                                <option value="{{ $grp['id'] }}">{{ $grp['name'] }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div class="col-sm-6 col-md-3" style="margin-bottom: 8px;">
-                        <label style="font-size: 11px;" for="gl-exp-range">Time Range</label>
-                        <select id="gl-exp-range" class="form-control input-sm">
-                            <option value="900">Last 15 minutes</option>
-                            <option value="3600" selected>Last hour</option>
-                            <option value="21600">Last 6 hours</option>
-                            <option value="86400">Last 24 hours</option>
-                            <option value="604800">Last 7 days</option>
-                        </select>
-                    </div>
-                </div>
-                <div class="row">
-                    <div class="col-sm-6 col-md-3" style="margin-bottom: 8px;">
-                        <label style="font-size: 11px;" for="gl-exp-event">Normalized Network Event</label>
-                        <select id="gl-exp-event" class="form-control input-sm">
-                            <option value="">Any event</option>
-                            @foreach ($eventCatalog as $evKey => $evMeta)
-                                <option value="{{ $evKey }}">{{ $evMeta['label'] }} ({{ $evKey }})</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div class="col-sm-6 col-md-2" style="margin-bottom: 8px;">
-                        <label style="font-size: 11px;" for="gl-exp-level">Max Severity</label>
-                        <select id="gl-exp-level" class="form-control input-sm">
-                            <option value="">Any severity</option>
-                            <option value="3">Error &amp; higher (&le;3)</option>
-                            <option value="4">Warning &amp; higher (&le;4)</option>
-                            <option value="5">Notice &amp; higher (&le;5)</option>
-                            <option value="6">Info &amp; higher (&le;6)</option>
-                        </select>
-                    </div>
-                    <div class="col-sm-12 col-md-7" style="margin-bottom: 8px;">
-                        <label style="font-size: 11px;" for="gl-exp-q">Lucene Query</label>
-                        <div class="input-group input-group-sm">
-                            <input type="text" id="gl-exp-q" class="form-control"
-                                   placeholder="e.g. BGP OR OSPF OR adjacency, vpn AND down, MACFLAP">
-                            <span class="input-group-btn">
-                                <button type="submit" class="btn btn-primary">
-                                    <i class="fa fa-search" aria-hidden="true"></i> Search
-                                </button>
-                                <button type="button" id="gl-exp-reset" class="btn btn-default">Reset</button>
-                            </span>
-                        </div>
-                    </div>
-                </div>
-            </form>
+        {{-- 1. All filters in one row --}}
+        <form id="gl-exp-form" class="gl-dt-search-row" style="margin-bottom:8px;">
+            <input type="text" id="gl-exp-q" class="form-control input-sm" style="flex:1 1 200px;min-width:140px;"
+                   aria-label="Search logs" value="{{ $initialQuery ?? '' }}"
+                   placeholder="Search logs, for example: ospf">
+
+            <select id="gl-exp-loc" class="form-control input-sm" style="width:auto;max-width:155px;" aria-label="Location">
+                <option value="">All locations</option>
+                @foreach ($locations as $loc)
+                    <option value="{{ $loc['id'] }}" {{ ((int) ($initialLocationId ?? 0)) === $loc['id'] ? 'selected' : '' }}>{{ $loc['name'] }}</option>
+                @endforeach
+            </select>
+
+            <select id="gl-exp-os" class="form-control input-sm" style="width:auto;max-width:145px;" aria-label="System">
+                <option value="">All systems</option>
+                @foreach ($oses as $osName)
+                    <option value="{{ $osName }}" {{ ($initialOs ?? '') === $osName ? 'selected' : '' }}>{{ $osName }}</option>
+                @endforeach
+            </select>
+
+            <select id="gl-exp-group" class="form-control input-sm" style="width:auto;max-width:155px;" aria-label="Device group">
+                <option value="">All groups</option>
+                @foreach ($deviceGroups as $grp)
+                    <option value="{{ $grp['id'] }}" {{ ((int) ($initialGroupId ?? 0)) === $grp['id'] ? 'selected' : '' }}>{{ $grp['name'] }}</option>
+                @endforeach
+            </select>
+
+            <select id="gl-exp-event" class="form-control input-sm" style="width:auto;max-width:160px;" aria-label="Event">
+                <option value="">Any event</option>
+                @foreach ($eventCatalog as $evKey => $evMeta)
+                    <option value="{{ $evKey }}" {{ ($initialEventType ?? '') === $evKey ? 'selected' : '' }}>{{ $evMeta['label'] }}</option>
+                @endforeach
+            </select>
+
+            <select id="gl-exp-level" class="form-control input-sm" style="width:auto;max-width:150px;" aria-label="Severity">
+                <option value="">Any severity</option>
+                <option value="3" {{ ($initialLevel ?? '') === '3' ? 'selected' : '' }}>Error or worse</option>
+                <option value="4" {{ ($initialLevel ?? '') === '4' ? 'selected' : '' }}>Warning or worse</option>
+                <option value="5" {{ ($initialLevel ?? '') === '5' ? 'selected' : '' }}>Notice or worse</option>
+                <option value="6" {{ ($initialLevel ?? '') === '6' ? 'selected' : '' }}>Info or worse</option>
+            </select>
+
+            <select id="gl-exp-range" class="form-control input-sm gl-dt-range-sel" aria-label="Time range">
+                <option value="900" {{ $selRangeVal === '900' ? 'selected' : '' }}>Last 15 min</option>
+                <option value="3600" {{ $selRangeVal === '3600' ? 'selected' : '' }}>Last hour</option>
+                <option value="21600" {{ $selRangeVal === '21600' ? 'selected' : '' }}>Last 6 hours</option>
+                <option value="86400" {{ $selRangeVal === '86400' ? 'selected' : '' }}>Last 24 hours</option>
+                <option value="604800" {{ $selRangeVal === '604800' ? 'selected' : '' }}>Last 7 days</option>
+                @if ($hasCustomPreset)
+                    <option value="{{ $rangeInt }}" {{ $selRangeVal === (string) $rangeInt ? 'selected' : '' }}>{{ $humanRange($rangeInt) }}</option>
+                @endif
+                <option value="custom" {{ $selRangeVal === 'custom' ? 'selected' : '' }}>Choose dates</option>
+            </select>
+
+            <button type="submit" class="btn btn-primary btn-sm">Search</button>
+        </form>
+
+        {{-- Custom date range bar --}}
+        <div id="gl-exp-abs-bar" class="well well-sm" style="display:{{ ! empty($initialFrom) ? 'flex' : 'none' }};flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;padding:7px 10px;">
+            <strong style="font-size:12px;" id="gl-exp-abs-tz-label">Choose dates:</strong>
+            <input type="datetime-local" id="gl-exp-abs-from" class="form-control input-sm" style="width:auto;display:inline-block;" aria-label="Start date and time">
+            <span class="text-muted">&rarr;</span>
+            <input type="datetime-local" id="gl-exp-abs-to" class="form-control input-sm" style="width:auto;display:inline-block;" aria-label="End date and time">
+            <button type="button" id="gl-exp-abs-apply" class="btn btn-primary btn-xs">Apply</button>
+            <button type="button" id="gl-exp-abs-reset" class="btn btn-default btn-xs">Reset to Last hour</button>
         </div>
 
-        <div id="gl-exp-error" class="alert alert-danger" style="display: none;"></div>
-        <div id="gl-exp-meta" class="text-muted" style="font-size: 12px; margin-bottom: 8px;"></div>
-
-        <div class="panel panel-default">
-            <div class="table-responsive">
-                <table class="table table-condensed table-hover" style="margin-bottom: 0;">
-                    <thead>
-                        <tr>
-                            <th style="width: 155px;">Timestamp (UTC)</th>
-                            <th style="width: 170px;">Device / Source</th>
-                            <th style="width: 90px;">Severity</th>
-                            <th style="width: 155px;">Event / Port</th>
-                            <th>Message</th>
-                        </tr>
-                    </thead>
-                    <tbody id="gl-exp-tbody">
-                        <tr><td colspan="5" class="text-center text-muted" style="padding: 18px;">Loading logs across authorized devices…</td></tr>
-                    </tbody>
-                </table>
+        {{-- 2. Active filter chips + Clear all + Share/Export/Open in Graylog --}}
+        <div class="gl-dt-filters-row" id="gl-exp-filters-bar">
+            <span class="text-muted">Filters:</span>
+            <span id="gl-exp-chips" style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;"></span>
+            <button type="button" id="gl-exp-clear" class="gl-dt-link-btn" style="display:none;">Clear all</button>
+            <div class="gl-dt-tools-right">
+                <button type="button" id="gl-exp-share" class="btn btn-default btn-xs">Share link</button>
+                @if (! empty($canExport))
+                    <div class="gl-dt-dd-wrap" id="gl-exp-export-wrap">
+                        <button type="button" id="gl-exp-export-btn" class="btn btn-default btn-xs" aria-haspopup="true" aria-expanded="false">
+                            Export <span class="caret"></span>
+                        </button>
+                        <div id="gl-exp-export-menu" class="gl-dt-dd-menu" style="display:none;" role="menu">
+                            <a id="gl-exp-csv" href="#" class="gl-dt-dd-item" role="menuitem"><i class="fa fa-download" aria-hidden="true"></i> Export CSV</a>
+                            <a id="gl-exp-json" href="#" class="gl-dt-dd-item" role="menuitem"><i class="fa fa-file-code-o" aria-hidden="true"></i> Export JSON</a>
+                        </div>
+                    </div>
+                @endif
+                <a id="gl-exp-deeplink" href="{{ ($publicUrl ?? '') !== '' ? $publicUrl : '#' }}" target="_blank" rel="noopener noreferrer"
+                   class="gl-dt-link-btn" style="{{ ($publicUrl ?? '') === '' ? 'display:none;' : '' }}">
+                    Open in Graylog <i class="fa fa-external-link" aria-hidden="true"></i>
+                </a>
             </div>
-            <div class="panel-footer" style="display: flex; justify-content: space-between; align-items: center;">
-                <span id="gl-exp-page-info" class="text-muted" style="font-size: 12px;">Page 1</span>
-                <div class="btn-group btn-group-xs">
-                    <button type="button" id="gl-exp-prev" class="btn btn-default" disabled>&larr; Prev</button>
-                    <button type="button" id="gl-exp-next" class="btn btn-default" disabled>Next &rarr;</button>
+        </div>
+
+        {{-- 3. Result title + warnings --}}
+        <div style="margin-bottom:10px;">
+            <h1 id="gl-exp-title" class="gl-status-title" style="font-size:20px;">Searching logs&hellip;</h1>
+            <div id="gl-exp-sub" class="gl-status-sub"></div>
+        </div>
+
+        <div id="gl-exp-error" class="alert alert-danger" style="display:none;" role="alert"></div>
+
+        <div class="gl-dt-grid">
+            {{-- Mobile toggle (below 768 px) --}}
+            <button type="button" id="gl-exp-narrow-toggle" class="btn btn-default btn-sm gl-narrow-toggle" aria-expanded="false" aria-controls="gl-exp-aside">
+                <i class="fa fa-server" aria-hidden="true"></i> Which devices <span class="badge" id="gl-exp-narrow-badge">0</span>
+            </button>
+
+            {{-- 4. Left sidebar: Which devices (sorted by first reporter) --}}
+            <aside class="gl-dt-aside" id="gl-exp-aside" aria-label="Which devices">
+                <div>
+                    <h2 class="gl-facet-head">Which devices <span class="gl-facet-scope">on this page</span></h2>
+                    <div id="gl-exp-devices">
+                        <div class="gl-facet-na">Loading&hellip;</div>
+                    </div>
+                    <div class="text-muted" style="font-size:11px;padding:6px 7px 0;">Sorted by who reported it first. Click a device to show only its messages.</div>
                 </div>
+            </aside>
+
+            {{-- Main column: 90px Chart + Messages table --}}
+            <div class="gl-dt-main">
+                <section class="gl-chart-wrap" aria-label="Log volume chart">
+                    <div class="gl-chart-top">
+                        <span id="gl-exp-totals" class="text-muted">Loading counts&hellip;</span>
+                        <span style="display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                            <button type="button" id="gl-exp-zoom-out" class="btn btn-default btn-xs" style="display:none;">Zoom out</button>
+                            <span class="text-muted">Click a bar to zoom in.</span>
+                            <button type="button" id="gl-exp-tz-btn" class="gl-dt-tz-btn" title="Switch between browser local time and UTC">Local time</button>
+                        </span>
+                    </div>
+                    <div id="gl-exp-histogram" style="min-height:90px;position:relative;"></div>
+                </section>
+
+                <section class="panel panel-default" style="margin-bottom:0;">
+                    <div class="table-responsive gl-dt-msg-table-wrap">
+                        <table class="table table-condensed table-hover gl-dt-msg-table" role="table" style="margin-bottom:0;">
+                            <thead role="rowgroup">
+                                <tr role="row">
+                                    <th role="columnheader" style="width:135px;" id="gl-exp-ts-head">Time</th>
+                                    <th role="columnheader" style="width:155px;">Device</th>
+                                    <th role="columnheader" style="width:88px;">Severity</th>
+                                    <th role="columnheader" style="width:140px;">Event</th>
+                                    <th role="columnheader">Message <span class="gl-hint">(click or press Enter for actions and fields)</span></th>
+                                </tr>
+                            </thead>
+                            <tbody id="gl-exp-tbody" role="rowgroup">
+                                <tr role="row"><td colspan="5" role="cell" class="text-center text-muted" style="padding:18px;">Loading logs&hellip;</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="panel-footer gl-dt-footer">
+                        <span id="gl-exp-page-info" class="text-muted" style="font-size:12px;"></span>
+                        <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <select id="gl-exp-limit" class="form-control input-sm" style="height:26px;padding:2px 6px;font-size:11px;width:auto;" aria-label="Rows per page">
+                                @foreach ($limOptions as $lim)
+                                    <option value="{{ $lim }}" {{ $initLimit === $lim ? 'selected' : '' }}>{{ $lim }} rows</option>
+                                @endforeach
+                            </select>
+                            <div class="btn-group btn-group-xs">
+                                <button type="button" id="gl-exp-prev" class="btn btn-default" disabled>Newer</button>
+                                <button type="button" id="gl-exp-next" class="btn btn-default" disabled>Older</button>
+                            </div>
+                        </div>
+                    </div>
+                </section>
             </div>
         </div>
     @endif
 </div>
 
 @if ($configured)
+@include('graylog_plugin::partials.log-helpers')
 <script>
 (function () {
-    var searchUrl = @json(route('graylog_plugin.explorer.search'));
-    var deviceBaseUrl = @json(url('device'));
-    var state = { page: 1, limit: 50 };
+    var H = window.__glLogHelpers;
+    var root = document.getElementById('gl-explorer-app');
+    if (!root || !H) return;
 
-    var tbody = document.getElementById('gl-exp-tbody');
+    var searchUrl = root.getAttribute('data-search-url');
+    var exportUrl = root.getAttribute('data-export-url') || '';
+    var deviceBaseUrl = String(root.getAttribute('data-device-base-url') || '/device').replace(/\/+$/, '');
+    var identityUrl = root.getAttribute('data-identity-url') || '';
+    var eventCatalog = {};
+    try { eventCatalog = JSON.parse(root.getAttribute('data-event-catalog-json') || '{}') || {}; } catch (e) {}
+
+    var tzKey = 'librenms_graylog_tz_v1';
+    var savedTz = 'local';
+    try {
+        var rawTz = localStorage.getItem(tzKey);
+        if (rawTz === 'utc' || rawTz === 'local') savedTz = rawTz;
+    } catch (e) {}
+
+    var state = {
+        q: root.getAttribute('data-initial-q') || '',
+        locationId: root.getAttribute('data-initial-loc') !== '0' ? (root.getAttribute('data-initial-loc') || '') : '',
+        os: root.getAttribute('data-initial-os') || '',
+        groupId: root.getAttribute('data-initial-group') !== '0' ? (root.getAttribute('data-initial-group') || '') : '',
+        eventType: root.getAttribute('data-initial-event') || '',
+        level: root.getAttribute('data-initial-level') || '',
+        deviceId: root.getAttribute('data-initial-device') !== '0' ? (root.getAttribute('data-initial-device') || '') : '',
+        deviceLabel: '',
+        range: parseInt(root.getAttribute('data-default-range') || '3600', 10),
+        from: root.getAttribute('data-initial-from') || '',
+        to: root.getAttribute('data-initial-to') || '',
+        prevWindow: null,
+        limit: parseInt(root.getAttribute('data-default-limit') || '50', 10),
+        settingsLimit: parseInt(root.getAttribute('data-settings-limit') || '50', 10),
+        page: 1,
+        tzMode: savedTz,
+        tzName: H.detectTimeZoneName(),
+        openRowKeys: {},
+        portsByDevice: {},
+        lastRows: [],
+        lastMeta: null,
+        reqSeq: 0
+    };
+
+    var qEl = document.getElementById('gl-exp-q');
+    var locEl = document.getElementById('gl-exp-loc');
+    var osEl = document.getElementById('gl-exp-os');
+    var grpEl = document.getElementById('gl-exp-group');
+    var evEl = document.getElementById('gl-exp-event');
+    var lvlEl = document.getElementById('gl-exp-level');
+    var rangeEl = document.getElementById('gl-exp-range');
+    var limEl = document.getElementById('gl-exp-limit');
+    var absBar = document.getElementById('gl-exp-abs-bar');
+    var absFrom = document.getElementById('gl-exp-abs-from');
+    var absTo = document.getElementById('gl-exp-abs-to');
+    var absTzLbl = document.getElementById('gl-exp-abs-tz-label');
+    var chipsEl = document.getElementById('gl-exp-chips');
+    var clearBtn = document.getElementById('gl-exp-clear');
+    var titleEl = document.getElementById('gl-exp-title');
+    var subEl = document.getElementById('gl-exp-sub');
     var errBox = document.getElementById('gl-exp-error');
-    var metaEl = document.getElementById('gl-exp-meta');
+    var devListEl = document.getElementById('gl-exp-devices');
+    var histoEl = document.getElementById('gl-exp-histogram');
+    var totalsEl = document.getElementById('gl-exp-totals');
+    var zoomOutBtn = document.getElementById('gl-exp-zoom-out');
+    var tzBtn = document.getElementById('gl-exp-tz-btn');
+    var tsHead = document.getElementById('gl-exp-ts-head');
+    var tbody = document.getElementById('gl-exp-tbody');
     var pageInfo = document.getElementById('gl-exp-page-info');
     var prevBtn = document.getElementById('gl-exp-prev');
     var nextBtn = document.getElementById('gl-exp-next');
     var deepLink = document.getElementById('gl-exp-deeplink');
+    var csvLink = document.getElementById('gl-exp-csv');
+    var jsonLink = document.getElementById('gl-exp-json');
+    var narrowToggle = document.getElementById('gl-exp-narrow-toggle');
+    var narrowAside = document.getElementById('gl-exp-aside');
+    var narrowBadge = document.getElementById('gl-exp-narrow-badge');
 
-    function esc(s) {
-        return String(s == null ? '' : s)
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    var setExportOpen = H.wireDropdown('gl-exp-export-wrap', 'gl-exp-export-btn', 'gl-exp-export-menu');
+
+    function selectedText(sel) {
+        if (!sel || !sel.value) return '';
+        var o = sel.options[sel.selectedIndex];
+        return o ? o.text : sel.value;
     }
 
-    function sevKey(level) {
-        if (level === null || level === undefined) return 'unknown';
-        if (level <= 3) return 'err';
-        if (level === 4) return 'warn';
-        return level <= 6 ? 'info' : 'debug';
-    }
-
-    function sevBadge(level, name) {
-        var cls = 'gl-sev-unk';
-        if (level !== null && level !== undefined) {
-            if (level <= 3) cls = 'gl-sev-err';
-            else if (level === 4) cls = 'gl-sev-warn';
-            else cls = 'gl-sev-info';
+    function updateTzUi() {
+        if (tzBtn) {
+            tzBtn.textContent = state.tzMode === 'utc'
+                ? 'UTC · Switch to local time'
+                : 'Local time (' + state.tzName + ') · Switch to UTC';
         }
-        return '<span class="gl-sev-badge ' + cls + '">' + esc(name || 'Unknown') + '</span>';
+        if (absTzLbl) {
+            absTzLbl.textContent = state.tzMode === 'utc'
+                ? 'Choose dates (UTC):'
+                : 'Choose dates (' + state.tzName + '):';
+        }
+        if (absFrom && state.from) absFrom.value = H.isoToDatetimeLocalInput(state.from, state.tzMode);
+        if (absTo && state.to) absTo.value = H.isoToDatetimeLocalInput(state.to, state.tzMode);
+        if (tsHead) tsHead.textContent = state.tzMode === 'utc' ? 'Time (UTC)' : 'Time (' + state.tzName + ')';
+    }
+
+    function syncUnsaved() {
+        if (qEl) state.q = String(qEl.value || '').trim();
+    }
+
+    function buildParams() {
+        var p = new URLSearchParams();
+        if (state.from && state.to) {
+            p.set('from', state.from);
+            p.set('to', state.to);
+        } else {
+            p.set('range', String(state.range));
+        }
+        p.set('limit', String(state.limit));
+        p.set('page', String(state.page));
+        if (state.q) p.set('q', state.q);
+        if (state.locationId) p.set('location_id', state.locationId);
+        if (state.os) p.set('os', state.os);
+        if (state.groupId) p.set('group_id', state.groupId);
+        if (state.eventType) p.set('event_type', state.eventType);
+        if (state.level !== '') p.set('level', state.level);
+        if (state.deviceId) p.set('device_id', state.deviceId);
+        return p;
+    }
+
+    function syncUrl() {
+        if (!window.history || !window.history.replaceState) return;
+        var p = buildParams();
+        if (state.page === 1) p.delete('page');
+        if (state.limit === state.settingsLimit) p.delete('limit');
+        var qs = p.toString();
+        window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
+    }
+
+    function updateExports() {
+        if (!exportUrl) return;
+        if (csvLink) {
+            var p1 = buildParams();
+            p1.set('format', 'csv');
+            csvLink.href = exportUrl + '?' + p1.toString();
+        }
+        if (jsonLink) {
+            var p2 = buildParams();
+            p2.set('format', 'json');
+            jsonLink.href = exportUrl + '?' + p2.toString();
+        }
+    }
+
+    function renderChips() {
+        if (!chipsEl) return;
+        chipsEl.innerHTML = '';
+        var cnt = 0;
+        function add(label, isExc, aria, onRm) {
+            cnt++;
+            var sp = document.createElement('span');
+            sp.className = 'gl-dt-chip' + (isExc ? ' is-exc' : '');
+            sp.appendChild(document.createTextNode(label + ' '));
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'gl-dt-chip-x';
+            b.setAttribute('aria-label', aria);
+            b.textContent = '×';
+            b.addEventListener('click', onRm);
+            sp.appendChild(b);
+            chipsEl.appendChild(sp);
+        }
+        if (state.q) add('Search: ' + (state.q.length > 36 ? state.q.slice(0, 36) + '…' : state.q), false, 'Remove search text', function () { state.q = ''; if (qEl) qEl.value = ''; state.page = 1; runSearch(); });
+        if (state.locationId) add(selectedText(locEl) || ('Location #' + state.locationId), false, 'Remove location filter', function () { state.locationId = ''; if (locEl) locEl.value = ''; state.page = 1; runSearch(); });
+        if (state.os) add(state.os, false, 'Remove system filter', function () { state.os = ''; if (osEl) osEl.value = ''; state.page = 1; runSearch(); });
+        if (state.groupId) add(selectedText(grpEl) || ('Group #' + state.groupId), false, 'Remove group filter', function () { state.groupId = ''; if (grpEl) grpEl.value = ''; state.page = 1; runSearch(); });
+        if (state.eventType) add((eventCatalog[state.eventType] && eventCatalog[state.eventType].label) || state.eventType, false, 'Remove event filter', function () { state.eventType = ''; if (evEl) evEl.value = ''; state.page = 1; runSearch(); });
+        if (state.level !== '') add(selectedText(lvlEl) || ('Level <= ' + state.level), false, 'Remove severity filter', function () { state.level = ''; if (lvlEl) lvlEl.value = ''; state.page = 1; runSearch(); });
+        if (state.deviceId) add('Device: ' + (state.deviceLabel || ('#' + state.deviceId)), false, 'Remove device filter', function () { state.deviceId = ''; state.deviceLabel = ''; state.page = 1; runSearch(); });
+        if (state.from && state.to) add(H.formatTsInMode(state.from, state.tzMode) + ' → ' + H.formatTsInMode(state.to, state.tzMode), false, 'Remove custom date range', function () { resetLastHour(); });
+        if (clearBtn) clearBtn.style.display = cnt > 0 ? '' : 'none';
+        if (zoomOutBtn) zoomOutBtn.style.display = Boolean(state.prevWindow) ? '' : 'none';
+    }
+
+    function ensureRangeOpt(sec) {
+        if (!rangeEl) return;
+        var val = String(sec);
+        for (var i = 0; i < rangeEl.options.length; i++) {
+            if (rangeEl.options[i].value === val) { rangeEl.value = val; return; }
+        }
+        var opt = document.createElement('option');
+        opt.value = val;
+        opt.text = H.humanRangeLabel(sec);
+        var cust = rangeEl.querySelector('option[value="custom"]');
+        if (cust) rangeEl.insertBefore(opt, cust);
+        else rangeEl.appendChild(opt);
+        rangeEl.value = val;
+    }
+
+    function resetLastHour() {
+        state.from = '';
+        state.to = '';
+        state.range = 3600;
+        state.prevWindow = null;
+        state.page = 1;
+        if (absBar) absBar.style.display = 'none';
+        ensureRangeOpt(3600);
+        runSearch();
+    }
+
+    function restoreZoom() {
+        var prev = state.prevWindow;
+        state.prevWindow = null;
+        state.page = 1;
+        if (prev && prev.from && prev.to) {
+            state.from = prev.from;
+            state.to = prev.to;
+            if (rangeEl) rangeEl.value = 'custom';
+            if (absBar) absBar.style.display = 'flex';
+            updateTzUi();
+        } else {
+            state.from = '';
+            state.to = '';
+            state.range = (prev && prev.range) ? prev.range : 3600;
+            if (absBar) absBar.style.display = 'none';
+            ensureRangeOpt(state.range);
+        }
+        runSearch();
+    }
+
+    function renderWhichDevices(list) {
+        if (!devListEl) return;
+        devListEl.innerHTML = '';
+        var items = Array.isArray(list) ? list : [];
+        if (narrowBadge) narrowBadge.textContent = String(items.length);
+        if (!items.length) {
+            var empty = document.createElement('div');
+            empty.className = 'gl-facet-na';
+            empty.textContent = 'No matched devices on this page.';
+            devListEl.appendChild(empty);
+            return;
+        }
+        items.forEach(function (d) {
+            var isSel = state.deviceId === String(d.device_id);
+            var row = document.createElement('div');
+            row.className = 'gl-facet-row';
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'gl-facet-btn' + (isSel ? ' is-active' : '');
+            var left = document.createElement('span');
+            left.style.minWidth = '0';
+            left.style.display = 'flex';
+            left.style.flexDirection = 'column';
+            var name = document.createElement('span');
+            name.className = 'gl-facet-label';
+            name.style.fontWeight = '600';
+            name.textContent = d.hostname;
+            var meta = document.createElement('span');
+            meta.className = 'text-muted';
+            meta.style.fontSize = '10px';
+            meta.textContent = d.first_ts ? ('First at ' + H.formatAxisTimeInMode(d.first_ts, state.tzMode)) : '';
+            left.appendChild(name);
+            left.appendChild(meta);
+            var cnt = document.createElement('span');
+            cnt.className = 'gl-facet-count';
+            cnt.textContent = Number(d.count || 0).toLocaleString();
+            btn.appendChild(left);
+            btn.appendChild(cnt);
+            btn.addEventListener('click', function () {
+                syncUnsaved();
+                if (isSel) {
+                    state.deviceId = '';
+                    state.deviceLabel = '';
+                } else {
+                    state.deviceId = String(d.device_id);
+                    state.deviceLabel = d.hostname;
+                }
+                state.page = 1;
+                runSearch();
+            });
+            row.appendChild(btn);
+            if (isSel) {
+                var x = document.createElement('button');
+                x.type = 'button';
+                x.className = 'gl-facet-x';
+                x.setAttribute('aria-label', 'Remove device filter ' + d.hostname);
+                x.textContent = '×';
+                x.addEventListener('click', function () {
+                    syncUnsaved();
+                    state.deviceId = '';
+                    state.deviceLabel = '';
+                    state.page = 1;
+                    runSearch();
+                });
+                row.appendChild(x);
+            }
+            devListEl.appendChild(row);
+        });
+    }
+
+    function renderRows(rows) {
+        if (!tbody) return;
+        if (!rows || !rows.length) {
+            tbody.innerHTML = '<tr role="row"><td colspan="5" role="cell" style="padding:14px;"><div class="gl-empty">' +
+                '<div class="gl-empty-icon"><i class="fa fa-inbox" aria-hidden="true"></i></div>' +
+                '<div><div class="gl-empty-title">No logs found</div>' +
+                '<div class="gl-empty-body">Try a longer time range, or clear some filters.</div></div></div></td></tr>';
+            return;
+        }
+        tbody.innerHTML = '';
+        rows.forEach(function (row) {
+            var rKey = H.rowStableKey(row);
+            var tr = document.createElement('tr');
+            tr.className = 'gl-row';
+            tr.setAttribute('role', 'row');
+            tr.setAttribute('data-sev', H.sevKey(row.level));
+
+            var devPorts = row.device_id ? (state.portsByDevice[String(row.device_id)] || []) : [];
+            var devUrlBase = row.device_url || (row.device_id ? (deviceBaseUrl + '/' + row.device_id) : '');
+            var devHtml = row.device_id
+                ? '<a href="' + H.esc(devUrlBase + '/graylog7') + '" onclick="event.stopPropagation();"><strong>' + H.esc(row.device_hostname || row.source) + '</strong></a>'
+                : '<code>' + H.esc(row.source || row.gl2_remote_ip) + '</code>';
+            if (row.name_ambiguous) {
+                devHtml += identityUrl
+                    ? ' <div><a href="' + H.esc(identityUrl + '?q=' + encodeURIComponent(row.device_hostname || '')) + '" class="label label-warning" onclick="event.stopPropagation();">Name not clear</a></div>'
+                    : ' <div><span class="label label-warning">Name not clear</span></div>';
+            }
+
+            var evParts = [];
+            if (row.normalized_event) {
+                var eLbl = (eventCatalog[row.normalized_event] && eventCatalog[row.normalized_event].label) || row.normalized_event;
+                evParts.push('<span class="gl-ev-tag" title="' + H.esc(row.normalized_event) + '">' + H.esc(eLbl) + '</span>');
+            }
+            var pid = H.findMatchingPortId(row, devPorts);
+            if (pid !== null) {
+                for (var pi = 0; pi < devPorts.length; pi++) {
+                    if (Number(devPorts[pi].port_id) === Number(pid)) {
+                        evParts.push('<div class="text-muted" style="font-size:11px;">' + H.esc(devPorts[pi].name) + '</div>');
+                        break;
+                    }
+                }
+            } else if (row.interface) {
+                evParts.push('<div class="text-muted" style="font-size:11px;">' + H.esc(row.interface) + '</div>');
+            }
+
+            tr.innerHTML =
+                '<td role="cell" style="white-space:nowrap;font-size:11px;" title="' + H.esc(row.timestamp || '') + '">' + H.esc(H.formatTsInMode(row.timestamp, state.tzMode)) + '</td>' +
+                '<td role="cell">' + devHtml + '</td>' +
+                '<td role="cell">' + H.sevBadge(row.level, row.level_name) + '</td>' +
+                '<td role="cell">' + (evParts.length ? evParts.join('') : '<span class="text-muted">—</span>') + '</td>' +
+                '<td role="cell" class="gl-dt-msg-wrap">' + H.highlightMsg(row.message, state.q) + '</td>';
+
+            var detailTr = document.createElement('tr');
+            detailTr.className = 'gl-fields-row';
+            detailTr.setAttribute('role', 'row');
+            var td = document.createElement('td');
+            td.colSpan = 5;
+            td.setAttribute('role', 'cell');
+
+            td.appendChild(H.buildRowActions(row, {
+                tzMode: state.tzMode,
+                ports: devPorts,
+                deviceUrlBase: devUrlBase,
+                onShowAround: function (r) {
+                    syncUnsaved();
+                    var d = new Date(r.timestamp || '');
+                    if (isNaN(d.getTime())) return;
+                    if (!state.prevWindow) state.prevWindow = { range: state.range, from: state.from, to: state.to };
+                    state.from = new Date(d.getTime() - 150000).toISOString();
+                    state.to = new Date(d.getTime() + 150000).toISOString();
+                    state.page = 1;
+                    if (rangeEl) rangeEl.value = 'custom';
+                    if (absBar) absBar.style.display = 'flex';
+                    updateTzUi();
+                    runSearch();
+                },
+                onHidePattern: function (pat) {
+                    syncUnsaved();
+                    var escPat = String(pat).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                    state.q = (state.q ? '(' + state.q + ') AND ' : '') + 'NOT "' + escPat + '"';
+                    if (qEl) qEl.value = state.q;
+                    state.page = 1;
+                    runSearch();
+                }
+            }));
+            td.appendChild(H.buildFieldsGrid(row, function (field, val, exclude) {
+                syncUnsaved();
+                var ev = String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                var term = (exclude ? 'NOT ' : '') + field + ':"' + ev + '"';
+                state.q = (state.q ? '(' + state.q + ') AND ' : '') + term;
+                if (qEl) qEl.value = state.q;
+                state.page = 1;
+                runSearch();
+            }));
+            detailTr.appendChild(td);
+            H.bindExpandableRow(tr, detailTr, rKey, state.openRowKeys);
+            tbody.appendChild(tr);
+            tbody.appendChild(detailTr);
+        });
+    }
+
+    function updateHeader(data) {
+        if (!titleEl) return;
+        var rows = data.rows || [];
+        var whichCount = Array.isArray(data.which_devices) ? data.which_devices.length : 0;
+        var matched = Number(data.matched_devices_count || 0);
+        var searched = Number(data.searched_devices_count != null ? data.searched_devices_count : matched);
+        var hasExact = typeof data.total === 'number';
+        var msgNum = hasExact ? data.total : rows.length;
+        var msgWord = msgNum === 1 ? 'message' : 'messages';
+        var devWord = matched === 1 ? 'device' : 'devices';
+        titleEl.textContent = (hasExact ? msgNum.toLocaleString() : (rows.length + ' shown'))
+            + ' ' + msgWord + ' on ' + whichCount.toLocaleString() + ' of ' + matched.toLocaleString() + ' ' + devWord;
+
+        var notes = [];
+        if (whichCount > 0) notes.push('Device list counts are on this page.');
+        if (data.truncated_scope) notes.push('Searched ' + searched.toLocaleString() + ' of ' + matched.toLocaleString() + ' devices (narrow filters to search all).');
+        if (Number(data.other_server_count || 0) > 0) {
+            var oCnt = Number(data.other_server_count);
+            notes.push(oCnt.toLocaleString() + ' ' + (oCnt === 1 ? 'device is' : 'devices are') + ' on another Graylog server and not searched.');
+        }
+        if (subEl) subEl.textContent = notes.join(' ');
+    }
+
+    var activeCtrl = null;
+    var activeFacCtrl = null;
+
+    function loadFacets(seq, params) {
+        if (activeFacCtrl && typeof activeFacCtrl.abort === 'function') activeFacCtrl.abort();
+        activeFacCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        var fp = new URLSearchParams(params.toString());
+        fp.set('facets_only', '1');
+        var opts = { headers: { 'Accept': 'application/json' } };
+        if (activeFacCtrl) opts.signal = activeFacCtrl.signal;
+        fetch(searchUrl + '?' + fp.toString(), opts)
+            .then(H.parseJsonOrAuthError)
+            .then(function (fd) {
+                if (seq !== state.reqSeq) return;
+                if (!fd || !fd.ok || !fd.severity_totals) {
+                    if (totalsEl) totalsEl.textContent = 'Numbers not available';
+                    H.renderHistogramBars(histoEl, [], { unavailable: true, tzMode: state.tzMode });
+                    return;
+                }
+                var st = fd.severity_totals;
+                if (totalsEl) {
+                    totalsEl.innerHTML =
+                        '<span class="gl-key-err">&#9632; ' + Number(st.error || 0).toLocaleString() + ' err</span> &nbsp;' +
+                        '<span class="gl-key-warn">&#9632; ' + Number(st.warning || 0).toLocaleString() + ' warn</span> &nbsp;' +
+                        '<span class="gl-key-info">&#9632; ' + Number(st.info || 0).toLocaleString() + ' info</span>';
+                }
+                if (typeof fd.total === 'number' && state.lastMeta) {
+                    state.lastMeta.total = fd.total;
+                    updateHeader(state.lastMeta);
+                }
+                H.renderHistogramBars(histoEl, fd.histogram || [], {
+                    tzMode: state.tzMode,
+                    onZoom: function (sIso, eIso) {
+                        syncUnsaved();
+                        if (!state.prevWindow) state.prevWindow = { range: state.range, from: state.from, to: state.to };
+                        state.from = sIso;
+                        state.to = eIso;
+                        state.page = 1;
+                        if (rangeEl) rangeEl.value = 'custom';
+                        if (absBar) absBar.style.display = 'flex';
+                        updateTzUi();
+                        runSearch();
+                    }
+                });
+            })
+            .catch(function (err) {
+                if (err && err.name === 'AbortError') return;
+                if (seq !== state.reqSeq) return;
+                if (totalsEl) totalsEl.textContent = 'Numbers not available';
+                H.renderHistogramBars(histoEl, [], { unavailable: true, tzMode: state.tzMode });
+            });
     }
 
     function runSearch() {
-        errBox.style.display = 'none';
-        tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted" style="padding: 18px;">Searching Graylog 7…</td></tr>';
+        if (activeCtrl && typeof activeCtrl.abort === 'function') activeCtrl.abort();
+        if (activeFacCtrl && typeof activeFacCtrl.abort === 'function') activeFacCtrl.abort();
+        activeCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        var mySeq = ++state.reqSeq;
+        state.openRowKeys = {};
 
-        var p = new URLSearchParams();
-        p.set('range', document.getElementById('gl-exp-range').value);
-        p.set('limit', String(state.limit));
-        p.set('page', String(state.page));
-        var loc = document.getElementById('gl-exp-loc').value;
-        var os = document.getElementById('gl-exp-os').value;
-        var grp = document.getElementById('gl-exp-group').value;
-        var ev = document.getElementById('gl-exp-event').value;
-        var lvl = document.getElementById('gl-exp-level').value;
-        var q = document.getElementById('gl-exp-q').value.trim();
+        renderChips();
+        syncUrl();
+        updateExports();
+        if (errBox) errBox.style.display = 'none';
+        if (tbody) tbody.innerHTML = '<tr role="row"><td colspan="5" role="cell" class="text-center text-muted" style="padding:18px;">Searching logs&hellip;</td></tr>';
 
-        if (loc) p.set('location_id', loc);
-        if (os) p.set('os', os);
-        if (grp) p.set('group_id', grp);
-        if (ev) p.set('event_type', ev);
-        if (lvl !== '') p.set('level', lvl);
-        if (q) p.set('q', q);
+        var params = buildParams();
+        var mp = new URLSearchParams(params.toString());
+        mp.set('defer_facets', '1');
+        var opts = { headers: { 'Accept': 'application/json' } };
+        if (activeCtrl) opts.signal = activeCtrl.signal;
 
-        fetch(searchUrl + '?' + p.toString(), { headers: { 'Accept': 'application/json' } })
-            .then(function (r) { return r.json(); })
+        fetch(searchUrl + '?' + mp.toString(), opts)
+            .then(H.parseJsonOrAuthError)
             .then(function (data) {
+                if (mySeq !== state.reqSeq) return;
                 if (!data.ok && data.error) {
-                    errBox.style.display = 'block';
-                    errBox.textContent = data.error;
+                    if (errBox) { errBox.style.display = 'block'; errBox.textContent = data.error; }
+                    if (titleEl) titleEl.textContent = 'Logs could not be loaded';
+                    if (subEl) subEl.textContent = '';
+                    if (pageInfo) pageInfo.textContent = '';
+                    if (totalsEl) totalsEl.textContent = 'Numbers not available';
+                    if (tbody) tbody.innerHTML = '';
+                    renderWhichDevices([]);
+                    H.renderHistogramBars(histoEl, [], { unavailable: true, tzMode: state.tzMode });
+                    return;
                 }
-                var rows = data.rows || [];
-                var matchedDevs = data.matched_devices_count || 0;
-                var hasExactTotal = typeof data.total === 'number';
-                var totalText = hasExactTotal
-                    ? data.total.toLocaleString() + ' total matching messages'
-                    : (data.total_label || (rows.length >= state.limit ? state.limit + ' or more' : rows.length + ' or more')) + ' matching messages';
-                var scopeMsg = 'Scope: ' + matchedDevs.toLocaleString() + ' authorized device(s) · ' + totalText;
-                if (data.truncated_scope) {
-                    scopeMsg += ' · WARNING: Scoped to first ' + (data.scoped_candidates || 150) + ' of ' + (data.total_candidates || 0) + ' source identifiers — narrow Location, OS, or Device Group for complete coverage.';
-                }
-                metaEl.textContent = scopeMsg;
-
-                if (data.deep_link && deepLink) {
-                    deepLink.href = data.deep_link;
-                    deepLink.style.display = '';
-                }
-
-                if (!rows.length) {
-                    tbody.innerHTML = '<tr><td colspan="5" style="padding:14px;"><div class="gl-empty">' +
-                        '<div class="gl-empty-icon"><i class="fa fa-inbox" aria-hidden="true"></i></div>' +
-                        '<div><div class="gl-empty-title">No logs found</div>' +
-                        '<div class="gl-empty-body">Try a longer time range, or clear some filters.</div></div></div></td></tr>';
-                } else {
-                    tbody.innerHTML = '';
-                    rows.forEach(function (row) {
-                        var tr = document.createElement('tr');
-                        tr.setAttribute('data-sev', sevKey(row.level));
-                        var devHtml = row.device_id
-                            ? '<a href="' + deviceBaseUrl + '/' + row.device_id + '/graylog7"><strong>' + esc(row.device_hostname || row.source) + '</strong></a>' +
-                              (row.device_os ? ' <span class="label label-default" style="font-size:10px;">' + esc(row.device_os) + '</span>' : '')
-                            : '<code>' + esc(row.source || row.gl2_remote_ip) + '</code>';
-                        var tags = [];
-                        if (row.normalized_event) tags.push('<span class="gl-ev-tag">' + esc(row.normalized_event) + '</span>');
-                        if (row.interface) {
-                            if (row.device_id) {
-                                tags.push('<a class="gl-if-badge" href="' + deviceBaseUrl + '/' + row.device_id + '/graylog7?q=' + encodeURIComponent('"' + row.interface + '"') + '">' + esc(row.interface) + '</a>');
-                            } else {
-                                tags.push('<span class="gl-if-badge">' + esc(row.interface) + '</span>');
-                            }
+                state.lastMeta = data;
+                state.lastRows = data.rows || [];
+                state.portsByDevice = data.ports_by_device || {};
+                if (state.deviceId && !state.deviceLabel && Array.isArray(data.which_devices)) {
+                    for (var i = 0; i < data.which_devices.length; i++) {
+                        if (String(data.which_devices[i].device_id) === state.deviceId) {
+                            state.deviceLabel = data.which_devices[i].hostname;
+                            renderChips();
+                            break;
                         }
-
-                        tr.innerHTML =
-                            '<td style="white-space:nowrap;font-size:12px;">' + esc(row.timestamp) + '</td>' +
-                            '<td>' + devHtml + '</td>' +
-                            '<td>' + sevBadge(row.level, row.level_name) + '</td>' +
-                            '<td>' + (tags.length ? tags.join(' ') : '<span class="text-muted">—</span>') + '</td>' +
-                            '<td class="gl-msg-cell">' + esc(row.message) + '</td>';
-                        tbody.appendChild(tr);
-                    });
+                    }
                 }
+                updateHeader(data);
+                renderWhichDevices(data.which_devices || []);
+                renderRows(state.lastRows);
 
-                pageInfo.textContent = 'Page ' + state.page + ' — showing ' + rows.length + ' of ' + (hasExactTotal ? data.total.toLocaleString() : (data.total_label || (rows.length + ' or more')));
-                prevBtn.disabled = state.page <= 1;
-                nextBtn.disabled = rows.length < state.limit;
+                var offset = (state.page - 1) * state.limit;
+                var fromRow = state.lastRows.length ? offset + 1 : 0;
+                var toRow = offset + state.lastRows.length;
+                var hasExact = typeof data.total === 'number';
+                var totalLbl = hasExact ? data.total.toLocaleString() : (data.total_label || (state.lastRows.length + ' or more'));
+                if (pageInfo) pageInfo.textContent = state.lastRows.length ? (fromRow + ' to ' + toRow + ' of ' + totalLbl) : '0 messages';
+                if (prevBtn) prevBtn.disabled = state.page <= 1;
+                if (nextBtn) nextBtn.disabled = hasExact ? (toRow >= data.total) : (state.lastRows.length < state.limit);
+                if (data.deep_link && deepLink) { deepLink.href = data.deep_link; deepLink.style.display = ''; }
+
+                if (data.facets_deferred && state.lastRows.length >= 0 && Number(data.matched_devices_count || 0) > 0) {
+                    loadFacets(mySeq, params);
+                } else {
+                    if (totalsEl) totalsEl.textContent = '0 messages';
+                    H.renderHistogramBars(histoEl, [], { tzMode: state.tzMode });
+                }
             })
             .catch(function (e) {
-                errBox.style.display = 'block';
-                errBox.textContent = 'Explorer request failed: ' + e.message;
-                tbody.innerHTML = '';
+                if (e && e.name === 'AbortError') return;
+                if (mySeq !== state.reqSeq) return;
+                if (errBox) { errBox.style.display = 'block'; errBox.textContent = 'Explorer request failed: ' + e.message; }
+                if (titleEl) titleEl.textContent = 'Logs could not be loaded';
+                if (subEl) subEl.textContent = '';
+                if (pageInfo) pageInfo.textContent = '';
+                if (totalsEl) totalsEl.textContent = 'Numbers not available';
+                if (tbody) tbody.innerHTML = '';
+                renderWhichDevices([]);
+                H.renderHistogramBars(histoEl, [], { unavailable: true, tzMode: state.tzMode });
             });
     }
 
     document.getElementById('gl-exp-form').addEventListener('submit', function (e) {
         e.preventDefault();
+        syncUnsaved();
         state.page = 1;
         runSearch();
     });
 
-    ['gl-exp-loc', 'gl-exp-os', 'gl-exp-group', 'gl-exp-range', 'gl-exp-event', 'gl-exp-level'].forEach(function (id) {
-        document.getElementById(id).addEventListener('change', function () {
+    [[locEl, 'locationId'], [osEl, 'os'], [grpEl, 'groupId'], [evEl, 'eventType'], [lvlEl, 'level'], [limEl, 'limit']].forEach(function (pair) {
+        if (!pair[0]) return;
+        pair[0].addEventListener('change', function () {
+            syncUnsaved();
+            state[pair[1]] = pair[1] === 'limit' ? (parseInt(pair[0].value, 10) || 50) : pair[0].value;
             state.page = 1;
             runSearch();
         });
     });
 
-    document.getElementById('gl-exp-reset').addEventListener('click', function () {
-        ['gl-exp-loc', 'gl-exp-os', 'gl-exp-group', 'gl-exp-event', 'gl-exp-level', 'gl-exp-q'].forEach(function (id) {
-            document.getElementById(id).value = '';
+    if (rangeEl) {
+        rangeEl.addEventListener('change', function () {
+            syncUnsaved();
+            if (rangeEl.value === 'custom') {
+                if (absBar) absBar.style.display = 'flex';
+                if (!state.from || !state.to) {
+                    var now = new Date();
+                    var prev = new Date(now.getTime() - state.range * 1000);
+                    if (absFrom) absFrom.value = H.isoToDatetimeLocalInput(prev.toISOString(), state.tzMode);
+                    if (absTo) absTo.value = H.isoToDatetimeLocalInput(now.toISOString(), state.tzMode);
+                }
+                updateTzUi();
+                return;
+            }
+            if (absBar) absBar.style.display = 'none';
+            state.from = '';
+            state.to = '';
+            state.prevWindow = null;
+            state.range = parseInt(rangeEl.value, 10) || 3600;
+            state.page = 1;
+            runSearch();
         });
-        document.getElementById('gl-exp-range').value = '3600';
+    }
+
+    var absApply = document.getElementById('gl-exp-abs-apply');
+    if (absApply) absApply.addEventListener('click', function () {
+        syncUnsaved();
+        var f = H.datetimeLocalInputToUtcIso(absFrom.value, state.tzMode);
+        var t = H.datetimeLocalInputToUtcIso(absTo.value, state.tzMode);
+        if (!f || !t) return;
+        state.prevWindow = null;
+        state.from = f;
+        state.to = t;
         state.page = 1;
         runSearch();
     });
+    var absReset = document.getElementById('gl-exp-abs-reset');
+    if (absReset) absReset.addEventListener('click', function () { syncUnsaved(); resetLastHour(); });
+    if (zoomOutBtn) zoomOutBtn.addEventListener('click', function () { syncUnsaved(); restoreZoom(); });
 
-    prevBtn.addEventListener('click', function () { if (state.page > 1) { state.page--; runSearch(); } });
-    nextBtn.addEventListener('click', function () { state.page++; runSearch(); });
+    if (clearBtn) clearBtn.addEventListener('click', function () {
+        state.q = ''; state.locationId = ''; state.os = ''; state.groupId = ''; state.eventType = '';
+        state.level = ''; state.deviceId = ''; state.deviceLabel = ''; state.page = 1;
+        [qEl, locEl, osEl, grpEl, evEl, lvlEl].forEach(function (el) { if (el) el.value = ''; });
+        if (state.from && state.to) { resetLastHour(); return; }
+        runSearch();
+    });
 
+    if (tzBtn) tzBtn.addEventListener('click', function () {
+        state.tzMode = state.tzMode === 'local' ? 'utc' : 'local';
+        try { localStorage.setItem(tzKey, state.tzMode); } catch (e) {}
+        updateTzUi();
+        renderChips();
+        renderWhichDevices((state.lastMeta && state.lastMeta.which_devices) || []);
+        renderRows(state.lastRows);
+        if (state.lastMeta) loadFacets(state.reqSeq, buildParams());
+    });
+
+    var shareBtn = document.getElementById('gl-exp-share');
+    if (shareBtn) shareBtn.addEventListener('click', function () {
+        syncUrl();
+        H.copyTextWithFallback(window.location.href, function (ok) {
+            shareBtn.textContent = ok ? '✓ Copied' : 'Copy failed';
+            setTimeout(function () { shareBtn.textContent = 'Share link'; }, 1500);
+        });
+    });
+    if (csvLink) csvLink.addEventListener('click', function () { setExportOpen(false); });
+    if (jsonLink) jsonLink.addEventListener('click', function () { setExportOpen(false); });
+
+    if (narrowToggle && narrowAside) {
+        narrowToggle.addEventListener('click', function () {
+            var open = narrowAside.classList.toggle('is-open');
+            narrowToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+    }
+
+    if (prevBtn) prevBtn.addEventListener('click', function () { if (state.page > 1) { state.page--; runSearch(); } });
+    if (nextBtn) nextBtn.addEventListener('click', function () { state.page++; runSearch(); });
+
+    updateTzUi();
     runSearch();
 })();
 </script>

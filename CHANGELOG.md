@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fixed Device tab live refresh: page-2 polling compares against page 1's newest message (`lastPage1TopKey`) so "New messages - show" only appears when a genuinely new message arrives, and open-row tracking counts only rows visible in the current list while resetting on search, filter, time range, or page changes.
+- Extracted shared log-table, chart, timezone/DST, highlighting, port-matching, and row-action JavaScript into `resources/views/partials/log-helpers.blade.php` used by both the Device tab and Log Explorer (no duplicate copies).
+- Redesigned Log Explorer with all filters in one row, active filter chips with `×` and "Clear all", result summary headline ("N messages on X of Y devices", noting page-scoped counts, truncated scope, and devices on other Graylog servers), a left "Which devices" panel (collapsed below 768 px, sorted by who reported first, click to filter to one device), shared 90 px chart/timezone/row actions using each row's own device for "Open port" and "Name not clear", full shareable URLs, and RBAC-scoped CSV/JSON export (`graylog_plugin.explorer.export`) with secret redaction and CSV formula protection.
+- Reorganized Settings into three sections (`Connection`, `Devices and streams`, `Saved searches`), moved timeout/cache/range/page size under a collapsible `Advanced` section (auto-opened on validation error), added a stream checklist showing missing saved streams as `Not found in Graylog` (with automatic text-field fallback when streams cannot be loaded), and kept the API token blank and hidden so leaving it empty keeps the saved token.
+
 ## 1.8.0 - 2027-01-01
 
 - Redesigned the Device Graylog tab around a single search row (search, time range, Live on/off, Export CSV/JSON dropdown, and Share link) with no "More" menu, active filter chips with `×` and "Clear all", and a "Saved searches" menu combining Settings filters with existing browser bookmarks.

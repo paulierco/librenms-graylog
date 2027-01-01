@@ -23,11 +23,53 @@ final class GraylogSettingsController extends Controller
         abort_unless(PluginAuthorizer::isAdmin($request->user()), 403, 'Admin privileges required.');
 
         $settings = SettingsStore::all(true);
+        $savedStreamIds = array_values(array_filter(array_map('trim', explode(',', (string) ($settings['default_streams'] ?? ''))), static fn (string $s): bool => $s !== ''));
+        $streamsLoaded = false;
+        $streamsError = null;
+        $streamChoices = [];
+
+        $client = new GraylogClient();
+        if ($client->isConfigured()) {
+            $streamRes = $client->listStreams();
+            if ($streamRes['error'] === null) {
+                $streamsLoaded = true;
+                $seenIds = [];
+                foreach ($streamRes['streams'] as $st) {
+                    $sid = trim((string) ($st['id'] ?? ''));
+                    if ($sid === '') {
+                        continue;
+                    }
+                    $seenIds[$sid] = true;
+                    $streamChoices[] = [
+                        'id' => $sid,
+                        'title' => (string) ($st['title'] ?? $sid),
+                        'missing' => false,
+                        'checked' => in_array($sid, $savedStreamIds, true),
+                    ];
+                }
+                // Preserve saved stream IDs that Graylog does not currently return.
+                foreach ($savedStreamIds as $sid) {
+                    if (! isset($seenIds[$sid])) {
+                        $streamChoices[] = [
+                            'id' => $sid,
+                            'title' => $sid,
+                            'missing' => true,
+                            'checked' => true,
+                        ];
+                    }
+                }
+            } else {
+                $streamsError = (string) $streamRes['error'];
+            }
+        }
 
         return view(GraylogServiceProvider::CONFIG_KEY.'::settings.index', [
             'settings' => $settings,
             'hasToken' => ($settings['token'] ?? '') !== '',
             'hasDbToken' => (bool) ($settings['has_db_token'] ?? false),
+            'streamsLoaded' => $streamsLoaded,
+            'streamsError' => $streamsError,
+            'streamChoices' => $streamChoices,
         ]);
     }
 
@@ -47,6 +89,9 @@ final class GraylogSettingsController extends Controller
             'default_limit' => ['required', 'integer', 'min:10', 'max:250'],
             'source_field' => ['required', 'string', 'regex:/^[A-Za-z0-9_.-]{1,64}$/'],
             'default_streams' => ['nullable', 'string', 'max:1000'],
+            'default_streams_mode' => ['nullable', 'in:list,text'],
+            'default_streams_ids' => ['nullable', 'array'],
+            'default_streams_ids.*' => ['string', 'max:128'],
             'custom_filters' => ['nullable', 'array', 'max:30'],
             'custom_filters.*.label' => ['nullable', 'string', 'max:60'],
             'custom_filters.*.query' => ['nullable', 'string', 'max:500'],
@@ -123,6 +168,15 @@ final class GraylogSettingsController extends Controller
             ]);
         }
 
+        $defaultStreamsValue = (string) ($validated['default_streams'] ?? '');
+        if ((string) ($validated['default_streams_mode'] ?? 'text') === 'list') {
+            $ids = array_values(array_unique(array_filter(
+                array_map('trim', (array) ($validated['default_streams_ids'] ?? [])),
+                static fn (string $s): bool => $s !== ''
+            )));
+            $defaultStreamsValue = implode(',', $ids);
+        }
+
         $saved = SettingsStore::save([
             'url' => (string) ($validated['url'] ?? ''),
             'public_url' => (string) ($validated['public_url'] ?? ''),
@@ -136,7 +190,7 @@ final class GraylogSettingsController extends Controller
             'default_range' => (int) $validated['default_range'],
             'default_limit' => (int) $validated['default_limit'],
             'source_field' => (string) $validated['source_field'],
-            'default_streams' => (string) ($validated['default_streams'] ?? ''),
+            'default_streams' => $defaultStreamsValue,
             'show_builtin_filters' => $request->boolean('show_builtin_filters'),
             'custom_filters' => (array) ($validated['custom_filters'] ?? []),
         ]);
