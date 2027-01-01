@@ -68,6 +68,7 @@ If two devices share a name or IP, the plugin ignores it for both, so neither sh
 | `GRAYLOG_PLUGIN_ALLOW_NOC_EXPORT` | `true` | Let non-admin users export logs |
 | `GRAYLOG_PLUGIN_MAX_EXPORT_ROWS` | `250` | Rows per export, up to 1000 |
 | `GRAYLOG_PLUGIN_MAX_QUERY_CLAUSES` | `20` | Most AND, OR and NOT operators in one search |
+| `GRAYLOG_PLUGIN_MAX_INTERACTIVE_CONCURRENCY` | `8` | Most interactive Graylog requests allowed at the same time (introduced in v1.6.0) |
 
 Exports hide common password and token formats, but can't catch every secret. Check a file before sharing it.
 

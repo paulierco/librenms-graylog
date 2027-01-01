@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.7.0 - 2027-01-01
+
+Streams, Inputs, and stream rules moved from Fleet Overview to the **Graylog server** page. Since v1.6.0, at most 8 interactive Graylog requests run at the same time (`GRAYLOG_PLUGIN_MAX_INTERACTIVE_CONCURRENCY`, now documented in `docs/configuration.md`).
 
 - Added one shared navigation menu across Overview, Log Explorer, Identity, Graylog server, and Settings, showing only pages the user may open.
-- Reorganized Fleet Overview to show problems first: one status sentence, one stacked bar and legend summing to the total, one filterable "Needs attention" table with syslog setup Copy and Identity links, last-log times from the silence monitor (or "Last log: unknown"), "Most messages" and "New or unusual messages", expandable sections at the bottom, and "Show all" pagination on every list.
-- Moved Streams, Inputs, and stream rules to the "Graylog server" page (keeping the same admin read-write checks and existing routes).
+- Reorganized Fleet Overview to show problems first: singular-aware status sentence, one stacked bar and legend summing to the total, one filterable "Needs attention" table (showing "Stopped logging" only when a fresh silence-monitor timestamp exists and "No logs" otherwise, with syslog setup Copy, `<GRAYLOG_IP>` replacement hint, and Identity links), "Most messages" and "New or unusual messages" (with human-readable event labels), expandable sections at the bottom with local browser times, and "Show all" pagination on every list.
+- Stacked "Needs attention" and "New or unusual messages" cleanly below 600 px while keeping ARIA table roles for screen readers.
+- Removed unused `listStreams()` and `listInputs()` calls from Fleet Overview and formatted Port tab timestamps in browser local time with UTC in `title`.
+- Moved Streams, Inputs, and stream rules to the **Graylog server** page (keeping the same admin read-write checks and existing routes).
 - Replaced technical labels with plain language and improved light-mode text contrast (including warning text) to at least 4.5:1.
 
 ## 1.6.0 - 2027-01-01
