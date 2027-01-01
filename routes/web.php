@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Route;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogExplorerController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogHealthController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogHookController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogIdentityController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogMcpController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogOverviewController;
@@ -62,6 +63,14 @@ Route::middleware(['web', 'auth'])->prefix('plugin/graylog')->name('graylog_plug
     Route::get('/device/{device}/timeline', [GraylogDeviceController::class, 'timeline'])
         ->whereNumber('device')
         ->name('device.timeline');
+
+    Route::get('/device/{device}/overview-card', [GraylogHookController::class, 'overviewCard'])
+        ->whereNumber('device')
+        ->name('device.overview_card');
+
+    Route::get('/device/{device}/port/{port}/logs', [GraylogHookController::class, 'portLogs'])
+        ->whereNumber(['device', 'port'])
+        ->name('device.port_logs');
 
     Route::post('/device/{device}/investigate', [GraylogMcpController::class, 'investigateDevice'])
         ->whereNumber('device')

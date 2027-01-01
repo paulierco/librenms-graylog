@@ -55,6 +55,8 @@ If two devices share a name or IP, the plugin ignores it for both, so neither sh
 | Option | Default | Purpose |
 |---|---|---|
 | `GRAYLOG_PLUGIN_DEVICE_TAB` | `true` | Show the Graylog tab on device pages |
+| `GRAYLOG_PLUGIN_DEVICE_CARD` | `true` | Show the async "Graylog, last 24 hours" card on the device Overview page |
+| `GRAYLOG_PLUGIN_PORT_TAB` | `true` | Show the async Graylog logs panel under each port's Plugins tab |
 | `GRAYLOG_PLUGIN_DEFAULT_RANGE` | `3600` | Default time range in seconds |
 | `GRAYLOG_PLUGIN_DEFAULT_LIMIT` | `50` | Default rows per page |
 | `GRAYLOG_PLUGIN_CACHE_TTL` | `30` | Cache time in seconds. `0` turns it off |

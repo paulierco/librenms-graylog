@@ -50,6 +50,12 @@ return [
     // Enable the native LibreNMS device tab
     'device_tab' => filter_var(env('GRAYLOG_PLUGIN_DEVICE_TAB', true), FILTER_VALIDATE_BOOL),
 
+    // Enable the Graylog summary card on the device Overview page
+    'device_card' => filter_var(env('GRAYLOG_PLUGIN_DEVICE_CARD', true), FILTER_VALIDATE_BOOL),
+
+    // Enable the Graylog logs panel on the port Plugins tab
+    'port_tab' => filter_var(env('GRAYLOG_PLUGIN_PORT_TAB', true), FILTER_VALIDATE_BOOL),
+
     // Security & governance limits
     'allow_noc_export' => filter_var(env('GRAYLOG_PLUGIN_ALLOW_NOC_EXPORT', true), FILTER_VALIDATE_BOOL),
     'max_export_rows' => (int) env('GRAYLOG_PLUGIN_MAX_EXPORT_ROWS', 250),

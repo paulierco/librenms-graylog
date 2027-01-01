@@ -10,7 +10,9 @@ use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Graylog\Console\IngestEventsCommand;
 use LibreNMS\Plugins\Graylog\Console\SyncInventoryCommand;
+use LibreNMS\Plugins\Graylog\Hooks\GraylogDeviceOverview;
 use LibreNMS\Plugins\Graylog\Hooks\GraylogMenu;
+use LibreNMS\Plugins\Graylog\Hooks\GraylogPortTab;
 use LibreNMS\Plugins\Graylog\Tabs\GraylogTab;
 
 final class GraylogServiceProvider extends ServiceProvider
@@ -37,6 +39,20 @@ final class GraylogServiceProvider extends ServiceProvider
 
         if (class_exists(\App\Plugins\Hooks\MenuEntryHook::class) && interface_exists(MenuEntryHook::class)) {
             $plugins->publishHook(self::NAME, MenuEntryHook::class, GraylogMenu::class);
+        }
+
+        if (config(self::CONFIG_KEY.'.device_card', true)
+            && $plugins->pluginEnabled(self::NAME)
+            && class_exists(\App\Plugins\Hooks\DeviceOverviewHook::class)
+            && interface_exists(\LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class)) {
+            $plugins->publishHook(self::NAME, \LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class, GraylogDeviceOverview::class);
+        }
+
+        if (config(self::CONFIG_KEY.'.port_tab', true)
+            && $plugins->pluginEnabled(self::NAME)
+            && class_exists(\App\Plugins\Hooks\PortTabHook::class)
+            && interface_exists(\LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class)) {
+            $plugins->publishHook(self::NAME, \LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class, GraylogPortTab::class);
         }
 
         if ($this->app->runningInConsole()) {
