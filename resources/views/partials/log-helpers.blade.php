@@ -225,70 +225,78 @@
     }
 
     function composeFlatQuery(baseQuery, extraTerms) {
-        var parts = [];
         var base = String(baseQuery == null ? '' : baseQuery).trim();
-        if (base !== '') parts.push('(' + base + ')');
-        var seen = {};
+        var terms = [];
         (extraTerms || []).forEach(function (t) {
             var clean = String(t == null ? '' : t).trim();
-            if (clean !== '' && !seen[clean]) {
-                seen[clean] = true;
-                parts.push(clean);
-            }
+            if (clean !== '' && terms.indexOf(clean) === -1) terms.push(clean);
         });
-        return parts.join(' AND ');
+        return (base !== '' ? ['(' + base + ')'] : []).concat(terms).join(' AND ');
     }
 
     function parseFlatQuery(rawQuery) {
         var raw = String(rawQuery == null ? '' : rawQuery).trim();
         if (!raw) return { baseQuery: '', extraTerms: [] };
-        // Split top-level " AND " segments respecting quotes and parens
-        var parts = [];
+        // Only split "a AND NOT b AND (c)" chains. Anything else stays one base query,
+        // so composeFlatQuery() wraps it whole and its meaning cannot change.
+        var whole = { baseQuery: raw, extraTerms: [] };
+        var words = [];
         var cur = '';
         var depth = 0;
         var inQuote = false;
         for (var i = 0; i < raw.length; i++) {
-            var ch = raw[i];
-            if (ch === '\\' && inQuote && i + 1 < raw.length) {
-                cur += ch + raw[i + 1];
-                i++;
-                continue;
-            }
-            if (ch === '"') { inQuote = !inQuote; cur += ch; continue; }
-            if (!inQuote) {
-                if (ch === '(') depth++;
-                else if (ch === ')') depth = Math.max(0, depth - 1);
-                if (depth === 0 && raw.slice(i, i + 5).toUpperCase() === ' AND ') {
-                    if (cur.trim() !== '') parts.push(cur.trim());
+            var ch = raw.charAt(i);
+            var next = raw.charAt(i + 1);
+            if (ch === '\\') { cur += ch + next; i++; continue; }
+            if (!inQuote && depth === 0) {
+                if (/\s/.test(ch)) {
+                    if (cur !== '') words.push(cur);
                     cur = '';
-                    i += 4;
                     continue;
                 }
+                if (/[\/\[\]{}&|!]/.test(ch)) return whole;
+                if ((ch === '"' || ch === '(') && cur !== '' && cur.charAt(cur.length - 1) !== ':') return whole;
             }
             cur += ch;
-        }
-        if (cur.trim() !== '') parts.push(cur.trim());
-        if (parts.length <= 1) return { baseQuery: raw, extraTerms: [] };
-
-        var first = parts[0];
-        var baseQuery = first;
-        var startIdx = 1;
-        if (first.length >= 2 && first.charAt(0) === '(' && first.charAt(first.length - 1) === ')') {
-            baseQuery = first.slice(1, -1).trim();
-        } else if (/^NOT\s+/i.test(first)) {
-            baseQuery = '';
-            startIdx = 0;
-        }
-        var extraTerms = [];
-        var seen = {};
-        for (var j = startIdx; j < parts.length; j++) {
-            var t = parts[j].trim();
-            if (t !== '' && !seen[t]) {
-                seen[t] = true;
-                extraTerms.push(t);
+            var closed = false;
+            if (ch === '"') {
+                inQuote = !inQuote;
+                closed = !inQuote;
+            } else if (!inQuote && ch === '(') {
+                depth++;
+            } else if (!inQuote && ch === ')') {
+                depth--;
+                if (depth < 0) return whole;
+                closed = true;
             }
+            if (closed && depth === 0 && next !== '' && !/\s/.test(next)) return whole;
         }
-        return { baseQuery: baseQuery, extraTerms: extraTerms };
+        if (inQuote || depth !== 0) return whole;
+        if (cur !== '') words.push(cur);
+
+        var terms = [];
+        for (var w = 0; w < words.length; w++) {
+            if (terms.length) {
+                if (words[w] !== 'AND') return whole;
+                w++;
+            }
+            var not = words[w] === 'NOT';
+            if (not) w++;
+            var word = words[w] || '';
+            if (word === '' || /^(AND|OR|NOT)$/.test(word) || /^[+\-]/.test(word) || /^\(\s*\)$/.test(word)) return whole;
+            terms.push((not ? 'NOT ' : '') + word);
+        }
+
+        var baseQuery = '';
+        if (!/^NOT /.test(terms[0])) {
+            if (terms.length === 1) return whole;
+            baseQuery = terms.shift();
+            if (baseQuery.charAt(0) === '(') baseQuery = baseQuery.slice(1, -1).trim();
+        }
+        return {
+            baseQuery: baseQuery,
+            extraTerms: terms.filter(function (t, idx) { return terms.indexOf(t) === idx; })
+        };
     }
 
     function computeSeverityCounts(st) {

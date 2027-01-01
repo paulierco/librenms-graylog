@@ -57,6 +57,89 @@ if (fnCompose && fnParse) {
     'Fix 2: removing 3rd hide keeps the other 9 intact and flat',
     qAfter
   );
+
+  // Precedence and pure-AND chain edge cases
+  const cases = [
+    // Must stay whole (base = raw, no extras)
+    ['ospf AND down OR bgp', 'ospf AND down OR bgp', []],
+    ['ospf AND down OR bgp AND NOT "link down"', 'ospf AND down OR bgp AND NOT "link down"', []],
+    ['(a) OR (b)', '(a) OR (b)', []],
+    ['(a) OR (b) AND NOT "x"', '(a) OR (b) AND NOT "x"', []],
+    ['NOT a AND b OR c', 'NOT a AND b OR c', []],
+    ['ospf and down', 'ospf and down', []],
+    ['not a AND b', 'not a AND b', []],
+    ['ospf down AND bgp', 'ospf down AND bgp', []],
+    ['(a) AND b c', '(a) AND b c', []],
+    ['a || b AND c', 'a || b AND c', []],
+    ['a && b AND c', 'a && b AND c', []],
+    ['a AND -b', 'a AND -b', []],
+    ['a AND !b', 'a AND !b', []],
+    ['level:[0 TO 3] AND NOT "x"', 'level:[0 TO 3] AND NOT "x"', []],
+    ['/x AND y/', '/x AND y/', []],
+    ['"a""b" AND c', '"a""b" AND c', []],
+    ['a AND', 'a AND', []],
+    ['(a AND b', '(a AND b', []],
+    ['a) AND (b', 'a) AND (b', []],
+    ['() AND a', '() AND a', []],
+    ['(ospf)', '(ospf)', []],
+    // Must split
+    ['(ospf AND down OR bgp) AND NOT "link down"', 'ospf AND down OR bgp', ['NOT "link down"']],
+    ['((a AND b) OR c) AND NOT "x"', '(a AND b) OR c', ['NOT "x"']],
+    ['(a OR b) AND (c OR d)', 'a OR b', ['(c OR d)']],
+    ['a AND b AND b', 'a', ['b']],
+    ['a  AND\tb', 'a', ['b']],
+    ['NOT a AND b', '', ['NOT a', 'b']],
+    ['NOT "x"', '', ['NOT "x"']],
+    ['(a) AND constructor', 'a', ['constructor']],
+    ['(a) AND NOT "foo AND bar (OR baz"', 'a', ['NOT "foo AND bar (OR baz"']],
+    ['(a) AND NOT "say \\"hi\\" AND bye"', 'a', ['NOT "say \\"hi\\" AND bye"']],
+    ['foo\\(bar AND baz', 'foo\\(bar', ['baz']],
+    ['(a) AND source:"sw OR 1" AND NOT level:"6"', 'a', ['source:"sw OR 1"', 'NOT level:"6"']],
+    ['', '', []],
+  ];
+  cases.forEach(function (c) {
+    const res = ctx.parseFlatQuery(c[0]);
+    const ok = res.baseQuery === c[1] && JSON.stringify(res.extraTerms) === JSON.stringify(c[2]);
+    check(ok, 'Fix 2: parseFlatQuery(' + JSON.stringify(c[0]) + ')', JSON.stringify(res));
+  });
+
+  // Compose with Object.prototype property name
+  const composedCtor = ctx.composeFlatQuery('', ['constructor']);
+  check(composedCtor === 'constructor', 'Fix 2: composeFlatQuery keeps constructor term', composedCtor);
+
+  // Full Explorer flow: syncUnsaved + appendFlatTerm -> parse -> remove hide -> recompose
+  const fnSync = extractFn(explorerSrc, 'syncUnsaved');
+  const fnAppend = extractFn(explorerSrc, 'appendFlatTerm');
+  if (fnSync && fnAppend) {
+    let runCount = 0;
+    const flowCtx = vm.createContext({
+      String,
+      Array,
+      qEl: { value: 'ospf AND down OR bgp' },
+      state: { baseQuery: '', extraTerms: [], q: '', page: 2 },
+      H: { composeFlatQuery: ctx.composeFlatQuery, parseFlatQuery: ctx.parseFlatQuery },
+      runSearch: function () { runCount++; },
+    });
+    vm.runInContext(fnSync + '\n' + fnAppend, flowCtx);
+    flowCtx.appendFlatTerm('NOT "link down"');
+    check(
+      flowCtx.state.q === '(ospf AND down OR bgp) AND NOT "link down"'
+        && flowCtx.qEl.value === '(ospf AND down OR bgp) AND NOT "link down"'
+        && runCount === 1,
+      'Fix 2: Explorer appendFlatTerm wraps ospf AND down OR bgp whole before hiding',
+      flowCtx.state.q
+    );
+    const reparsed = ctx.parseFlatQuery(flowCtx.state.q);
+    reparsed.extraTerms.splice(0, 1);
+    const recomposed = ctx.composeFlatQuery(reparsed.baseQuery, reparsed.extraTerms);
+    check(
+      recomposed === '(ospf AND down OR bgp)',
+      'Fix 2: removing hide after reparse restores (ospf AND down OR bgp)',
+      recomposed
+    );
+  } else {
+    check(false, 'Fix 2: syncUnsaved() and appendFlatTerm() exist in Explorer');
+  }
 } else {
   check(false, 'Fix 2: composeFlatQuery() and parseFlatQuery() exist in log-helpers.blade.php');
 }
