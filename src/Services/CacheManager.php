@@ -132,6 +132,27 @@ final class CacheManager
     }
 
     /**
+     * Resolve the underlying lock provider for a cache repository.
+     * Laravel's `Repository` delegates `lock()` via `__call()` to stores implementing
+     * `LockProvider`, so `method_exists($store, 'lock')` alone returns false.
+     */
+    private static function lockProvider(Repository $store): ?\Illuminate\Contracts\Cache\LockProvider
+    {
+        if (method_exists($store, 'getStore')) {
+            try {
+                $inner = $store->getStore();
+                if ($inner instanceof \Illuminate\Contracts\Cache\LockProvider) {
+                    return $inner;
+                }
+            } catch (Throwable) {
+                return null;
+            }
+        }
+
+        return $store instanceof \Illuminate\Contracts\Cache\LockProvider ? $store : null;
+    }
+
+    /**
      * Execute a callback under a distributed lock (e.g. Redis atomic lock) so
      * multi-poller clusters never run overlapping background collectors.
      * Callback exceptions always propagate and never re-run without the lock.
@@ -141,14 +162,15 @@ final class CacheManager
     public static function withLock(string $lockName, int $ttlSeconds, callable $fn): array
     {
         $store = self::store();
-        if ($store === null || ! method_exists($store, 'lock')) {
+        $provider = $store !== null ? self::lockProvider($store) : null;
+        if ($provider === null) {
             return ['acquired' => true, 'result' => $fn()];
         }
 
         $lock = null;
         $acquired = false;
         try {
-            $lock = $store->lock('graylog_plugin:lock:'.$lockName, max(5, $ttlSeconds));
+            $lock = $provider->lock('graylog_plugin:lock:'.$lockName, max(5, $ttlSeconds));
             $acquired = (bool) $lock->get();
         } catch (Throwable) {
             // Store driver cannot lock; run callback once without re-running on callback failure.
@@ -184,7 +206,8 @@ final class CacheManager
             : max(1, min(64, (int) SettingsStore::cfg('graylog_plugin.max_interactive_concurrency', 8)));
 
         $store = self::store();
-        if ($store === null || ! method_exists($store, 'lock')) {
+        $provider = $store !== null ? self::lockProvider($store) : null;
+        if ($provider === null) {
             return ['acquired' => true, 'result' => $fn()];
         }
 
@@ -192,7 +215,7 @@ final class CacheManager
         $acquired = false;
         for ($slot = 1; $slot <= $maxSlots; $slot++) {
             try {
-                $candidate = $store->lock("graylog_plugin:conc:{$pool}:{$slot}", max(5, $lockTtlSeconds));
+                $candidate = $provider->lock("graylog_plugin:conc:{$pool}:{$slot}", max(5, $lockTtlSeconds));
                 if ($candidate->get()) {
                     $lock = $candidate;
                     $acquired = true;

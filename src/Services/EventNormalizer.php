@@ -241,9 +241,18 @@ final class EventNormalizer
         $variants = [];
         $push = static function (string $val) use (&$variants): void {
             $clean = trim($val);
-            if ($clean !== '') {
-                $variants[] = $clean;
+            if ($clean === '' || preg_match('/^ifindex\b/i', $clean) === 1) {
+                return;
             }
+            // Bare numeric port names (e.g. "1") would match almost every message;
+            // require a word before the number instead.
+            if (ctype_digit($clean)) {
+                $variants[] = "port {$clean}";
+                $variants[] = "interface {$clean}";
+
+                return;
+            }
+            $variants[] = $clean;
         };
 
         $push($ifName);

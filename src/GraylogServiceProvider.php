@@ -44,14 +44,16 @@ final class GraylogServiceProvider extends ServiceProvider
         if (config(self::CONFIG_KEY.'.device_card', true)
             && $plugins->pluginEnabled(self::NAME)
             && class_exists(\App\Plugins\Hooks\DeviceOverviewHook::class)
-            && interface_exists(\LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class)) {
+            && interface_exists(\LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class)
+            && class_exists(GraylogDeviceOverview::class)) {
             $plugins->publishHook(self::NAME, \LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class, GraylogDeviceOverview::class);
         }
 
         if (config(self::CONFIG_KEY.'.port_tab', true)
             && $plugins->pluginEnabled(self::NAME)
             && class_exists(\App\Plugins\Hooks\PortTabHook::class)
-            && interface_exists(\LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class)) {
+            && interface_exists(\LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class)
+            && class_exists(GraylogPortTab::class)) {
             $plugins->publishHook(self::NAME, \LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class, GraylogPortTab::class);
         }
 

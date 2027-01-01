@@ -5,11 +5,13 @@
     $glPortCardId = 'gl-port-tab-'.(int) $port->port_id;
 @endphp
 <div class="gl-wrap">
-    <div class="panel panel-default" id="{{ $glPortCardId }}" data-url="{{ $dataUrl }}" data-logs-url="{{ $logsUrl }}">
+    <div class="panel panel-default" id="{{ $glPortCardId }}" data-url="{{ $dataUrl }}" data-logs-url="{{ $logsUrl ?? '' }}">
         <div class="panel-heading">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                 <strong><i class="fa fa-file-text-o" aria-hidden="true"></i> {{ $title }}</strong>
-                <a href="{{ $logsUrl }}" class="btn btn-default btn-xs">Open in Graylog tab</a>
+                @if (! empty($logsUrl))
+                    <a href="{{ $logsUrl }}" class="btn btn-default btn-xs">Open in Graylog tab</a>
+                @endif
             </div>
         </div>
         <div class="panel-body" data-role="body" style="padding:10px 14px;">
@@ -31,6 +33,11 @@
             .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
+    function formatTs(iso) {
+        if (!iso) return '';
+        return String(iso);
+    }
+
     function sevClass(level) {
         if (level === null || level === undefined) return 'gl-sev-unk';
         if (level <= 3) return 'gl-sev-err';
@@ -40,6 +47,23 @@
 
     function renderMessage(cls, text) {
         body.innerHTML = '<div class="text-muted" style="font-size:12px;"><span class="label ' + esc(cls) + '">' + esc(text) + '</span></div>';
+    }
+
+    function toggleRow(tr) {
+        var msg = tr.querySelector('.gl-port-msg');
+        if (!msg) return;
+        var expanded = tr.getAttribute('aria-expanded') === 'true';
+        if (expanded) {
+            tr.setAttribute('aria-expanded', 'false');
+            msg.style.display = '-webkit-box';
+            msg.style.webkitLineClamp = '3';
+            msg.style.overflow = 'hidden';
+        } else {
+            tr.setAttribute('aria-expanded', 'true');
+            msg.style.display = 'block';
+            msg.style.webkitLineClamp = 'unset';
+            msg.style.overflow = 'visible';
+        }
     }
 
     function renderOk(d) {
@@ -53,20 +77,30 @@
             + '</div>';
 
         var rows = Array.isArray(d.rows) ? d.rows : [];
-        html += '<div class="table-responsive"><table class="table table-condensed table-hover gl-stripes">'
-            + '<thead><tr><th>Time</th><th>Event</th><th>Message</th></tr></thead><tbody>';
+        html += '<div class="table-responsive"><table class="table table-condensed table-hover gl-stripes" style="table-layout:fixed;width:100%;min-width:420px;">'
+            + '<thead><tr><th style="width:140px;">Time</th><th style="width:95px;">Event</th><th>Message</th></tr></thead><tbody>';
         rows.forEach(function (r) {
             var ev = r.event_label || r.normalized_event || '';
             var evCell = ev ? '<span class="gl-ev-tag">' + esc(ev) + '</span>' : '<span class="gl-sev-badge ' + sevClass(r.level) + '">' + esc(r.level_name || 'Unknown') + '</span>';
             var sevKey = (r.level !== null && r.level !== undefined) ? (r.level <= 3 ? 'err' : (r.level === 4 ? 'warn' : (r.level <= 6 ? 'info' : 'debug'))) : 'unknown';
-            html += '<tr data-sev="' + sevKey + '">'
-                + '<td style="white-space:nowrap;font-size:11px;">' + esc(r.timestamp || '') + '</td>'
-                + '<td>' + evCell + '</td>'
-                + '<td class="gl-msg-cell">' + esc(r.message || '') + '</td>'
+            html += '<tr class="gl-row" data-sev="' + sevKey + '" tabindex="0" role="button" aria-expanded="false">'
+                + '<td style="white-space:nowrap;font-size:11px;overflow:hidden;text-overflow:ellipsis;" title="' + esc(r.timestamp || '') + '">' + esc(formatTs(r.timestamp || '')) + '</td>'
+                + '<td style="overflow:hidden;text-overflow:ellipsis;">' + evCell + '</td>'
+                + '<td><div class="gl-msg-cell gl-port-msg" style="display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;word-break:break-word;">' + esc(r.message || '') + '</div></td>'
                 + '</tr>';
         });
         html += '</tbody></table></div>';
         body.innerHTML = html;
+
+        body.querySelectorAll('tr.gl-row').forEach(function (tr) {
+            tr.addEventListener('click', function () { toggleRow(tr); });
+            tr.addEventListener('keydown', function (ev) {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    toggleRow(tr);
+                }
+            });
+        });
     }
 
     fetch(dataUrl, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
@@ -77,6 +111,14 @@
         .then(function (d) {
             if (!d || d.status === 'unavailable' || d.status === 'not_configured') {
                 renderMessage('label-danger', 'Graylog is not available');
+                return;
+            }
+            if (d.status === 'busy') {
+                renderMessage('label-warning', d.message || 'Graylog is busy, try again');
+                return;
+            }
+            if (d.status === 'no_port_name') {
+                renderMessage('label-default', d.message || 'This port has no name to search for');
                 return;
             }
             if (d.status === 'ambiguous') {

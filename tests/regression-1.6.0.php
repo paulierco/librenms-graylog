@@ -66,6 +66,7 @@ use LibreNMS\Plugins\Graylog\Hooks\GraylogDeviceOverview;
 use LibreNMS\Plugins\Graylog\Hooks\GraylogPortTab;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogHookController;
 use LibreNMS\Plugins\Graylog\Services\CacheManager;
+use LibreNMS\Plugins\Graylog\Services\EventNormalizer;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Tests\FakeGraylogServer;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -429,8 +430,138 @@ try {
     $ovView = (string) file_get_contents(__DIR__.'/../resources/views/hooks/device-overview.blade.php');
     $ptView = (string) file_get_contents(__DIR__.'/../resources/views/hooks/port-tab.blade.php');
     check160(
-        str_contains($ovView, 'esc(item.message') && str_contains($ptView, 'esc(r.message'),
+        (str_contains($ovView, 'esc(item.message') || str_contains($ovView, 'esc(fullMsg)'))
+            && str_contains($ptView, 'esc(r.message'),
         'C1/C2: both hook Blade views HTML-escape log messages'
+    );
+
+    // =========================================================================
+    // PR #9 Review Step 1 Fixes (1-7)
+    // =========================================================================
+
+    // Fix 1: Digits-only port names never emit bare digits or ifIndex + real phrase matching check
+    $vars1 = EventNormalizer::portSearchVariants('1', 'ifIndex 1');
+    $clause1 = EventNormalizer::buildPortLuceneClause('1', 'ifIndex 1');
+    $phraseMatches = static function (array $phrases, string $text): bool {
+        foreach ($phrases as $ph) {
+            if (preg_match('/\b'.preg_quote($ph, '/').'\b/i', $text) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+    check160(
+        ! in_array('1', $vars1, true)
+            && ! str_contains(strtolower($clause1), 'ifindex')
+            && in_array('port 1', $vars1, true)
+            && in_array('interface 1', $vars1, true)
+            && ! $phraseMatches($vars1, 'user 1 logged in')
+            && ! $phraseMatches($vars1, 'port 10 down')
+            && $phraseMatches($vars1, 'port 1 is now off-line')
+            && EventNormalizer::buildPortLuceneClause('1/1/1') === '("1/1/1")'
+            && EventNormalizer::buildPortLuceneClause('1/24') === '("1/24")'
+            && str_contains(EventNormalizer::buildPortLuceneClause('Gi1/0/1'), '"Gi1/0/1"')
+            && EventNormalizer::buildPortLuceneClause('ether5') === '("ether5")'
+            && EventNormalizer::buildPortLuceneClause('Vlan1') === '("Vlan1")',
+        'Step 1.1: digit-only port "1" matches "port 1 is now off-line" and rejects "user 1 logged in" / "port 10 down" / bare "1" / ifIndex',
+        json_encode(['vars' => $vars1, 'clause' => $clause1])
+    );
+
+    // Fix 2: Missing route returns false from authorize() without throwing or disabling plugin
+    $origRoutes = $app['router']->getRoutes();
+    $emptyRoutes = new \Illuminate\Routing\RouteCollection();
+    $app['router']->setRoutes($emptyRoutes);
+    try {
+        $ovMissing = $overviewHook->authorize($admin, $devA);
+        $ptMissing = $portHook->authorize($admin, $portA);
+    } finally {
+        $app['router']->setRoutes($origRoutes);
+        $app['router']->getRoutes()->refreshNameLookups();
+    }
+    check160(
+        $ovMissing === false && $ptMissing === false && GraylogServiceProvider::isEnabled() === true,
+        'Step 1.2: missing routes hide card/port tab without throwing or disabling plugin',
+        json_encode(['ov' => $ovMissing, 'pt' => $ptMissing, 'enabled' => GraylogServiceProvider::isEnabled()])
+    );
+
+    // Fix 3: Long message clamping + 500-char title + expandable port row + word-break
+    check160(
+        str_contains($ovView, '-webkit-line-clamp:2')
+            && str_contains($ovView, 'slice(0, 500)')
+            && str_contains($ptView, '-webkit-line-clamp:3')
+            && str_contains($ptView, 'overflow-wrap:anywhere')
+            && str_contains($ptView, 'tabindex="0"')
+            && str_contains($ptView, "ev.key === 'Enter'"),
+        'Step 1.3: overview clamps 2 lines w/ 500-char title; port table clamps 3 lines w/ Enter/click expand & word-break'
+    );
+
+    // Fix 4: GRAYLOG_PLUGIN_DEVICE_TAB=false hides Open logs / Open in Graylog tab / error links
+    $app['config']->set('graylog_plugin.device_tab', false);
+    $ovDataNoTab = $overviewHook->data($devA);
+    $ptDataNoTab = $portHook->data($portA);
+    $infoErrServer = new FakeGraylogServer();
+    $infoErrServer->customMessageRows = static fn (array $d): array => [[$nowIso, 'hook-sw-a.example.test', 3, 'Link down test error']];
+    $infoErrServer->customAggregateRows = static fn (array $d): array => (($d['group_by'][0]['field'] ?? '') === 'level') ? [[3, 1]] : [];
+    $infoErrServer->install();
+    CacheManager::invalidateAll();
+    $noTabCard = $ctrl->overviewCard($devA, $reqAdmin)->getData(true);
+    check160(
+        array_key_exists('logsUrl', $ovDataNoTab) && $ovDataNoTab['logsUrl'] === null
+            && array_key_exists('logsUrl', $ptDataNoTab) && $ptDataNoTab['logsUrl'] === null
+            && array_key_exists('url', $noTabCard['recent_errors'][0] ?? []) && $noTabCard['recent_errors'][0]['url'] === null,
+        'Step 1.4: GRAYLOG_PLUGIN_DEVICE_TAB=false omits Open logs, Open in Graylog tab, and error links',
+        json_encode(['ov' => $ovDataNoTab['logsUrl'] ?? 'null', 'pt' => $ptDataNoTab['logsUrl'] ?? 'null', 'err_url' => $noTabCard['recent_errors'][0]['url'] ?? 'null'])
+    );
+    $app['config']->set('graylog_plugin.device_tab', true);
+
+    // Fix 5: Port table time uses formatTs matching device tab with full ISO in title
+    check160(
+        str_contains($ptView, 'function formatTs(') && str_contains($ptView, 'title="\' + esc(r.timestamp'),
+        'Step 1.5: port table formats time via formatTs() with full ISO timestamp in title'
+    );
+
+    // Fix 6: Port without a usable name returns no_port_name and null summary
+    $namelessPort = $makePort($devA, '', 99);
+    DB::table('ports')->where('port_id', $namelessPort->port_id)->update(['ifName' => '', 'ifDescr' => '']);
+    $namelessPort = $namelessPort->fresh();
+    CacheManager::invalidateAll();
+    $namelessRes = $ctrl->portLogs($devA, $namelessPort, $reqAdmin)->getData(true);
+    check160(
+        ($namelessRes['status'] ?? '') === 'no_port_name'
+            && ($namelessRes['message'] ?? '') === 'This port has no name to search for'
+            && $namelessRes['summary'] === null,
+        'Step 1.6: port with no usable name returns "This port has no name to search for" and null summary',
+        json_encode($namelessRes)
+    );
+
+    // Fix 7: Interactive concurrency limit returns busy and does NOT cache busy answer
+    $app['config']->set('graylog_plugin.max_interactive_concurrency', 1);
+    $store = CacheManager::store();
+    $heldLock = null;
+    if ($store !== null && method_exists($store, 'getStore') && $store->getStore() instanceof \Illuminate\Contracts\Cache\LockProvider) {
+        $heldLock = $store->lock('graylog_plugin:conc:interactive:1', 30);
+        $heldLock->get();
+    }
+    try {
+        CacheManager::invalidateAll();
+        $busyCard = $ctrl->overviewCard($devA, $reqAdmin)->getData(true);
+        $busyPort = $ctrl->portLogs($devA, $portA, $reqAdmin)->getData(true);
+    } finally {
+        if ($heldLock !== null) {
+            $heldLock->release();
+        }
+    }
+    // After lock is released, next request must hit Graylog (busy must NOT have been cached!)
+    $afterBusyCard = $ctrl->overviewCard($devA, $reqAdmin)->getData(true);
+    check160(
+        ($busyCard['status'] ?? '') === 'busy'
+            && ($busyCard['message'] ?? '') === 'Graylog is busy, try again'
+            && ($busyPort['status'] ?? '') === 'busy'
+            && ($busyPort['message'] ?? '') === 'Graylog is busy, try again'
+            && ($afterBusyCard['status'] ?? '') === 'ok',
+        'Step 1.7: interactive concurrency saturation returns "Graylog is busy, try again" and is not cached',
+        json_encode(['busy_card' => $busyCard['status'] ?? null, 'busy_port' => $busyPort['status'] ?? null, 'after' => $afterBusyCard['status'] ?? null])
     );
 
     echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";
