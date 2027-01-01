@@ -5,13 +5,11 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Graylog\Http\Controllers;
 
 use App\Models\Device;
-use App\Models\Eventlog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
-use LibreNMS\Enum\Severity;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
@@ -21,7 +19,6 @@ use LibreNMS\Plugins\Graylog\Services\ServerRegistry;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use LibreNMS\Plugins\Graylog\Tabs\GraylogTab;
 use Symfony\Component\HttpFoundation\StreamedResponse;
-use Throwable;
 
 final class GraylogDeviceController extends Controller
 {
@@ -225,16 +222,5 @@ final class GraylogDeviceController extends Controller
         );
 
         return response()->json($res, $res['ok'] ? 200 : 502);
-    }
-
-    private function logEvent(Device $device, string $message): void
-    {
-        try {
-            if (class_exists(Eventlog::class)) {
-                Eventlog::log($message, $device, 'graylog', class_exists(Severity::class) ? Severity::Info : 2);
-            }
-        } catch (Throwable) {
-            // Non-fatal
-        }
     }
 }

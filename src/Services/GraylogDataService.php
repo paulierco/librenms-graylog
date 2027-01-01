@@ -31,6 +31,7 @@ final class GraylogDataService
     public const AUDIT_INCOMPLETE_RESULTS = 'incomplete_results';
     public const AUDIT_MAPPING_MISSING = 'mapping_missing';
     public const AUDIT_MAPPING_AMBIGUOUS = 'mapping_ambiguous';
+    public const AUDIT_OTHER_SERVER = 'other_server';
     public const AUDIT_PERMISSION_DENIED = 'permission_denied';
     public const AUDIT_UNKNOWN = 'unknown';
 
@@ -111,9 +112,16 @@ final class GraylogDataService
     /**
      * @return array<string, mixed>
      */
-    public function syncSourceInventory(int $rangeSeconds = 3600, int $globalLimit = 5000, ?string $storePath = null): array
-    {
-        return $this->fleetAudit->syncSourceInventory($rangeSeconds, $globalLimit, $storePath);
+    public function syncSourceInventory(
+        int $rangeSeconds = 3600,
+        int $globalLimit = 5000,
+        ?string $storePath = null,
+        ?string $baselinePath = null,
+        ?int $now = null,
+        ?string $silenceStatePath = null,
+        bool $resetSilence = false
+    ): array {
+        return $this->fleetAudit->syncSourceInventory($rangeSeconds, $globalLimit, $storePath, $baselinePath, $now, $silenceStatePath, $resetSilence);
     }
 
     /**

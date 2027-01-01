@@ -80,8 +80,10 @@ final class GraylogMcpController extends Controller
 
         $range = max(300, min(86400, (int) $request->input('range', $request->query('range', 3600))));
         $question = trim((string) $request->input('question', $request->query('question', '')));
+        $fromIso = trim((string) $request->input('from', $request->query('from', '')));
+        $toIso = trim((string) $request->input('to', $request->query('to', '')));
 
-        return response()->json($ai->investigateDevice($device, $question, $range));
+        return response()->json($ai->investigateDevice($device, $question, $range, $fromIso, $toIso));
     }
 
     /** @param array<string, mixed> $args */

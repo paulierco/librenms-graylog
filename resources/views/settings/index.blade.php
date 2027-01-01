@@ -168,12 +168,9 @@
                     </p>
                 </div>
 
-                <div class="form-group">
-                    <label for="gl-device-map">Device Map Override (JSON)</label>
-                    <textarea class="form-control" id="gl-device-map" name="device_map" rows="3"
-                              style="font-family: monospace;">{{ old('device_map', $settings['device_map'] ?? '{}') }}</textarea>
-                    <p class="help-block">Optional map of LibreNMS <code>device_id</code> or <code>hostname</code> to Graylog source name(s), e.g. <code>{"42":"fw-edge-01","sw1.local":["sw1","10.0.0.1"]}</code>.</p>
-                </div>
+                <p class="help-block" style="margin-bottom: 0;">
+                    Manual device name mappings are managed on the <a href="{{ route('graylog_plugin.identity') }}"><strong>Identity</strong></a> page (so saving Settings never overwrites them, and large maps never block this form). <code>GRAYLOG_PLUGIN_DEVICE_MAP</code> in <code>.env</code> is still supported as a fallback.
+                </p>
             </div>
         </div>
 

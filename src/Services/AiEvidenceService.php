@@ -75,9 +75,31 @@ final class AiEvidenceService
             $s
         ) ?? $s;
 
-        // Cisco IOS / NX-OS numbered secrets/passwords: "secret 9 $9$...", "secret 8 ...", "secret 5 $1$...", "password 7 ..."
+        // "community string public" (must run before generic community rule so "public" is hidden)
         $s = preg_replace(
-            '/\b(password|secret|snmp-server\s+community|community|psksecret)\s+(?:[0-9]\s+)?\S+/i',
+            '/\b(community\s+string)\s+(?:"[^"]*"|\'[^\']*\'|\S+)/i',
+            '$1 [REDACTED]',
+            $s
+        ) ?? $s;
+
+        // Network config keys: "radius-server key 7 110A...", "tacacs key foo", "key-string 7 0822...", "pre-shared-key abc"
+        $s = preg_replace(
+            '/\b(radius[-_]?server\s+key|tacacs(?:-server)?\s+key|key-string|pre[-_\s]?shared[-_\s]?key)\s+(?:[0-9]\s+)?(?:"[^"]*"|\'[^\']*\'|\S+)/i',
+            '$1 [REDACTED]',
+            $s
+        ) ?? $s;
+
+        // "user bob pass hunter2"
+        $s = preg_replace(
+            '/(\buser(?:name)?\s+\S+\s+pass(?:word|wd)?)\s+(?:"[^"]*"|\'[^\']*\'|\S+)/i',
+            '$1 [REDACTED]',
+            $s
+        ) ?? $s;
+
+        // Cisco IOS / NX-OS numbered secrets/passwords: "secret 9 $9$...", "secret 8 ...", "secret 5 $1$...", "password 7 ..."
+        // Keep natural-language "Password required for user ..." readable.
+        $s = preg_replace(
+            '/\b(password|secret|snmp-server\s+community|community(?!\s+string\b)|psksecret)\s+(?:[0-9]\s+)?(?!(?:required|expired|changed|reset|policy|mismatch|missing|invalid|must|cannot|check|failed|error|denied|for)\b)(?:"[^"]*"|\'[^\']*\'|\S+)/i',
             '$1 [REDACTED]',
             $s
         ) ?? $s;
@@ -93,23 +115,59 @@ final class AiEvidenceService
     }
 
     /**
-     * Strip sensitive structured fields and redact string values.
+     * Check whether a structured field key matches a sensitive secret name as a whole
+     * word/segment (so `compass`, `bypass_reason`, and `passive` are not redacted).
+     */
+    private static function isSensitiveFieldKey(string $key): bool
+    {
+        $kLower = strtolower(trim($key));
+        if ($kLower === '') {
+            return false;
+        }
+        foreach (self::SENSITIVE_FIELD_KEYS as $bad) {
+            if ($kLower === $bad) {
+                return true;
+            }
+            $pattern = '/(?:^|[^a-z0-9])'.preg_quote($bad, '/').'(?:$|[^a-z0-9])/';
+            if (preg_match($pattern, $kLower) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Strip sensitive structured fields and recursively redact nested arrays and JSON strings.
      *
-     * @param array<string, mixed> $fields
-     * @return array<string, mixed>
+     * @param array<string|int, mixed> $fields
+     * @return array<string|int, mixed>
      */
     public static function redactFields(array $fields): array
     {
         $clean = [];
         foreach ($fields as $k => $v) {
-            $kLower = strtolower(trim((string) $k));
-            foreach (self::SENSITIVE_FIELD_KEYS as $bad) {
-                if ($kLower === $bad || str_contains($kLower, $bad)) {
-                    $clean[(string) $k] = '[REDACTED]';
-                    continue 2;
-                }
+            if (is_string($k) && self::isSensitiveFieldKey($k)) {
+                $clean[$k] = '[REDACTED]';
+                continue;
             }
-            $clean[(string) $k] = is_string($v) ? self::redactSensitiveText($v) : $v;
+            if (is_array($v)) {
+                $clean[$k] = self::redactFields($v);
+            } elseif (is_string($v)) {
+                $trimmed = trim($v);
+                if ($trimmed !== '' && ($trimmed[0] === '{' || $trimmed[0] === '[')) {
+                    $decoded = json_decode($trimmed, true);
+                    if (is_array($decoded)) {
+                        $redactedNested = self::redactFields($decoded);
+                        $reencoded = json_encode($redactedNested, JSON_UNESCAPED_SLASHES);
+                        $clean[$k] = is_string($reencoded) ? $reencoded : self::redactSensitiveText($v);
+                        continue;
+                    }
+                }
+                $clean[$k] = self::redactSensitiveText($v);
+            } else {
+                $clean[$k] = $v;
+            }
         }
 
         return $clean;
@@ -145,23 +203,43 @@ final class AiEvidenceService
      *
      * @return array<string, mixed>
      */
-    public function buildDeviceEvidenceBundle(Device $device, int $rangeSeconds = 3600): array
-    {
+    public function buildDeviceEvidenceBundle(
+        Device $device,
+        int $rangeSeconds = 3600,
+        string $fromIso = '',
+        string $toIso = ''
+    ): array {
         $range = max(300, min(86400, $rangeSeconds));
-        $req = Request::create('/internal', 'GET', ['range' => $range, 'limit' => self::MAX_LOG_SAMPLES, 'level' => '4']);
+        $baseParams = ['limit' => self::MAX_LOG_SAMPLES];
+        if (trim($fromIso) !== '' && trim($toIso) !== '') {
+            $baseParams['from'] = trim($fromIso);
+            $baseParams['to'] = trim($toIso);
+        } else {
+            $baseParams['range'] = $range;
+        }
+
+        $usedSeverityFilter = true;
+        $req = Request::create('/internal', 'GET', array_merge($baseParams, ['level' => '4']));
         $search = $this->data()->searchForDevice($device, $req);
 
         // If no warnings/errors, fetch recent info logs so we can still see activity/silence.
         if (empty($search['rows']) && ! empty($search['ok'])) {
-            $reqAll = Request::create('/internal', 'GET', ['range' => $range, 'limit' => self::MAX_LOG_SAMPLES]);
+            $usedSeverityFilter = false;
+            $reqAll = Request::create('/internal', 'GET', $baseParams);
             $search = $this->data()->searchForDevice($device, $reqAll);
         }
 
-        $timelineRes = $this->data()->deviceTimeline($device, Request::create('/internal', 'GET', ['range' => $range]));
+        $searchOk = ! empty($search['ok']);
+        $searchError = $searchOk ? null : (string) ($search['error'] ?? 'Graylog search failed.');
+
+        $tlParams = (trim($fromIso) !== '' && trim($toIso) !== '')
+            ? ['from' => trim($fromIso), 'to' => trim($toIso)]
+            : ['range' => $range];
+        $timelineRes = $this->data()->deviceTimeline($device, Request::create('/internal', 'GET', $tlParams));
         $rawRows = is_array($search['rows'] ?? null) ? $search['rows'] : [];
         $sanitizedRows = self::sanitizeRowsForEvidence($rawRows, self::MAX_LOG_SAMPLES);
         // Always feed already-redacted rows and an empty baseline for single-device analysis.
-        $anomalies = array_slice(PatternAnalyzer::analyze($sanitizedRows, []), 0, self::MAX_ANOMALIES);
+        $anomalies = $searchOk ? array_slice(PatternAnalyzer::analyze($sanitizedRows, []), 0, self::MAX_ANOMALIES) : [];
 
         $timeline = [];
         foreach (array_slice((array) ($timelineRes['events'] ?? []), 0, self::MAX_TIMELINE_ITEMS) as $ev) {
@@ -180,6 +258,9 @@ final class AiEvidenceService
                 'reachable' => ((int) ($device->status ?? 0)) === 1,
             ],
             'window_seconds' => $range,
+            'search_ok' => $searchOk,
+            'search_error' => $searchError,
+            'severity_filter_applied' => $usedSeverityFilter,
             'severity_totals' => $search['severity_totals'] ?? ['error' => 0, 'warning' => 0, 'info' => 0, 'unknown' => 0, 'total' => 0],
             'sample_logs' => $sanitizedRows,
             'anomalies' => $anomalies,
@@ -201,12 +282,23 @@ final class AiEvidenceService
      *     evidence: array<int, string>,
      *     hypotheses: array<int, string>,
      *     recommended_checks: array<int, string>,
-     *     evidence_counts: array<string, int>
+     *     evidence_counts: array<string, int>,
+     *     error?: string|null
      * }
      */
-    public function investigateDevice(Device $device, string $question = '', int $rangeSeconds = 3600): array
-    {
-        $bundle = $this->buildDeviceEvidenceBundle($device, $rangeSeconds);
+    public function investigateDevice(
+        Device $device,
+        string $question = '',
+        int $rangeSeconds = 3600,
+        string $fromIso = '',
+        string $toIso = ''
+    ): array {
+        $bundle = $this->buildDeviceEvidenceBundle($device, $rangeSeconds, $fromIso, $toIso);
+
+        // Fail safely: if Graylog could not be reached, never call the LLM or guess "0 logs".
+        if (empty($bundle['search_ok'])) {
+            return self::synthesizeDeterministically($bundle, $question);
+        }
 
         $aiUrl = trim((string) SettingsStore::cfg('graylog_plugin.ai_url', ''));
         if ($aiUrl !== '') {
@@ -233,6 +325,28 @@ final class AiEvidenceService
         $timeline = is_array($bundle['timeline'] ?? null) ? $bundle['timeline'] : [];
         $logs = is_array($bundle['sample_logs'] ?? null) ? $bundle['sample_logs'] : [];
         $totals = is_array($bundle['severity_totals'] ?? null) ? $bundle['severity_totals'] : [];
+
+        if (array_key_exists('search_ok', $bundle) && ! $bundle['search_ok']) {
+            $err = trim((string) ($bundle['search_error'] ?? 'Graylog query failed.'));
+
+            return [
+                'ok' => false,
+                'read_only' => true,
+                'mode' => 'deterministic',
+                'question' => trim($question),
+                'error' => $err,
+                'likely_cause' => 'Graylog could not be reached, so no diagnosis is possible. Error: '.$err,
+                'confidence' => '',
+                'evidence' => [],
+                'hypotheses' => [],
+                'recommended_checks' => ['Check Graylog server availability and plugin Settings.'],
+                'evidence_counts' => [
+                    'sample_logs' => 0,
+                    'timeline_events' => count($timeline),
+                    'anomalies' => 0,
+                ],
+            ];
+        }
 
         $evidence = [];
         $hypotheses = [];
@@ -317,7 +431,8 @@ final class AiEvidenceService
             $hypotheses[] = 'RADIUS/TACACS server timeout, expired credentials, or unauthorized login/802.1X attempts.';
             $checks[] = 'Verify RADIUS/TACACS server reachability and inspect source IPs/MACs in the Device Graylog tab.';
         } elseif ($errCount > 0 || $warnCount > 0) {
-            $likelyCause = sprintf('%s recorded %d error(s) and %d warning(s) across %d total logs.', $hostname, $errCount, $warnCount, $totalMsgs);
+            $scopeLabel = ! empty($bundle['severity_filter_applied']) ? 'warnings and errors' : 'total logs';
+            $likelyCause = sprintf('%s recorded %d error(s) and %d warning(s) across %d %s.', $hostname, $errCount, $warnCount, $totalMsgs, $scopeLabel);
             $confidence = 'medium';
             $hypotheses[] = 'Review the highest-frequency subsystem chips and Grouped view to isolate the root error pattern.';
             $checks[] = 'Switch to Grouped view to identify the top repeating error signature.';

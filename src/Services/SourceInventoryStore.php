@@ -33,12 +33,18 @@ final class SourceInventoryStore
 
     /**
      * Load a cached inventory snapshot if it exists, matches the requested window
-     * (or any window if $rangeSeconds is null), and is fresher than $maxAgeSeconds.
+     * and config context (URL, source_field, default_streams, match_any_address),
+     * and is fresher than $maxAgeSeconds.
      *
+     * @param array<string, mixed> $expectedContext
      * @return array<string, mixed>|null
      */
-    public static function read(?int $rangeSeconds = null, int $maxAgeSeconds = self::DEFAULT_MAX_AGE_SECONDS, ?string $path = null): ?array
-    {
+    public static function read(
+        ?int $rangeSeconds = null,
+        int $maxAgeSeconds = self::DEFAULT_MAX_AGE_SECONDS,
+        ?string $path = null,
+        array $expectedContext = []
+    ): ?array {
         $file = $path ?? self::defaultPath();
         if (! is_file($file) || ! is_readable($file)) {
             return null;
@@ -67,6 +73,28 @@ final class SourceInventoryStore
             return null;
         }
 
+        if (isset($expectedContext['url']) && array_key_exists('url', $decoded) && (string) $decoded['url'] !== (string) $expectedContext['url']) {
+            return null;
+        }
+        if (isset($expectedContext['source_field']) && (string) ($decoded['source_field'] ?? 'source') !== (string) $expectedContext['source_field']) {
+            return null;
+        }
+        if (isset($expectedContext['default_streams']) && array_key_exists('default_streams', $decoded)) {
+            $wantStreams = array_values(array_map('strval', (array) $expectedContext['default_streams']));
+            $haveStreams = array_values(array_map('strval', (array) $decoded['default_streams']));
+            sort($wantStreams);
+            sort($haveStreams);
+            if ($wantStreams !== $haveStreams) {
+                return null;
+            }
+        }
+        if (isset($expectedContext['match_any_address']) && array_key_exists('match_any_address', $decoded) && (bool) $decoded['match_any_address'] !== (bool) $expectedContext['match_any_address']) {
+            return null;
+        }
+        if (! empty($expectedContext['require_complete']) && array_key_exists('complete', $decoded) && empty($decoded['complete'])) {
+            return null;
+        }
+
         $decoded['age_seconds'] = $age;
 
         return $decoded;
@@ -77,6 +105,7 @@ final class SourceInventoryStore
      *
      * @param array<string, array{source: string, count: int}> $sourceCounts
      * @param array<string, int> $errorCounts
+     * @param array<string, mixed> $meta Optional keys: complete, failed_batches, url, default_streams, match_any_address
      */
     public static function write(
         int $rangeSeconds,
@@ -84,7 +113,8 @@ final class SourceInventoryStore
         array $sourceCounts,
         array $errorCounts,
         bool $truncated = false,
-        ?string $path = null
+        ?string $path = null,
+        array $meta = []
     ): bool {
         $file = $path ?? self::defaultPath();
         $dir = dirname($file);
@@ -99,10 +129,23 @@ final class SourceInventoryStore
             'range' => $rangeSeconds,
             'source_field' => $sourceField,
             'truncated' => $truncated,
+            'complete' => array_key_exists('complete', $meta) ? (bool) $meta['complete'] : ! $truncated,
+            'failed_batches' => max(0, (int) ($meta['failed_batches'] ?? 0)),
             'sources_count' => count($sourceCounts),
             'sources' => $sourceCounts,
             'errors' => $errorCounts,
         ];
+        if (array_key_exists('url', $meta)) {
+            $payload['url'] = (string) $meta['url'];
+        }
+        if (array_key_exists('default_streams', $meta)) {
+            $streams = array_values(array_map('strval', (array) $meta['default_streams']));
+            sort($streams);
+            $payload['default_streams'] = $streams;
+        }
+        if (array_key_exists('match_any_address', $meta)) {
+            $payload['match_any_address'] = (bool) $meta['match_any_address'];
+        }
 
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
         if (! is_string($json)) {

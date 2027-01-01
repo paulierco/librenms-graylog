@@ -8,11 +8,9 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\CacheManager;
-use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
@@ -49,7 +47,6 @@ final class GraylogSettingsController extends Controller
             'default_limit' => ['required', 'integer', 'min:10', 'max:250'],
             'source_field' => ['required', 'string', 'regex:/^[A-Za-z0-9_.-]{1,64}$/'],
             'default_streams' => ['nullable', 'string', 'max:1000'],
-            'device_map' => ['nullable', 'string', 'max:20000'],
             'custom_filters' => ['nullable', 'array', 'max:30'],
             'custom_filters.*.label' => ['nullable', 'string', 'max:60'],
             'custom_filters.*.query' => ['nullable', 'string', 'max:500'],
@@ -126,14 +123,6 @@ final class GraylogSettingsController extends Controller
             ]);
         }
 
-        $rawMap = trim((string) ($validated['device_map'] ?? '{}')) ?: '{}';
-        $mapValidation = DeviceMatcher::validateDeviceMapJson($rawMap);
-        if (! $mapValidation['ok']) {
-            PluginAuthorizer::audit($request->user(), 'settings.save', false, 'Invalid device_map JSON');
-
-            return back()->withInput()->withErrors(['device_map' => (string) $mapValidation['error']]);
-        }
-
         $saved = SettingsStore::save([
             'url' => (string) ($validated['url'] ?? ''),
             'public_url' => (string) ($validated['public_url'] ?? ''),
@@ -148,14 +137,11 @@ final class GraylogSettingsController extends Controller
             'default_limit' => (int) $validated['default_limit'],
             'source_field' => (string) $validated['source_field'],
             'default_streams' => (string) ($validated['default_streams'] ?? ''),
-            'device_map' => $rawMap,
             'show_builtin_filters' => $request->boolean('show_builtin_filters'),
             'custom_filters' => (array) ($validated['custom_filters'] ?? []),
         ]);
 
         CacheManager::invalidateAll();
-        Cache::forget('graylog_plugin:streams');
-        Cache::forget('graylog_plugin:inputs');
 
         if (! $saved) {
             PluginAuthorizer::audit($request->user(), 'settings.save', false, 'SettingsStore::save returned false');

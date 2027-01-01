@@ -78,8 +78,9 @@ final class EventIngestionService
         $cutoff = ($now ?? time()) - self::DEDUP_TTL_SECONDS;
         $pruned = [];
         foreach ($decoded as $id => $ts) {
-            if (is_string($id) && is_numeric($ts) && (int) $ts >= $cutoff) {
-                $pruned[$id] = (int) $ts;
+            $idStr = (string) $id;
+            if ($idStr !== '' && is_numeric($ts) && (int) $ts >= $cutoff) {
+                $pruned[$idStr] = (int) $ts;
             }
         }
 

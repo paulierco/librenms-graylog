@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Fixed cache locks and `remember()` so a failing callback runs once and keeps its error instead of re-running without a lock.
+- Fixed Quick Diagnosis to report when Graylog cannot be reached instead of claiming 0 logs, and to label filtered severity results accurately.
+- Improved inventory sync safety: tracks complete vs incomplete runs, keeps the last fresh complete snapshot when a run fails, checks URL/streams/match mode, shows incomplete devices as "Not checked", and shows regional-server devices as "Not checked (other Graylog server)".
+- Improved Identity & Settings: warns and asks confirmation before mapping a name already used by another device, removed the `device_map` JSON field from Settings (so Settings saves never undo Identity edits), added pagination, fixed clearing hostname-keyed entries, locked Settings saves with `lockForUpdate()`, fixed CSV export/import round-tripping and validation, and marked shared-only devices as "Ambiguous".
+- Improved the Device tab: passes selected dates to Timeline and Diagnosis, keeps excluded filter chips flat so 7+ exclusions work, stops Next at the real end/10,000-row limit, fills custom dates from shared links, detects expired login sessions, adds port list search (and keeps linked ports beyond 300), and notes when Timeline shows the latest 100 messages.
+- Improved event normalization and password redaction (Arista/IOS-XR/AOS6/MikroTik interfaces, stopped false BGP/VPN down matches, added MikroTik auth failure and pipeline rules, hid `radius-server key`/`tacacs key`/`key-string`/`pre-shared-key`/`user ... pass`/`community string`/nested JSON secrets, stopped hiding `compass`/`bypass_reason`/`passive`).
+- Small fixes: optional `GRAYLOG_PLUGIN_SYSLOG_HOST`/`PORT` for remediation hints, multi-device anomalies limited to warning or worse, removed dead code/cache keys, cast numeric ingested event IDs to strings, and added `--reset-silence` so a one-off `--range` run does not wipe silence learning.
+
 ## 1.5.1 - 2027-01-01
 
 After the update, run `graylog:sync-inventory` once. If you use the log-silence events, they start a new 3-day learning period.

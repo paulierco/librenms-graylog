@@ -193,17 +193,26 @@ final class SettingsStore
         }
 
         try {
-            $plugin = Plugin::query()->where('plugin_name', self::PLUGIN_NAME)->first();
-            if ($plugin === null) {
-                return false;
+            $saveFn = static function () use ($input): bool {
+                /** @var Plugin|null $plugin */
+                $plugin = Plugin::query()->where('plugin_name', self::PLUGIN_NAME)->lockForUpdate()->first();
+                if (! $plugin instanceof Plugin) {
+                    return false;
+                }
+
+                $existing = is_array($plugin->settings) ? $plugin->settings : [];
+                $plugin->settings = self::mergeSettings($existing, $input);
+                $plugin->save();
+                self::$memo = null;
+
+                return true;
+            };
+
+            if (class_exists(\Illuminate\Support\Facades\DB::class)) {
+                return (bool) \Illuminate\Support\Facades\DB::transaction($saveFn);
             }
 
-            $existing = is_array($plugin->settings) ? $plugin->settings : [];
-            $plugin->settings = self::mergeSettings($existing, $input);
-            $plugin->save();
-            self::$memo = null;
-
-            return true;
+            return $saveFn();
         } catch (Throwable) {
             return false;
         }

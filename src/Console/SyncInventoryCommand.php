@@ -18,7 +18,8 @@ final class SyncInventoryCommand extends Command
 {
     protected $signature = 'graylog:sync-inventory
         {--range=3600 : Lookback window in seconds (300..604800)}
-        {--limit=5000 : Maximum buckets requested in the global Graylog aggregation pass (500..10000)}';
+        {--limit=5000 : Maximum buckets requested in the global Graylog aggregation pass (500..10000)}
+        {--reset-silence : Explicitly reset log-silence learning state when changing --range}';
 
     protected $description = 'Sync Graylog 7 source counts into the local cached inventory for fast, exhaustive Fleet Overview audits';
 
@@ -26,10 +27,11 @@ final class SyncInventoryCommand extends Command
     {
         $range = (int) $this->option('range');
         $limit = (int) $this->option('limit');
+        $resetSilence = (bool) $this->option('reset-silence');
 
         $this->info("Syncing Graylog 7 source inventory (range={$range}s, global limit={$limit})...");
 
-        $locked = CacheManager::withLock('sync_inventory', 300, static fn (): array => CacheManager::withConcurrencyLimit('scheduled', static fn (): array => $service->syncSourceInventory($range, $limit), 300));
+        $locked = CacheManager::withLock('sync_inventory', 300, static fn (): array => CacheManager::withConcurrencyLimit('scheduled', static fn (): array => $service->syncSourceInventory($range, $limit, null, null, null, null, $resetSilence), 300));
         if (! $locked['acquired']) {
             $this->warn('Another graylog:sync-inventory process holds the distributed lock. Skipping overlapping run.');
 
