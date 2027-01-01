@@ -175,6 +175,10 @@ try {
     ]);
     CacheManager::invalidateAll();
 
+    $app['router']->get('/_test/graylog/settings', static fn () => '')->name('graylog_plugin.settings');
+    $app['router']->get('/_test/graylog/identity', static fn () => '')->name('graylog_plugin.identity');
+    $app['router']->getRoutes()->refreshNameLookups();
+
     $admin = make152User('admin');
     Auth::setUser($admin);
     $locPrimary = DB::table('locations')->insertGetId(['location' => 'Gl152Pri_'.bin2hex(random_bytes(3)), 'timestamp' => gmdate('Y-m-d H:i:s')]);
