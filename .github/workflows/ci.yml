@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   php-tests:
     runs-on: ubuntu-latest
@@ -124,6 +127,12 @@ jobs:
           LIBRENMS_PATH: ${{ github.workspace }}/librenms
           REQUIRE_LIBRENMS: '1'
         run: php -d zend.assertions=1 -d assert.exception=1 tests/regression-1.5.0.php
+      - name: Run v1.5.1 Graylog 7 API contract test suite against LibreNMS
+        working-directory: plugin
+        env:
+          LIBRENMS_PATH: ${{ github.workspace }}/librenms
+          REQUIRE_LIBRENMS: '1'
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/regression-1.5.1.php
       - name: Run Task 5 cleanup-safety test against LibreNMS
         working-directory: plugin
         env:

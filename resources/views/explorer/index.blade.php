@@ -206,8 +206,11 @@
                 }
                 var rows = data.rows || [];
                 var matchedDevs = data.matched_devices_count || 0;
-                var total = data.total || 0;
-                var scopeMsg = 'Scope: ' + matchedDevs.toLocaleString() + ' authorized device(s) · ' + total.toLocaleString() + ' total matching messages';
+                var hasExactTotal = typeof data.total === 'number';
+                var totalText = hasExactTotal
+                    ? data.total.toLocaleString() + ' total matching messages'
+                    : (data.total_label || (rows.length >= state.limit ? state.limit + ' or more' : rows.length + ' or more')) + ' matching messages';
+                var scopeMsg = 'Scope: ' + matchedDevs.toLocaleString() + ' authorized device(s) · ' + totalText;
                 if (data.truncated_scope) {
                     scopeMsg += ' · WARNING: Scoped to first ' + (data.scoped_candidates || 150) + ' of ' + (data.total_candidates || 0) + ' source identifiers — narrow Location, OS, or Device Group for complete coverage.';
                 }
@@ -252,7 +255,7 @@
                     });
                 }
 
-                pageInfo.textContent = 'Page ' + state.page + ' — showing ' + rows.length + ' of ' + total.toLocaleString();
+                pageInfo.textContent = 'Page ' + state.page + ' — showing ' + rows.length + ' of ' + (hasExactTotal ? data.total.toLocaleString() : (data.total_label || (rows.length + ' or more')));
                 prevBtn.disabled = state.page <= 1;
                 nextBtn.disabled = rows.length < state.limit;
             })

@@ -688,8 +688,12 @@
                         unkHtml;
                 }
 
-                summaryEl.textContent = '(' + state.lastRows.length + ' shown / ' + Number(data.total || 0).toLocaleString() + ' in window)';
-                pageInfoEl.textContent = 'Page ' + state.page + ' — showing ' + state.lastRows.length + ' of ' + Number(data.total || 0).toLocaleString();
+                var hasExactTotal = typeof data.total === 'number';
+                var totalLabel = hasExactTotal
+                    ? Number(data.total).toLocaleString()
+                    : (state.lastRows.length >= state.limit ? state.limit + ' or more' : state.lastRows.length + ' or more');
+                summaryEl.textContent = '(' + state.lastRows.length + ' shown / ' + totalLabel + ' in window)';
+                pageInfoEl.textContent = 'Page ' + state.page + ' — showing ' + state.lastRows.length + ' of ' + totalLabel;
                 prevBtn.disabled = state.page <= 1;
                 nextBtn.disabled = state.lastRows.length < state.limit;
                 if (data.deep_link && deepLink) {

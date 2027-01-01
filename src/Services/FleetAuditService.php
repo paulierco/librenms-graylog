@@ -106,9 +106,12 @@ final class FleetAuditService
         $deviceCandidates = [];
         $allAuthorizedCandidates = [];
         $authorizedCandidateKeys = [];
+        $authorizedDevicesById = [];
+        $authorizedSourceLookup = [];
 
         foreach ($devices as $device) {
             $id = (int) $device->device_id;
+            $authorizedDevicesById[$id] = $device;
             $candidates = $bulkMatches[$id]['candidates'] ?? [];
             $deviceCandidates[$id] = $candidates;
 
@@ -117,6 +120,7 @@ final class FleetAuditService
                 if (! isset($authorizedCandidateKeys[$k])) {
                     $authorizedCandidateKeys[$k] = true;
                     $allAuthorizedCandidates[] = $cand;
+                    $authorizedSourceLookup[$k] = $device;
                 }
             }
         }
@@ -155,6 +159,10 @@ final class FleetAuditService
             );
             $sourceCounts = $batched['sources'] ?? [];
             $errorCounts = $batched['errors'] ?? [];
+            if (! empty($batched['truncated'])) {
+                $inventoryTruncated = true;
+                $incompleteAudit = true;
+            }
             if (! empty($batched['api_errors'])) {
                 $sourceCollectionFailed = true;
                 foreach ($batched['api_errors'] as $apiErr) {
@@ -162,13 +170,14 @@ final class FleetAuditService
                 }
             }
         } else {
+            $timerange = ['type' => 'relative', 'from' => $range];
             $sourcesAgg = $fetch(
                 "graylog_plugin:agg:sources:{$range}:{$sourceField}:".GraylogDataService::LIVE_GLOBAL_LIMIT,
-                static fn (): array => $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, GraylogDataService::LIVE_GLOBAL_LIMIT)
+                static fn (): array => $api->aggregate('*', $timerange, [$sourceField], ['count'], $streamsFilter, GraylogDataService::LIVE_GLOBAL_LIMIT)
             );
             $errorsAgg = $fetch(
                 "graylog_plugin:agg:errors:{$range}:{$sourceField}:".GraylogDataService::LIVE_GLOBAL_LIMIT,
-                static fn (): array => $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, GraylogDataService::LIVE_GLOBAL_LIMIT)
+                static fn (): array => $api->aggregate('level:<=3', $timerange, [$sourceField], ['count'], $streamsFilter, GraylogDataService::LIVE_GLOBAL_LIMIT)
             );
 
             if (! empty($sourcesAgg['error'])) {
@@ -235,6 +244,8 @@ final class FleetAuditService
                         foreach ($supp['api_errors'] as $apiErr) {
                             $base['errors'][] = $apiErr;
                         }
+                    } elseif (! empty($supp['truncated'])) {
+                        $incompleteAudit = true;
                     } else {
                         $incompleteAudit = false;
                     }
@@ -249,6 +260,10 @@ final class FleetAuditService
                         if (! isset($errorCounts[$k])) {
                             $errorCounts[$k] = $cnt;
                         }
+                    }
+                    if (! empty($suppIp['truncated'])) {
+                        $inventoryTruncated = true;
+                        $incompleteAudit = true;
                     }
                     if (! empty($suppIp['api_errors'])) {
                         $sourceCollectionFailed = true;
@@ -382,19 +397,23 @@ final class FleetAuditService
             usort($shadowSources, static fn (array $a, array $b): int => $b['messages'] <=> $a['messages']);
         }
 
-        // Scope Graylog events to authorized devices for restricted users.
+        // Scope Graylog events to authorized devices using the shared resolver
+        // (never trusting `event.source`, which is the Graylog server hostname).
         $rawEvents = $eventsRes['events'] ?? [];
         if ($canViewGlobal) {
             $base['events'] = $rawEvents;
         } else {
-            $base['events'] = array_values(array_filter($rawEvents, static function (mixed $evWrap) use ($authorizedCandidateKeys): bool {
+            $base['events'] = array_values(array_filter($rawEvents, static function (mixed $evWrap) use ($authorizedSourceLookup, $sourceField, $authorizedDevicesById): bool {
                 if (! is_array($evWrap)) {
                     return false;
                 }
-                $ev = is_array($evWrap['event'] ?? null) ? $evWrap['event'] : $evWrap;
-                $src = strtolower(trim((string) ($ev['source'] ?? '')));
 
-                return $src !== '' && isset($authorizedCandidateKeys[$src]);
+                return EventIngestionService::resolveEventDeviceFromMap(
+                    $evWrap,
+                    $authorizedSourceLookup,
+                    $sourceField,
+                    $authorizedDevicesById
+                ) !== null;
             }));
         }
 
@@ -552,7 +571,8 @@ final class FleetAuditService
      * @return array{
      *     sources: array<string, array{source: string, count: int}>,
      *     errors: array<string, int>,
-     *     api_errors: array<int, string>
+     *     api_errors: array<int, string>,
+     *     truncated: bool
      * }
      */
     public function aggregateCandidatesInBatches(
@@ -567,6 +587,8 @@ final class FleetAuditService
         $sources = [];
         $errors = [];
         $apiErrors = [];
+        $truncated = false;
+        $timerange = ['type' => 'relative', 'from' => $range];
 
         foreach (self::chunkCandidates($candidates, $chunkSize) as $chunk) {
             $clause = DeviceMatcher::buildDeviceQuery($chunk, $sourceField, false);
@@ -575,11 +597,15 @@ final class FleetAuditService
             }
 
             $limit = max(500, count($chunk) * 2);
-            $agg = $api->aggregate($clause, $range, [$sourceField], ['count'], $streamsFilter, $limit);
+            $agg = $api->aggregate($clause, $timerange, [$sourceField], ['count'], $streamsFilter, $limit);
             if (! empty($agg['error'])) {
                 $apiErrors[] = 'Batched sources: '.$agg['error'];
             } else {
-                foreach ($agg['rows'] ?? [] as $row) {
+                $rows = $agg['rows'] ?? [];
+                if (count($rows) >= $limit) {
+                    $truncated = true;
+                }
+                foreach ($rows as $row) {
                     $src = trim((string) ($row[$sourceField] ?? ''));
                     if ($src !== '') {
                         self::mergeSourceCount($sources, $src, (int) ($row['count'] ?? 0));
@@ -587,11 +613,15 @@ final class FleetAuditService
                 }
             }
 
-            $errAgg = $api->aggregate('('.$clause.') AND level:<=3', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+            $errAgg = $api->aggregate('('.$clause.') AND level:<=3', $timerange, [$sourceField], ['count'], $streamsFilter, $limit);
             if (! empty($errAgg['error'])) {
                 $apiErrors[] = 'Batched errors: '.$errAgg['error'];
             } else {
-                foreach ($errAgg['rows'] ?? [] as $row) {
+                $errRows = $errAgg['rows'] ?? [];
+                if (count($errRows) >= $limit) {
+                    $truncated = true;
+                }
+                foreach ($errRows as $row) {
                     $src = trim((string) ($row[$sourceField] ?? ''));
                     if ($src !== '') {
                         self::mergeErrorCount($errors, $src, (int) ($row['count'] ?? 0));
@@ -617,6 +647,9 @@ final class FleetAuditService
                         $errors[$k] = $cnt;
                     }
                 }
+                if (! empty($ipRes['truncated'])) {
+                    $truncated = true;
+                }
                 foreach ($ipRes['api_errors'] as $err) {
                     $apiErrors[] = $err;
                 }
@@ -627,6 +660,7 @@ final class FleetAuditService
             'sources' => $sources,
             'errors' => $errors,
             'api_errors' => array_values(array_unique($apiErrors)),
+            'truncated' => $truncated,
         ];
     }
 
@@ -664,7 +698,8 @@ final class FleetAuditService
         $sourceCounts = [];
         $errorCounts = [];
 
-        $globalSources = $api->aggregate('*', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+        $timerange = ['type' => 'relative', 'from' => $range];
+        $globalSources = $api->aggregate('*', $timerange, [$sourceField], ['count'], $streamsFilter, $limit);
         if (! empty($globalSources['error'])) {
             return [
                 'ok' => false,
@@ -680,7 +715,7 @@ final class FleetAuditService
             }
         }
 
-        $globalErrors = $api->aggregate('level:<=3', $range, [$sourceField], ['count'], $streamsFilter, $limit);
+        $globalErrors = $api->aggregate('level:<=3', $timerange, [$sourceField], ['count'], $streamsFilter, $limit);
         if (! empty($globalErrors['error'])) {
             $errors[] = 'Global errors: '.$globalErrors['error'];
         }
@@ -734,6 +769,11 @@ final class FleetAuditService
             foreach ($batched['api_errors'] as $err) {
                 $errors[] = $err;
                 $sourceQueryFailed = true;
+            }
+            if (! empty($batched['truncated'])) {
+                $truncated = true;
+                $sourceQueryFailed = true;
+                $errors[] = 'One or more batched source aggregations hit their bucket limit and may be incomplete.';
             }
         }
 

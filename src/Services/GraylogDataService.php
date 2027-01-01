@@ -95,7 +95,7 @@ final class GraylogDataService
     /**
      * @param array<int, string> $candidates
      * @param array<int, string> $streamsFilter
-     * @return array{sources: array<string, array{source: string, count: int}>, errors: array<string, int>, api_errors: array<int, string>}
+     * @return array{sources: array<string, array{source: string, count: int}>, errors: array<string, int>, api_errors: array<int, string>, truncated: bool}
      */
     public function aggregateCandidatesInBatches(
         array $candidates,

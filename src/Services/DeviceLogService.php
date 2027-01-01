@@ -258,18 +258,14 @@ final class DeviceLogService
         }
 
         $slot = class_exists(CacheManager::class)
-            ? CacheManager::withConcurrencyLimit('interactive', static function () use ($api, $composedQuery, $timerange, $limit, $offset, $streams, $range, $includeHistogram): array {
+            ? CacheManager::withConcurrencyLimit('interactive', static function () use ($api, $composedQuery, $timerange, $limit, $offset, $streams, $includeHistogram): array {
                 $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
                 $tsAgg = null;
                 $lvlAgg = null;
                 if ($includeHistogram && $result['error'] === null) {
-                    $tsAgg = ($timerange['type'] ?? '') === 'absolute'
-                        ? $api->aggregatePost($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000)
-                        : $api->aggregate($composedQuery, $range, ['timestamp', 'level'], ['count'], $streams, 2000);
+                    $tsAgg = $api->aggregate($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000);
                     if ($tsAgg['error'] !== null) {
-                        $lvlAgg = ($timerange['type'] ?? '') === 'absolute'
-                            ? $api->aggregatePost($composedQuery, $timerange, ['level'], ['count'], $streams, 20)
-                            : $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
+                        $lvlAgg = $api->aggregate($composedQuery, $timerange, ['level'], ['count'], $streams, 20);
                     }
                 }
 
@@ -302,9 +298,7 @@ final class DeviceLogService
 
         if ($includeHistogram && $result['error'] === null) {
             if ($tsAgg === null) {
-                $tsAgg = ($timerange['type'] ?? '') === 'absolute'
-                    ? $api->aggregatePost($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000)
-                    : $api->aggregate($composedQuery, $range, ['timestamp', 'level'], ['count'], $streams, 2000);
+                $tsAgg = $api->aggregate($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000);
             }
 
             if ($tsAgg['error'] === null) {
@@ -318,9 +312,7 @@ final class DeviceLogService
                 $histogramSource = 'page_fallback';
                 $histogram = HistogramBuilder::buildFromRows($result['rows'], $range);
                 if ($lvlAgg === null) {
-                    $lvlAgg = ($timerange['type'] ?? '') === 'absolute'
-                        ? $api->aggregatePost($composedQuery, $timerange, ['level'], ['count'], $streams, 20)
-                        : $api->aggregate($composedQuery, $range, ['level'], ['count'], $streams, 20);
+                    $lvlAgg = $api->aggregate($composedQuery, $timerange, ['level'], ['count'], $streams, 20);
                 }
                 if ($lvlAgg['error'] === null && ! empty($lvlAgg['rows'])) {
                     $severityTotals = HistogramBuilder::summarizeSeverityAggregate($lvlAgg['rows']);

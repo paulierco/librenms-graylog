@@ -15,7 +15,9 @@ use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\DeviceMatcher;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
+use LibreNMS\Plugins\Graylog\Services\HistogramBuilder;
 use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
+use LibreNMS\Plugins\Graylog\Services\ServerRegistry;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -156,15 +158,33 @@ final class GraylogIdentityController extends Controller
             return response()->json(['ok' => false, 'count' => 0, 'error' => 'Enter at least one source alias to test.'], 422);
         }
 
-        $sourceField = (string) SettingsStore::get('source_field', 'source');
+        $deviceId = (int) $request->input('device_id', 0);
+        $device = ($deviceId > 0 && class_exists(Device::class))
+            ? Device::query()->where('device_id', $deviceId)->first()
+            : null;
+        $profile = ($device !== null && class_exists(ServerRegistry::class))
+            ? ServerRegistry::profileForDevice($device)
+            : null;
+        $targetClient = ($device !== null && $profile !== null && class_exists(ServerRegistry::class))
+            ? ServerRegistry::clientForDevice($device)
+            : $client;
+
+        $sourceField = $profile !== null
+            ? (string) ($profile['source_field'] ?? 'source')
+            : (string) SettingsStore::get('source_field', 'source');
+        $defaultStreams = $profile !== null
+            ? HistogramBuilder::parseStreamList((string) ($profile['default_streams'] ?? ''))
+            : HistogramBuilder::parseStreamList((string) SettingsStore::get('default_streams', ''));
         $matchAny = (bool) SettingsStore::get('match_any_address', false);
         $clause = DeviceMatcher::buildDeviceQuery($parts, $sourceField, $matchAny);
-        $res = $client->searchMessages($clause, ['type' => 'relative', 'from' => 3600], 1, 0);
+        $res = $targetClient->countMessages($clause, ['type' => 'relative', 'from' => 3600], $defaultStreams);
 
         return response()->json([
             'ok' => $res['error'] === null,
-            'count' => (int) ($res['total'] ?? 0),
+            'count' => $res['count'],
+            'count_exact' => $res['count'] !== null,
             'query' => $clause,
+            'streams' => $defaultStreams,
             'error' => $res['error'],
         ]);
     }

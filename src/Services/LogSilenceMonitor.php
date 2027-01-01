@@ -20,7 +20,7 @@ use Throwable;
  */
 final class LogSilenceMonitor
 {
-    public const STATE_VERSION = 1;
+    public const STATE_VERSION = 2;
     public const LEARNING_MIN_SECONDS = 259200; // 3 days
     public const LEARNING_MIN_ACTIVE_RUNS = 10;
     public const GAP_RETENTION_SECONDS = 2592000; // 30 days
@@ -189,8 +189,9 @@ final class LogSilenceMonitor
             ? $prevState['config_fingerprint']
             : '';
         $configChanged = $prevFp !== '' && $configFp !== '' && $prevFp !== $configFp;
+        $versionMismatch = $prevState !== [] && (int) ($prevState['version'] ?? 0) !== self::STATE_VERSION;
 
-        if ($configChanged || $prevState === []) {
+        if ($configChanged || $versionMismatch || $prevState === []) {
             $prevDevices = [];
             $prevLastSyncAt = null;
             $prevFloodActive = false;

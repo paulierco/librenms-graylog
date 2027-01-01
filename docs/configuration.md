@@ -72,6 +72,8 @@ https://<your-librenms>/plugin/graylog/webhook/events
 
 Send the secret in the `X-Graylog-Webhook-Secret` header. The webhook is off until a secret is set.
 
+**Linking Graylog alerts to LibreNMS devices:** in Graylog, `event.source` is always the Graylog server hostname, not the network device. To let LibreNMS link alerts to the right device (and show them to restricted users), configure each Graylog event definition to **group by `source`** (or your configured source field), or add a custom field named `source` (or `librenms_device_id`). For HTTP webhooks, if no field is present and every backlog message comes from the same `source`, that source is used. Otherwise the alert is logged under `Graylog` with no device attached.
+
 ## Alerts when a device stops sending logs
 
 The plugin can write a LibreNMS event log entry when a device that normally logs goes quiet, and a recovery entry when its logs return. It runs inside the existing `graylog:sync-inventory` job using the source counts already collected (no extra Graylog queries).

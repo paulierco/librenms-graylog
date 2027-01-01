@@ -96,7 +96,13 @@ $parsedMessages = GraylogClient::parseSearchMessagesResponse([
     ],
 ]);
 check(count($parsedMessages['rows']) === 1, 'parses 1 message row from Graylog 7 schema+datarows');
-check($parsedMessages['total'] === 42, 'extracts total_results from metadata');
+check($parsedMessages['total'] === 42, 'extracts total_results from metadata when explicitly present');
+$parsedNoTotal = GraylogClient::parseSearchMessagesResponse([
+    'schema' => [['column_type' => 'field', 'field' => 'timestamp'], ['column_type' => 'field', 'field' => 'source'], ['column_type' => 'field', 'field' => 'message']],
+    'datarows' => [['2026-12-06T09:00:00.000Z', 'fw-edge-01', 'hello']],
+    'metadata' => ['effective_timerange' => ['from' => '2026-12-06T08:00:00.000Z', 'to' => '2026-12-06T09:00:00.000Z']],
+]);
+check($parsedNoTotal['total'] === null, 'returns total=null (never row count) when Graylog omits total_results');
 check($parsedMessages['rows'][0]['level'] === 3 && $parsedMessages['rows'][0]['level_name'] === 'Error', 'maps level 3 to Error');
 check(($parsedMessages['rows'][0]['fields']['srcip'] ?? '') === '10.0.0.5', 'preserves extra structured field srcip');
 check(($parsedMessages['rows'][0]['fields']['action'] ?? '') === 'deny', 'preserves extra structured field action');
@@ -437,16 +443,47 @@ $normHook = EventIngestionService::normalizeWebhookEvent([
     'event_definition_title' => 'BGP Session Down',
     'event' => [
         'id' => '01JGRAYLOGEVENT0001',
-        'source' => 'RO-CORE-01',
+        'source' => 'graylog-node-01.example.test',
         'message' => 'BGP peer 10.0.0.1 disconnected',
         'priority' => 3,
         'fields' => ['librenms_device_id' => 42],
     ],
 ]);
 check(
-    $normHook['event_id'] === '01JGRAYLOGEVENT0001' && $normHook['device_id'] === 42 && $normHook['priority'] === 3,
-    'normalizeWebhookEvent extracts event_id, priority, and librenms_device_id'
+    $normHook['event_id'] === '01JGRAYLOGEVENT0001'
+        && $normHook['device_id'] === 42
+        && $normHook['priority'] === 3
+        && $normHook['priority_label'] === 'High'
+        && $normHook['source'] === '',
+    'normalizeWebhookEvent extracts event_id, priority, librenms_device_id and ignores event.source'
 );
+$hintsGb = EventIngestionService::extractEventDeviceHints(['event' => [
+    'source' => 'graylog-node-01.example.test',
+    'group_by_fields' => ['source' => 'sw-a.example.test'],
+    'fields' => ['source' => 'sw-b.example.test'],
+]], 'source');
+check($hintsGb['source'] === 'sw-a.example.test' && $hintsGb['source_origin'] === 'group_by_fields.source', 'extractEventDeviceHints prefers group_by_fields over fields');
+$hintsCustom = EventIngestionService::extractEventDeviceHints(['event' => [
+    'source' => 'graylog-node-01.example.test',
+    'group_by_fields' => ['host' => 'custom-sw.example.test', 'source' => 'fallback-sw.example.test'],
+]], 'host');
+check($hintsCustom['source'] === 'custom-sw.example.test' && $hintsCustom['source_origin'] === 'group_by_fields.host', 'extractEventDeviceHints prefers configured source field');
+$hintsBlOk = EventIngestionService::extractEventDeviceHints([
+    'event' => ['source' => 'graylog-node-01.example.test'],
+    'backlog' => [['source' => 'sw-c.example.test'], ['source' => 'SW-C.EXAMPLE.TEST']],
+], 'source');
+check($hintsBlOk['source'] === 'sw-c.example.test' && $hintsBlOk['source_origin'] === 'backlog', 'extractEventDeviceHints uses consistent backlog source');
+$hintsBlMix = EventIngestionService::extractEventDeviceHints([
+    'event' => ['source' => 'sw-c.example.test'],
+    'backlog' => [['source' => 'sw-c.example.test'], ['source' => 'sw-d.example.test']],
+], 'source');
+check($hintsBlMix['source'] === '' && $hintsBlMix['source_origin'] === 'none', 'extractEventDeviceHints returns empty on mixed backlog sources');
+check(EventIngestionService::mapPriority(4)['label'] === 'Critical', 'mapPriority maps 4 to Critical');
+check(EventIngestionService::mapPriority(3)['label'] === 'High', 'mapPriority maps 3 to High');
+check(EventIngestionService::mapPriority(2)['label'] === 'Medium', 'mapPriority maps 2 to Medium');
+check(EventIngestionService::mapPriority(1)['label'] === 'Low', 'mapPriority maps 1 to Low');
+check(EventIngestionService::mapPriority(0)['label'] === 'Info', 'mapPriority maps 0 to Info');
+check(EventIngestionService::mapPriority(9)['severity'] === EventIngestionService::mapPriority(4)['severity'], 'mapPriority maps unknown priority >4 to Error');
 
 $tmpDedup = sys_get_temp_dir().'/librenms-graylog-dedup-test-'.getmypid().'.json';
 @unlink($tmpDedup);
