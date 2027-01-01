@@ -27,7 +27,7 @@ Run as the `librenms` user:
 ```bash
 cd /opt/librenms
 composer config --global repositories.librenms-graylog '{"type":"vcs","url":"https://github.com/paulierco/librenms-graylog.git","no-api":true}'
-./lnms plugin:add community/librenms-graylog 1.5.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-graylog 1.5.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Then enable **graylog** in LibreNMS under **Plugins → Plugin Admin**.

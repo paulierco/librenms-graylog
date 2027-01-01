@@ -1,13 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.5.1 - 2027-01-01
 
-- Fixed source aggregations to use `POST /api/search/aggregate` with explicit bucket limits so Graylog 7 returns all devices instead of stopping at 15; bumped cache and silence-monitor state versions to discard old incomplete data.
-- Fixed Graylog alert device matching and priority mapping: alerts now read `librenms_device_id`, `group_by_fields`, `fields`, or a single consistent webhook backlog source instead of `event.source`, and Critical (`4`) alerts now map to Error with the priority name in the text.
-- Fixed input start/stop to use cluster-wide `PUT`/`DELETE /api/cluster/inputstates/{id}` and report failed nodes when any node returns `null`.
-- Fixed the Health page to send `since` (last 24 hours) for indexing failures, read buffer utilization from `POST /api/cluster/metrics/multiple`, read per-node journals, show non-responding nodes, and display "Not available" instead of `0` when a call fails.
-- Fixed Log Explorer, Identity Test, and JSON exports to get exact counts via count aggregation (showing `"50 or more"` when unavailable), and made Identity Test honor default streams and regional server profiles.
-- Added a strict fake Graylog 7 contract test server, a scheduled/manual real Graylog 7 live CI workflow, and explicit `permissions: contents: read` on workflows.
+After the update, run `graylog:sync-inventory` once. If you use the log-silence events, they start a new 3-day learning period.
+
+- Fleet Overview and inventory sync used to stop at 15 Graylog sources, so many logging devices appeared silent. They now find all active sources.
+- Graylog alerts were matched against the Graylog server name instead of the device, and Critical alerts showed up with low severity. Alerts now link to the right device (or show `Graylog` when unclear) and Critical alerts are marked as Error with their priority name.
+- Starting an input did not work and only targeted one node. Starting and stopping inputs now work across all cluster nodes and report any node that fails.
+- The Health page used to show `0` or green when data was missing, and ignored non-responding nodes. It now shows real indexing failures for the last 24 hours, real buffer utilization, non-responding nodes, and clear "Not available" messages without treating read-only permission errors as outages.
+- Log Explorer, Identity Test, and JSON exports used to show the page size instead of the real message count. They now show the true total (or "50 or more" when unavailable), and Identity Test uses the device's configured streams and Graylog server.
+- Added strict Graylog contract tests and a scheduled/manual live Graylog 7 CI workflow.
 
 ## 1.5.0 - 2026-12-30
 
