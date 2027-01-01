@@ -89,6 +89,7 @@
         {{-- KPI Summary Strip --}}
         @php
             $auditDown = ($auditStatus ?? 'ok') === 'graylog_unavailable';
+            $errorsAvailable = $errorsAvailable ?? true;
             $kpis = [
                 ['Devices', number_format($totals['authorized_devices']), '', ''],
                 ['Logging', number_format($totals['active_logging_devices']), $totals['active_logging_devices'] > 0 ? 'is-ok' : '', ''],
@@ -98,7 +99,12 @@
                 $kpis[] = ['Shadow sources', number_format($totals['shadow_sources']), '', 'Sending logs to Graylog but not found in LibreNMS'];
             }
             $kpis[] = ['Messages', number_format($totals['total_messages']), '', 'Messages matched to your devices'];
-            $kpis[] = ['Errors', number_format($totals['total_errors']), $totals['total_errors'] > 0 ? 'is-err' : '', 'Syslog level 3 and more severe'];
+            $kpis[] = [
+                'Errors',
+                $errorsAvailable ? number_format($totals['total_errors']) : '—',
+                $errorsAvailable && $totals['total_errors'] > 0 ? 'is-err' : '',
+                $errorsAvailable ? 'Syslog level 3 and more severe' : 'Error counts unavailable from Graylog',
+            ];
         @endphp
         <div class="gl-kpis">
             @foreach ($kpis as [$kLabel, $kValue, $kClass, $kTitle])
@@ -175,7 +181,9 @@
                                         <td><code>{{ implode(', ', $item['matched_sources']) }}</code></td>
                                         <td class="text-right">{{ number_format($item['messages']) }}</td>
                                         <td class="text-right">
-                                            @if ($item['errors'] > 0)
+                                            @if (! $errorsAvailable)
+                                                <span class="text-muted" title="Error counts unavailable">&mdash;</span>
+                                            @elseif ($item['errors'] > 0)
                                                 <span class="label label-danger">{{ number_format($item['errors']) }}</span>
                                             @else
                                                 <span class="text-muted">0</span>
@@ -308,7 +316,7 @@
                                     <tr>
                                         <td><code>{{ $sh['source'] }}</code></td>
                                         <td class="text-right">{{ number_format($sh['messages']) }}</td>
-                                        <td class="text-right">{{ number_format($sh['errors']) }}</td>
+                                        <td class="text-right">{{ $errorsAvailable ? number_format($sh['errors']) : '—' }}</td>
                                     </tr>
                                 @empty
                                     <tr><td colspan="3" class="text-muted text-center">No unmatched Graylog sources.</td></tr>

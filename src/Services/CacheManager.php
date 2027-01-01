@@ -76,7 +76,6 @@ final class CacheManager
         try {
             $next = self::epoch() + 1;
             $store->forever(self::EPOCH_KEY, $next);
-            $store->forget('graylog_plugin:ambiguous_aliases');
 
             return $next;
         } catch (Throwable) {
@@ -94,6 +93,8 @@ final class CacheManager
 
     /**
      * Remember a value using the configured (Redis-aware) store and epoch-scoped key.
+     * Runs `$fn()` exactly once outside cache error handling so callback exceptions
+     * always propagate instead of re-executing the callback.
      */
     public static function remember(string $key, int $ttlSeconds, callable $fn): mixed
     {
@@ -102,52 +103,77 @@ final class CacheManager
             return $fn();
         }
 
+        $scoped = self::scopedKey($key);
+        $hit = false;
+        $cached = null;
         try {
-            return $store->remember(self::scopedKey($key), $ttlSeconds, $fn);
+            $sentinel = new \stdClass();
+            $val = $store->get($scoped, $sentinel);
+            if ($val !== $sentinel) {
+                $hit = true;
+                $cached = $val;
+            }
         } catch (Throwable) {
             return $fn();
         }
+
+        if ($hit) {
+            return $cached;
+        }
+
+        $result = $fn();
+        try {
+            $store->put($scoped, $result, $ttlSeconds);
+        } catch (Throwable) {
+            // Non-fatal: return freshly computed result even if cache write failed
+        }
+
+        return $result;
     }
 
     /**
      * Execute a callback under a distributed lock (e.g. Redis atomic lock) so
      * multi-poller clusters never run overlapping background collectors.
+     * Callback exceptions always propagate and never re-run without the lock.
      *
      * @return array{acquired: bool, result: mixed}
      */
     public static function withLock(string $lockName, int $ttlSeconds, callable $fn): array
     {
         $store = self::store();
-        if ($store === null) {
+        if ($store === null || ! method_exists($store, 'lock')) {
             return ['acquired' => true, 'result' => $fn()];
         }
 
+        $lock = null;
+        $acquired = false;
         try {
-            if (method_exists($store, 'lock')) {
-                $lock = $store->lock('graylog_plugin:lock:'.$lockName, max(5, $ttlSeconds));
-                if (! $lock->get()) {
-                    return ['acquired' => false, 'result' => null];
-                }
-                try {
-                    return ['acquired' => true, 'result' => $fn()];
-                } finally {
-                    try {
-                        $lock->release();
-                    } catch (Throwable) {
-                        // Lock will expire via TTL
-                    }
-                }
-            }
+            $lock = $store->lock('graylog_plugin:lock:'.$lockName, max(5, $ttlSeconds));
+            $acquired = (bool) $lock->get();
         } catch (Throwable) {
-            // Fall through if store driver does not support locks
+            // Store driver cannot lock; run callback once without re-running on callback failure.
+            return ['acquired' => true, 'result' => $fn()];
         }
 
-        return ['acquired' => true, 'result' => $fn()];
+        if (! $acquired) {
+            return ['acquired' => false, 'result' => null];
+        }
+
+        try {
+            return ['acquired' => true, 'result' => $fn()];
+        } finally {
+            try {
+                $lock->release();
+            } catch (Throwable) {
+                // Lock will expire via TTL
+            }
+        }
     }
 
     /**
      * Execute a callback within a bounded concurrency pool (`interactive` or `scheduled`)
      * so traffic spikes or scheduled jobs cannot overwhelm Graylog.
+     * Callback exceptions always propagate and never re-run without the lock.
      *
      * @return array{acquired: bool, result: mixed}
      */
@@ -162,25 +188,33 @@ final class CacheManager
             return ['acquired' => true, 'result' => $fn()];
         }
 
+        $lock = null;
+        $acquired = false;
         for ($slot = 1; $slot <= $maxSlots; $slot++) {
             try {
-                $lock = $store->lock("graylog_plugin:conc:{$pool}:{$slot}", max(5, $lockTtlSeconds));
-                if ($lock->get()) {
-                    try {
-                        return ['acquired' => true, 'result' => $fn()];
-                    } finally {
-                        try {
-                            $lock->release();
-                        } catch (Throwable) {
-                            // Expires via TTL
-                        }
-                    }
+                $candidate = $store->lock("graylog_plugin:conc:{$pool}:{$slot}", max(5, $lockTtlSeconds));
+                if ($candidate->get()) {
+                    $lock = $candidate;
+                    $acquired = true;
+                    break;
                 }
             } catch (Throwable) {
                 return ['acquired' => true, 'result' => $fn()];
             }
         }
 
-        return ['acquired' => false, 'result' => null];
+        if (! $acquired || $lock === null) {
+            return ['acquired' => false, 'result' => null];
+        }
+
+        try {
+            return ['acquired' => true, 'result' => $fn()];
+        } finally {
+            try {
+                $lock->release();
+            } catch (Throwable) {
+                // Expires via TTL
+            }
+        }
     }
 }

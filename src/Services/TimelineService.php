@@ -34,15 +34,40 @@ final class TimelineService
     /**
      * Build a Unified Incident Timeline for a single authorized LibreNMS device.
      *
-     * @return array{ok: bool, error: string|null, events: array<int, array<string, mixed>>, counts: array<string, int>}
+     * @return array{ok: bool, error: string|null, events: array<int, array<string, mixed>>, counts: array<string, int>, graylog_truncated: bool}
      */
     public function deviceTimeline(Device $device, Request $request): array
     {
+        $fromIso = trim((string) $request->query('from', ''));
+        $toIso = trim((string) $request->query('to', ''));
         $range = max(300, min(GraylogDataService::MAX_WINDOW_SECONDS, (int) $request->query('range', 3600)));
-        // LibreNMS alert_log.time_logged and eventlog.datetime use local/app timezone, not forced UTC.
-        $sinceDb = date('Y-m-d H:i:s', time() - $range);
+        $untilDb = null;
+
+        if ($fromIso !== '' || $toIso !== '') {
+            $absCheck = HistogramBuilder::validateAbsoluteTimerange($fromIso, $toIso, GraylogDataService::MAX_WINDOW_SECONDS);
+            if (! $absCheck['ok']) {
+                return [
+                    'ok' => false,
+                    'error' => (string) ($absCheck['error'] ?? 'Invalid absolute time range.'),
+                    'events' => [],
+                    'counts' => ['graylog' => 0, 'alert' => 0, 'eventlog' => 0],
+                    'graylog_truncated' => false,
+                ];
+            }
+            $timerange = ['type' => 'absolute', 'from' => $absCheck['from'], 'to' => $absCheck['to']];
+            // LibreNMS alert_log.time_logged and eventlog.datetime use local/app timezone, not forced UTC.
+            $fromTs = strtotime((string) $absCheck['from']) ?: (time() - $range);
+            $toTs = strtotime((string) $absCheck['to']) ?: time();
+            $sinceDb = date('Y-m-d H:i:s', $fromTs);
+            $untilDb = date('Y-m-d H:i:s', $toTs);
+        } else {
+            $timerange = ['type' => 'relative', 'from' => $range];
+            $sinceDb = date('Y-m-d H:i:s', time() - $range);
+        }
+
         $timeline = [];
         $counts = ['graylog' => 0, 'alert' => 0, 'eventlog' => 0];
+        $graylogTruncated = false;
         $error = null;
 
         // 1. Graylog syslog messages (uses regional ServerRegistry client + profile settings when configured)
@@ -67,9 +92,12 @@ final class TimelineService
                 $maxLvl = $onlyNotable ? 4 : null;
                 $query = DeviceMatcher::composeQuery($deviceClause, '', $maxLvl);
                 if ($query !== '') {
-                    $glRes = $api->searchMessages($query, ['type' => 'relative', 'from' => $range], 100, 0, $streams);
+                    $glRes = $api->searchMessages($query, $timerange, 100, 0, $streams);
                     if ($glRes['error'] !== null) {
                         $error = $glRes['error'];
+                    }
+                    if (count($glRes['rows']) >= 100) {
+                        $graylogTruncated = true;
                     }
                     foreach ($glRes['rows'] as $row) {
                         $ts = strtotime((string) ($row['timestamp'] ?? '')) ?: 0;
@@ -102,10 +130,14 @@ final class TimelineService
         // 2. LibreNMS Alert Log (`alert_log` + `alert_rules`)
         if (class_exists(DB::class)) {
             try {
-                $alerts = DB::table('alert_log')
+                $alertsQ = DB::table('alert_log')
                     ->leftJoin('alert_rules', 'alert_rules.id', '=', 'alert_log.rule_id')
                     ->where('alert_log.device_id', $device->device_id)
-                    ->where('alert_log.time_logged', '>=', $sinceDb)
+                    ->where('alert_log.time_logged', '>=', $sinceDb);
+                if ($untilDb !== null) {
+                    $alertsQ->where('alert_log.time_logged', '<=', $untilDb);
+                }
+                $alerts = $alertsQ
                     ->orderByDesc('alert_log.time_logged')
                     ->limit(50)
                     ->select(['alert_log.time_logged', 'alert_log.state', 'alert_rules.name', 'alert_rules.severity'])
@@ -140,9 +172,13 @@ final class TimelineService
 
             // 3. LibreNMS Eventlog (`eventlog` — interface up/down, reboots, Oxidized, config/plugin events)
             try {
-                $evLogs = DB::table('eventlog')
+                $evLogsQ = DB::table('eventlog')
                     ->where('device_id', $device->device_id)
-                    ->where('datetime', '>=', $sinceDb)
+                    ->where('datetime', '>=', $sinceDb);
+                if ($untilDb !== null) {
+                    $evLogsQ->where('datetime', '<=', $untilDb);
+                }
+                $evLogs = $evLogsQ
                     ->orderByDesc('datetime')
                     ->limit(80)
                     ->select(['datetime', 'type', 'severity', 'message'])
@@ -209,6 +245,7 @@ final class TimelineService
             'error' => $error,
             'events' => array_slice($timeline, 0, 150),
             'counts' => $counts,
+            'graylog_truncated' => $graylogTruncated,
         ];
     }
 }

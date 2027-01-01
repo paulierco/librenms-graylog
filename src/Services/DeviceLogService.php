@@ -80,7 +80,9 @@ final class DeviceLogService
         $defaultRange = (int) $request->query('range', (int) ($settings['default_range'] ?? 3600));
         $defaultLimit = (int) ($settings['default_limit'] ?? 50);
 
+        $selectedPortId = (int) $request->query('port_id', 0);
         $devicePorts = [];
+        $seenPortIds = [];
         if (class_exists(DB::class)) {
             try {
                 $pRows = DB::table('ports')
@@ -93,12 +95,32 @@ final class DeviceLogService
                 foreach ($pRows as $pr) {
                     $name = trim((string) ($pr->ifName ?: $pr->ifDescr));
                     if ($name !== '') {
+                        $pid = (int) $pr->port_id;
+                        $seenPortIds[$pid] = true;
                         $devicePorts[] = [
-                            'port_id' => (int) $pr->port_id,
+                            'port_id' => $pid,
                             'name' => $name,
                             'alias' => trim((string) ($pr->ifAlias ?? '')),
                             'oper' => (string) ($pr->ifOperStatus ?? ''),
                         ];
+                    }
+                }
+                if ($selectedPortId > 0 && ! isset($seenPortIds[$selectedPortId])) {
+                    $selRow = DB::table('ports')
+                        ->where('device_id', $device->device_id)
+                        ->where('port_id', $selectedPortId)
+                        ->select(['port_id', 'ifName', 'ifDescr', 'ifAlias', 'ifOperStatus'])
+                        ->first();
+                    if ($selRow !== null) {
+                        $selName = trim((string) ($selRow->ifName ?: $selRow->ifDescr));
+                        if ($selName !== '') {
+                            array_unshift($devicePorts, [
+                                'port_id' => (int) $selRow->port_id,
+                                'name' => $selName,
+                                'alias' => trim((string) ($selRow->ifAlias ?? '')),
+                                'oper' => (string) ($selRow->ifOperStatus ?? ''),
+                            ]);
+                        }
                     }
                 }
             } catch (Throwable) {

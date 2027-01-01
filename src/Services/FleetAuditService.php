@@ -63,11 +63,13 @@ final class FleetAuditService
             'inputs' => [],
             'events' => [],
             'auditStatus' => $user === null ? GraylogDataService::AUDIT_PERMISSION_DENIED : GraylogDataService::AUDIT_UNKNOWN,
+            'errorsAvailable' => true,
             'inventoryMeta' => [
                 'mode' => 'live',
                 'synced_at_iso' => null,
                 'age_seconds' => null,
                 'truncated' => false,
+                'complete' => true,
                 'sources_indexed' => 0,
             ],
             'totals' => [
@@ -130,18 +132,28 @@ final class FleetAuditService
         $inventoryTruncated = false;
         $sourceCollectionFailed = false;
         $incompleteAudit = false;
+        $errorsAvailable = true;
         $inventoryMode = 'live';
         $syncedAtIso = null;
         $ageSeconds = null;
 
-        $cachedInventory = ! $refresh ? SourceInventoryStore::read($range) : null;
-        if (
-            is_array($cachedInventory)
-            && ((string) ($cachedInventory['source_field'] ?? 'source')) === $sourceField
-        ) {
+        $inventoryContext = [
+            'url' => $api->baseUrl(),
+            'source_field' => $sourceField,
+            'default_streams' => $streamsFilter,
+            'match_any_address' => $matchAny,
+        ];
+        $cachedInventory = ! $refresh ? SourceInventoryStore::read($range, SourceInventoryStore::DEFAULT_MAX_AGE_SECONDS, null, $inventoryContext) : null;
+        if (is_array($cachedInventory)) {
             $sourceCounts = is_array($cachedInventory['sources'] ?? null) ? $cachedInventory['sources'] : [];
             $errorCounts = is_array($cachedInventory['errors'] ?? null) ? $cachedInventory['errors'] : [];
             $inventoryTruncated = ! empty($cachedInventory['truncated']);
+            if (array_key_exists('complete', $cachedInventory) && empty($cachedInventory['complete'])) {
+                $incompleteAudit = true;
+            }
+            if (array_key_exists('errors_available', $cachedInventory)) {
+                $errorsAvailable = (bool) $cachedInventory['errors_available'];
+            }
             $inventoryMode = 'cached';
             $syncedAtIso = isset($cachedInventory['synced_at_iso']) ? (string) $cachedInventory['synced_at_iso'] : null;
             $ageSeconds = isset($cachedInventory['age_seconds']) ? (int) $cachedInventory['age_seconds'] : 0;
@@ -169,6 +181,12 @@ final class FleetAuditService
                     $base['errors'][] = $apiErr;
                 }
             }
+            if (array_key_exists('errors_available', $batched) && ! $batched['errors_available']) {
+                $errorsAvailable = false;
+            }
+            foreach ($batched['error_api_errors'] ?? [] as $errApiErr) {
+                $base['errors'][] = $errApiErr;
+            }
         } else {
             $timerange = ['type' => 'relative', 'from' => $range];
             $sourcesAgg = $fetch(
@@ -185,6 +203,7 @@ final class FleetAuditService
                 $base['errors'][] = 'Sources: '.$sourcesAgg['error'];
             }
             if (! empty($errorsAgg['error'])) {
+                $errorsAvailable = false;
                 $base['errors'][] = 'Errors: '.$errorsAgg['error'];
             }
 
@@ -239,6 +258,12 @@ final class FleetAuditService
                     foreach ($supp['errors'] as $k => $cnt) {
                         $errorCounts[$k] = $cnt;
                     }
+                    if (array_key_exists('errors_available', $supp) && ! $supp['errors_available']) {
+                        $errorsAvailable = false;
+                    }
+                    foreach ($supp['error_api_errors'] ?? [] as $errApiErr) {
+                        $base['errors'][] = $errApiErr;
+                    }
                     if (! empty($supp['api_errors'])) {
                         $sourceCollectionFailed = true;
                         foreach ($supp['api_errors'] as $apiErr) {
@@ -260,6 +285,12 @@ final class FleetAuditService
                         if (! isset($errorCounts[$k])) {
                             $errorCounts[$k] = $cnt;
                         }
+                    }
+                    if (array_key_exists('errors_available', $suppIp) && ! $suppIp['errors_available']) {
+                        $errorsAvailable = false;
+                    }
+                    foreach ($suppIp['error_api_errors'] ?? [] as $errApiErr) {
+                        $base['errors'][] = $errApiErr;
                     }
                     if (! empty($suppIp['truncated'])) {
                         $inventoryTruncated = true;
@@ -295,14 +326,39 @@ final class FleetAuditService
         $totalMessages = 0;
         $totalErrors = 0;
 
+        // Identify locations routed to a regional (non-primary) Graylog server so those devices
+        // are shown as "Not checked (other Graylog server)" instead of falsely marked silent.
+        $regionalLocationMap = [];
+        if (class_exists(ServerRegistry::class)) {
+            foreach (ServerRegistry::profiles() as $prof) {
+                foreach ((array) ($prof['location_ids'] ?? []) as $locId) {
+                    $regionalLocationMap[(int) $locId] = true;
+                }
+            }
+        }
+
         // Global live (non-truncated) and cached (non-truncated) inventories show whether a suppressed alias has logs.
         // Restricted users in live mode only query authorized candidates, so suppressed aliases cannot be observed.
-        $canObserveSuppressedSources = ! $inventoryTruncated && ($inventoryMode === 'cached' || $canViewGlobal);
+        $canObserveSuppressedSources = ! $inventoryTruncated && ! $incompleteAudit && ($inventoryMode === 'cached' || $canViewGlobal);
 
         foreach ($devices as $device) {
             $id = (int) $device->device_id;
             $matchMeta = $bulkMatches[$id] ?? ['candidates' => [], 'suppressed_aliases' => [], 'method' => 'none', 'confidence' => 'none'];
             $candidates = $matchMeta['candidates'];
+            $devLocId = (int) ($device->location_id ?? 0);
+
+            if ($devLocId > 0 && isset($regionalLocationMap[$devLocId])) {
+                $unknownDevices[] = [
+                    'device' => $device,
+                    'candidates' => $candidates,
+                    'match_method' => $matchMeta['method'],
+                    'match_confidence' => $matchMeta['confidence'],
+                    'suppressed_aliases' => $matchMeta['suppressed_aliases'],
+                    'audit_state' => GraylogDataService::AUDIT_OTHER_SERVER,
+                    'audit_label' => 'Not checked (other Graylog server)',
+                ];
+                continue;
+            }
 
             $devMessages = 0;
             $devErrors = 0;
@@ -469,11 +525,13 @@ final class FleetAuditService
             $incompleteAudit => GraylogDataService::AUDIT_INCOMPLETE_RESULTS,
             default => 'ok',
         };
+        $base['errorsAvailable'] = $errorsAvailable;
         $base['inventoryMeta'] = [
             'mode' => $inventoryMode,
             'synced_at_iso' => $syncedAtIso,
             'age_seconds' => $ageSeconds,
             'truncated' => $inventoryTruncated,
+            'complete' => ! $incompleteAudit,
             'sources_indexed' => count($sourceCounts),
         ];
         $base['topDevices'] = $topDevices;
@@ -524,7 +582,7 @@ final class FleetAuditService
             return ['state' => GraylogDataService::AUDIT_GRAYLOG_UNAVAILABLE, 'label' => 'Graylog unavailable'];
         }
         if ($incompleteResults) {
-            return ['state' => GraylogDataService::AUDIT_INCOMPLETE_RESULTS, 'label' => 'Incomplete search results'];
+            return ['state' => GraylogDataService::AUDIT_INCOMPLETE_RESULTS, 'label' => 'Not checked'];
         }
         if ($suppressedAliases !== []) {
             return ['state' => GraylogDataService::AUDIT_MAPPING_AMBIGUOUS, 'label' => 'Ambiguous name: mapping needed'];
@@ -572,6 +630,8 @@ final class FleetAuditService
      *     sources: array<string, array{source: string, count: int}>,
      *     errors: array<string, int>,
      *     api_errors: array<int, string>,
+     *     error_api_errors: array<int, string>,
+     *     errors_available: bool,
      *     truncated: bool
      * }
      */
@@ -587,6 +647,8 @@ final class FleetAuditService
         $sources = [];
         $errors = [];
         $apiErrors = [];
+        $errorApiErrors = [];
+        $errorsAvailable = true;
         $truncated = false;
         $timerange = ['type' => 'relative', 'from' => $range];
 
@@ -615,11 +677,12 @@ final class FleetAuditService
 
             $errAgg = $api->aggregate('('.$clause.') AND level:<=3', $timerange, [$sourceField], ['count'], $streamsFilter, $limit);
             if (! empty($errAgg['error'])) {
-                $apiErrors[] = 'Batched errors: '.$errAgg['error'];
+                $errorApiErrors[] = 'Batched errors: '.$errAgg['error'];
+                $errorsAvailable = false;
             } else {
                 $errRows = $errAgg['rows'] ?? [];
                 if (count($errRows) >= $limit) {
-                    $truncated = true;
+                    $errorsAvailable = false;
                 }
                 foreach ($errRows as $row) {
                     $src = trim((string) ($row[$sourceField] ?? ''));
@@ -650,8 +713,14 @@ final class FleetAuditService
                 if (! empty($ipRes['truncated'])) {
                     $truncated = true;
                 }
+                if (array_key_exists('errors_available', $ipRes) && ! $ipRes['errors_available']) {
+                    $errorsAvailable = false;
+                }
                 foreach ($ipRes['api_errors'] as $err) {
                     $apiErrors[] = $err;
+                }
+                foreach ($ipRes['error_api_errors'] as $err) {
+                    $errorApiErrors[] = $err;
                 }
             }
         }
@@ -660,6 +729,8 @@ final class FleetAuditService
             'sources' => $sources,
             'errors' => $errors,
             'api_errors' => array_values(array_unique($apiErrors)),
+            'error_api_errors' => array_values(array_unique($errorApiErrors)),
+            'errors_available' => $errorsAvailable,
             'truncated' => $truncated,
         ];
     }
@@ -676,7 +747,8 @@ final class FleetAuditService
         ?string $storePath = null,
         ?string $baselinePath = null,
         ?int $now = null,
-        ?string $silenceStatePath = null
+        ?string $silenceStatePath = null,
+        bool $resetSilence = false
     ): array {
         $api = $this->api();
         if (! $api->isConfigured()) {
@@ -757,7 +829,10 @@ final class FleetAuditService
             }
         }
 
-        $sourceQueryFailed = ! empty($globalErrors['error']);
+        $errorsAvailable = empty($globalErrors['error']);
+        $sourceQueryFailed = false;
+        $batchTruncated = false;
+        $failedBatches = 0;
         if ($unmatchedCandidates !== []) {
             $batched = $this->aggregateCandidatesInBatches($unmatchedCandidates, $range, $sourceField, $streamsFilter, GraylogDataService::BATCH_CANDIDATE_CHUNK, $matchAny);
             foreach ($batched['sources'] as $k => $info) {
@@ -769,17 +844,42 @@ final class FleetAuditService
             foreach ($batched['api_errors'] as $err) {
                 $errors[] = $err;
                 $sourceQueryFailed = true;
+                $failedBatches++;
             }
+            foreach ($batched['error_api_errors'] ?? [] as $err) {
+                $errors[] = $err;
+            }
+            $errorsAvailable = $errorsAvailable && ($batched['errors_available'] ?? true);
             if (! empty($batched['truncated'])) {
                 $truncated = true;
+                $batchTruncated = true;
                 $sourceQueryFailed = true;
+                $failedBatches++;
                 $errors[] = 'One or more batched source aggregations hit their bucket limit and may be incomplete.';
             }
         }
 
-        $written = SourceInventoryStore::write($range, $sourceField, $sourceCounts, $errorCounts, $truncated, $storePath);
-        if (! $written) {
-            $errors[] = 'Failed to write source inventory file to '.($storePath ?? SourceInventoryStore::defaultPath());
+        $complete = ! $sourceQueryFailed && ! $batchTruncated;
+        $invMeta = [
+            'complete' => $complete,
+            'errors_available' => $errorsAvailable,
+            'failed_batches' => $failedBatches,
+            'url' => $api->baseUrl(),
+            'default_streams' => $streamsFilter,
+            'match_any_address' => $matchAny,
+        ];
+        $existingFreshComplete = ! $complete
+            ? SourceInventoryStore::read($range, SourceInventoryStore::DEFAULT_MAX_AGE_SECONDS, $storePath, array_merge($invMeta, ['require_complete' => true]))
+            : null;
+        if ($existingFreshComplete !== null) {
+            // Keep the last complete fresh inventory instead of overwriting it with an incomplete run.
+            $written = true;
+            $errors[] = 'Kept previous fresh complete source inventory because this sync run was incomplete.';
+        } else {
+            $written = SourceInventoryStore::write($range, $sourceField, $sourceCounts, $errorCounts, $truncated, $storePath, $invMeta);
+            if (! $written) {
+                $errors[] = 'Failed to write source inventory file to '.($storePath ?? SourceInventoryStore::defaultPath());
+            }
         }
 
         // Optional adaptive log-silence monitoring (reuses collected counts; never breaks inventory sync).
@@ -797,9 +897,20 @@ final class FleetAuditService
         ];
         if (class_exists(LogSilenceMonitor::class) && LogSilenceMonitor::isEnabled()) {
             $silenceSummary['enabled'] = true;
+            $savedSilence = ! $resetSilence ? LogSilenceMonitor::loadState($silenceStatePath) : [];
+            $savedRange = isset($savedSilence['range_seconds']) && is_numeric($savedSilence['range_seconds'])
+                ? (int) $savedSilence['range_seconds']
+                : null;
             if ($sourceQueryFailed) {
                 $silenceSummary['skipped'] = true;
                 $silenceSummary['warning'] = 'Skipped log silence check because one or more Graylog source queries failed in this run.';
+            } elseif (! $resetSilence && $savedRange !== null && $savedRange !== $range) {
+                $silenceSummary['skipped'] = true;
+                $silenceSummary['warning'] = sprintf(
+                    'Skipped log silence check because --range=%d differs from saved state range (%d). Pass --reset-silence to restart learning with the new range.',
+                    $range,
+                    $savedRange
+                );
             } else {
                 try {
                     $regionalProfiles = class_exists(ServerRegistry::class) ? ServerRegistry::profiles() : [];
@@ -902,6 +1013,8 @@ final class FleetAuditService
             'sources_indexed' => count($sourceCounts),
             'batched_candidates' => count($unmatchedCandidates),
             'truncated' => $truncated,
+            'complete' => $complete,
+            'failed_batches' => $failedBatches,
             'path' => $storePath ?? SourceInventoryStore::defaultPath(),
             'errors' => $errors,
             'silence' => $silenceSummary,

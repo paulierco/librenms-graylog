@@ -55,6 +55,9 @@
                 @csrf
                 <input type="file" name="csv_file" accept=".csv,text/csv" class="form-control input-sm" style="max-width: 155px; display: inline-block;" required>
                 <button type="submit" class="btn btn-default btn-sm">Import CSV</button>
+                <label style="font-size: 11px; font-weight: normal; display: block; margin-top: 2px;">
+                    <input type="checkbox" name="confirm_conflicts" value="1"> Confirm overriding conflicting names
+                </label>
             </form>
         </div>
     </div>
@@ -123,6 +126,23 @@
                 </tbody>
             </table>
         </div>
+        @if (($lastPage ?? 1) > 1)
+            <div class="panel-footer" style="display: flex; justify-content: space-between; align-items: center;">
+                <span class="text-muted" style="font-size: 12px;">Page {{ $page ?? 1 }} of {{ $lastPage }}</span>
+                <div class="btn-group btn-group-xs">
+                    @if (($page ?? 1) > 1)
+                        <a href="{{ route('graylog_plugin.identity', ['status' => $statusFilter, 'q' => $search, 'page' => ($page ?? 1) - 1]) }}" class="btn btn-default">&larr; Prev</a>
+                    @else
+                        <span class="btn btn-default disabled">&larr; Prev</span>
+                    @endif
+                    @if (($page ?? 1) < $lastPage)
+                        <a href="{{ route('graylog_plugin.identity', ['status' => $statusFilter, 'q' => $search, 'page' => ($page ?? 1) + 1]) }}" class="btn btn-default">Next &rarr;</a>
+                    @else
+                        <span class="btn btn-default disabled">Next &rarr;</span>
+                    @endif
+                </div>
+            </div>
+        @endif
     </div>
 </div>
 
@@ -139,27 +159,58 @@
         fb.textContent = msg;
     }
 
+    function parseJsonOrAuthError(r) {
+        if (r.status === 401 || r.status === 419) {
+            throw new Error('Please log in again (your session expired).');
+        }
+        var ct = String(r.headers.get('content-type') || '').toLowerCase();
+        var respUrl = String(r.url || '');
+        if (r.redirected && /\/login\b/i.test(respUrl)) {
+            throw new Error('Please log in again (your session expired).');
+        }
+        if (!ct.includes('application/json')) {
+            if (/\/login\b/i.test(respUrl)) {
+                throw new Error('Please log in again (your session expired).');
+            }
+            throw new Error('The server returned an error (HTTP ' + r.status + ').');
+        }
+        return r.json();
+    }
+
+    function saveMapping(id, val, confirmConflict, btn) {
+        btn.disabled = true;
+        var body = new URLSearchParams();
+        body.append('_token', csrf);
+        body.append('device_id', id);
+        body.append('sources', val);
+        if (confirmConflict) body.append('confirm_conflict', '1');
+
+        fetch(saveUrl, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString()
+        })
+        .then(function (r) { return parseJsonOrAuthError(r).then(function (d) { return { status: r.status, data: d }; }); })
+        .then(function (res) {
+            if (res.status === 409 && res.data && res.data.conflict && !confirmConflict) {
+                if (window.confirm(res.data.error + '\n\nContinue and save anyway?')) {
+                    saveMapping(id, val, true, btn);
+                    return;
+                }
+                showFb(false, res.data.error);
+                return;
+            }
+            showFb(!!res.data.ok, res.data.ok ? ('Saved mapping for device #' + id + '.') : (res.data.error || 'Failed to save mapping.'));
+        })
+        .catch(function (e) { showFb(false, e.message); })
+        .finally(function () { btn.disabled = false; });
+    }
+
     document.querySelectorAll('.gl-id-save').forEach(function (btn) {
         btn.addEventListener('click', function () {
             var id = btn.getAttribute('data-device-id');
             var inp = document.querySelector('.gl-id-input[data-device-id="' + id + '"]');
-            btn.disabled = true;
-            var body = new URLSearchParams();
-            body.append('_token', csrf);
-            body.append('device_id', id);
-            body.append('sources', inp ? inp.value.trim() : '');
-
-            fetch(saveUrl, {
-                method: 'POST',
-                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: body.toString()
-            })
-            .then(function (r) { return r.json(); })
-            .then(function (d) {
-                showFb(!!d.ok, d.ok ? ('Saved mapping for device #' + id + '.') : 'Failed to save mapping.');
-            })
-            .catch(function (e) { showFb(false, e.message); })
-            .finally(function () { btn.disabled = false; });
+            saveMapping(id, inp ? inp.value.trim() : '', false, btn);
         });
     });
 
@@ -180,7 +231,7 @@
                 headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: body.toString()
             })
-            .then(function (r) { return r.json(); })
+            .then(parseJsonOrAuthError)
             .then(function (d) {
                 var countText = (typeof d.count === 'number') ? Number(d.count).toLocaleString() : 'an unknown number of';
                 showFb(!!d.ok, d.ok ? ('Graylog matched ' + countText + ' message(s) in the last 1h for: ' + val) : (d.error || 'Test failed.'));

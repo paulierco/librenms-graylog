@@ -166,7 +166,7 @@ final class PatternAnalyzer
 
             // Surface anomalies that are: new patterns, >=100% spike over baseline, multi-device errors/warnings, or high-frequency recurring errors.
             $isSpike = $changePct !== null && $changePct >= 100 && $g['count'] >= 3;
-            $isMultiDevice = $affected >= 2;
+            $isMultiDevice = $affected >= 2 && $g['severity'] !== null && $g['severity'] <= 4;
             $isNotableNew = $isNew && ($g['count'] >= 2 || ($g['severity'] !== null && $g['severity'] <= 4));
             $isRecurringError = ! $hasBaseline && $g['count'] >= 3 && ($g['severity'] !== null && $g['severity'] <= 4);
 

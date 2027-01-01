@@ -119,7 +119,17 @@ final class EventNormalizer
             return 'security.loop.detected';
         }
 
-        if (preg_match('/\b(bgp\b.*(down|reset|idle|disconnected|notification|hold\s+timer)|BGP-\d-ADJCHANGE.*\bDown\b)/i', $msg) === 1) {
+        // BGP: decide by final state transition first ("from X to Y", "old state X ... new state Y", "X -> Y").
+        // A two-state transition counts as down only when old state was Established (to non-Established) or new state is down.
+        $bgpDownTransition = preg_match('/\bbgp\b.*\b(?:from\s+established\s+to\s+(?:idle|down|active|connect|opensent|openconfirm)|old\s+state\s+established\b.*\bnew\s+state\s+(?:idle|down|active|connect|opensent|openconfirm)|established\s*->\s*(?:idle|down|active|connect|opensent|openconfirm)|(?:from\s+\S+\s+to|old\s+state\s+\S+\b.*\bnew\s+state|\S+\s*->)\s*down)\b/i', $msg) === 1;
+        $bgpAnyTransition = preg_match('/\bbgp\b.*\b(?:from\s+\S+\s+to|old\s+state\s+\S+\b.*\bnew\s+state|\S+\s*->)\s*\S+\b/i', $msg) === 1;
+        if ($bgpDownTransition) {
+            return 'routing.bgp.down';
+        }
+        if (! $bgpAnyTransition
+            && (preg_match('/\bbgp\b.*\b(?:from\s+\S+\s+to\s+established|new\s+state\s+established|->\s*established|\bestablished\b)/i', $msg) !== 1
+                || preg_match('/\bbgp\b.*\blast\s+state\s+established\b/i', $msg) === 1)
+            && preg_match('/\b(bgp\b.*(down|reset|notification|hold\s+timer|peer\s+disconnected)|bgp\b.*\bstate\b.*\bidle\b|BGP-\d-ADJCHANGE.*\bDown\b)/i', $msg) === 1) {
             return 'routing.bgp.down';
         }
 
@@ -127,8 +137,20 @@ final class EventNormalizer
             return 'routing.ospf.down';
         }
 
-        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(down|failed|deleted|peer[-_\s]?dead|expired|error)\b/i', $msg) === 1) {
+        // VPN/IPsec/IKE/tunnel: decide by final state transition ("from X to Y", "old state X ... new state Y", "X -> Y")
+        // or explicit outage phrases; do not treat "SA deleted" as down when the tunnel is up/established.
+        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:from\s+\S+\s+to|old\s+state\s+\S+\b.*\bnew\s+state|\S+\s*->)\s*down\b/i', $msg) === 1) {
             return 'vpn.tunnel.down';
+        }
+        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:from\s+\S+\s+to|old\s+state\s+\S+\b.*\bnew\s+state|\S+\s*->)\s*(?:up|established)\b/i', $msg) !== 1) {
+            if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:is\s+down|went\s+down|negotiation\s+failed|failed\s+to|could\s+not\s+set\s+up)\b/i', $msg) === 1) {
+                return 'vpn.tunnel.down';
+            }
+            if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(down|failed|deleted|peer[-_\s]?dead|expired|error)\b/i', $msg) === 1
+                && preg_match('/\b(?:no\s+error|without\s+error|0\s+errors?)\b/i', $msg) !== 1
+                && preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:up|established)\b/i', $msg) !== 1) {
+                return 'vpn.tunnel.down';
+            }
         }
 
         if (preg_match('/\b(power\s+supply|psu|fan\s+tray|fan\s+\d+|overtemp|thermal)\b.*\b(fail|failed|fault|down|removed|critical|alarm)\b/i', $msg) === 1) {
@@ -143,7 +165,7 @@ final class EventNormalizer
             return 'system.config.changed';
         }
 
-        if (preg_match('/\b(authentication\s+failed|auth\s+failed|login\s+failed|failed\s+password|invalid\s+user|access[\s_-]?reject|radius.*timeout|tacacs.*fail|dot1x.*fail|802\.1x.*fail)\b/i', $msg) === 1) {
+        if (preg_match('/\b(authentication\s+failed|auth\s+failed|login\s+fail(?:ed|ure)|failed\s+password|invalid\s+user|access[\s_-]?reject|radius.*timeout|tacacs.*fail|dot1x.*fail|802\.1x.*fail)\b/i', $msg) === 1) {
             return 'security.auth.failure';
         }
 
@@ -173,8 +195,9 @@ final class EventNormalizer
             }
         }
 
-        // Cisco IOS / IOS-XE / NX-OS / Arista EOS long & short names
-        if (preg_match('/\b((?:Ten|TwentyFive|Forty|Hundred)?GigabitEthernet|FastEthernet|Ethernet|Port-channel|Loopback|Vlan|Gi|Te|Fa|Eth|Po|Twe|Hu)\s*(\d+(?:\/\d+){1,3}(?:\.\d+)?)\b/i', $message, $m) === 1) {
+        // Cisco IOS / IOS-XE / IOS-XR / NX-OS / Arista EOS long & short names
+        // (covers TenGigE0/0/0/1, TwentyFiveGigE1/0/5, HundredGigE1/0/49, Ethernet1, Port-channel10, Vlan100)
+        if (preg_match('/\b((?:Ten|TwentyFive|Forty|Hundred)?GigabitEthernet|(?:Ten|TwentyFive|Forty|Hundred)?GigE|FastEthernet|Ethernet|Port-channel|Loopback|Vlan|Gi|Te|Fa|Eth|Po|Twe|Hu)\s*(\d+(?:\/\d+){0,3}(?:\.\d+)?)\b/i', $message, $m) === 1) {
             return $m[1].$m[2];
         }
 
@@ -183,16 +206,24 @@ final class EventNormalizer
             return $m[1];
         }
 
+        // MikroTik RouterOS ether5, sfp-sfpplus1, bridge1, wlan1
+        if (preg_match('/\b(ether\d+|sfp(?:-sfpplus)?\d+|bridge\d+|wlan\d+|bonding\d+)\b/i', $message, $m) === 1) {
+            return strtolower($m[1]);
+        }
+
         // Fortinet port12, wan1, lan1, internal1
         if (preg_match('/\b(port\d+|wan\d+|lan\d+|dmz\d*|internal\d*)\b/i', $message, $m) === 1) {
             return strtolower($m[1]);
         }
 
-        // Alcatel-Lucent OmniSwitch / Aruba CX chassis/slot/port: "port 1/1/48", "interface 2/1/23", "1/1/24"
+        // Alcatel-Lucent OmniSwitch / Aruba CX chassis/slot/port: "port 1/1/48", "interface 2/1/23", AOS6 "port 1/24", "1/1/24"
         if (preg_match('/\b(?:port|interface|intf|ni)\s+(\d+\/\d+\/\d+)\b/i', $message, $m) === 1) {
             return $m[1];
         }
-        if (preg_match('/\b(\d+\/\d+\/\d+)\b/', $message, $m) === 1) {
+        if (preg_match('/\b(?:port|interface|intf)\s+(\d+\/\d+)\b/i', $message, $m) === 1) {
+            return $m[1];
+        }
+        if (preg_match('/\b(\d{1,2}\/\d{1,2}\/\d{1,3})\b/', $message, $m) === 1) {
             return $m[1];
         }
 
@@ -283,19 +314,25 @@ final class EventNormalizer
      * Return a concise vendor-specific syslog onboarding/remediation snippet
      * for silent LibreNMS devices.
      */
-    public static function syslogRemediationHint(?string $os): string
+    public static function syslogRemediationHint(?string $os, ?string $syslogHost = null, ?int $syslogPort = null): string
     {
         $osLower = strtolower(trim((string) $os));
+        $host = trim((string) ($syslogHost ?? (class_exists(SettingsStore::class) ? SettingsStore::cfg('graylog_plugin.syslog_host', '') : '')));
+        if ($host === '') {
+            $host = '<GRAYLOG_IP>';
+        }
+        $port = $syslogPort ?? (class_exists(SettingsStore::class) ? (int) SettingsStore::cfg('graylog_plugin.syslog_port', 514) : 514);
+        $port = max(1, min(65535, $port));
 
         return match (true) {
-            in_array($osLower, ['aos', 'aos6', 'aos7', 'aos8'], true) => 'swlog output socket <GRAYLOG_IP> 514 && swlog advanced enable && write memory',
-            in_array($osLower, ['ios', 'iosxe', 'iosxr', 'nxos'], true) => 'logging host <GRAYLOG_IP> transport udp port 514 && logging trap informational',
-            in_array($osLower, ['fortigate', 'fortios'], true) => 'config log syslogd setting -> set status enable; set server <GRAYLOG_IP>; end',
-            in_array($osLower, ['junos'], true) => 'set system syslog host <GRAYLOG_IP> any info',
-            in_array($osLower, ['arubaos-cx', 'arubaos', 'procurve'], true) => 'logging <GRAYLOG_IP> udp 514',
-            in_array($osLower, ['routeros'], true) => '/system logging action add name=graylog target=remote remote=<GRAYLOG_IP>',
-            in_array($osLower, ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'rocky', 'proxmox'], true) => 'echo "*.* @<GRAYLOG_IP>:514" > /etc/rsyslog.d/90-graylog.conf && systemctl restart rsyslog',
-            default => 'Configure UDP/TCP 514 syslog forwarding to <GRAYLOG_IP> and verify source hostname/IP matches LibreNMS.',
+            in_array($osLower, ['aos', 'aos6', 'aos7', 'aos8'], true) => "swlog output socket {$host} {$port} && swlog advanced enable && write memory",
+            in_array($osLower, ['ios', 'iosxe', 'iosxr', 'nxos'], true) => "logging host {$host} transport udp port {$port} && logging trap informational",
+            in_array($osLower, ['fortigate', 'fortios'], true) => "config log syslogd setting -> set status enable; set server {$host}; set port {$port}; end",
+            in_array($osLower, ['junos'], true) => "set system syslog host {$host} any info",
+            in_array($osLower, ['arubaos-cx', 'arubaos', 'procurve'], true) => "logging {$host} udp {$port}",
+            in_array($osLower, ['routeros'], true) => "/system logging action add name=graylog target=remote remote={$host} remote-port={$port}",
+            in_array($osLower, ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'rocky', 'proxmox'], true) => "echo \"*.* @{$host}:{$port}\" > /etc/rsyslog.d/90-graylog.conf && systemctl restart rsyslog",
+            default => "Configure UDP/TCP {$port} syslog forwarding to {$host} and verify source hostname/IP matches LibreNMS.",
         };
     }
 

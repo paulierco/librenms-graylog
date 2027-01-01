@@ -435,6 +435,7 @@ final class LogSilenceMonitor
             'state' => [
                 'version' => self::STATE_VERSION,
                 'config_fingerprint' => $configFp,
+                'range_seconds' => $rangeSeconds,
                 'last_sync_at' => $now,
                 'flood_active' => $nextFloodActive,
                 'flood_pending' => $nextFloodPending,

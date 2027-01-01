@@ -52,6 +52,7 @@
         limit: parseInt(root.getAttribute('data-default-limit') || '50', 10),
         page: 1,
         q: root.getAttribute('data-initial-q') || '',
+        extraTerms: [],
         portId: root.getAttribute('data-initial-port') || '',
         stream: root.getAttribute('data-initial-stream') || '',
         level: root.getAttribute('data-initial-level') || '',
@@ -245,8 +246,39 @@
         }
     }
 
+    function setBaseQuery(q) {
+        var clean = String(q == null ? '' : q).trim();
+        state.extraTerms = [];
+        state.q = clean;
+        queryInput._baseQuery = clean;
+        queryInput.value = clean;
+    }
+
+    function composeFlatQuery(baseQuery, extraTerms) {
+        var parts = [];
+        var base = String(baseQuery == null ? '' : baseQuery).trim();
+        if (base !== '') parts.push('(' + base + ')');
+        (extraTerms || []).forEach(function (t) {
+            var clean = String(t == null ? '' : t).trim();
+            if (clean !== '') parts.push(clean);
+        });
+        return parts.join(' AND ');
+    }
+
     function appendQueryTerm(term) {
-        state.q = state.q ? ('(' + state.q + ') AND ' + term) : term;
+        var clean = String(term == null ? '' : term).trim();
+        if (!clean) return;
+        if (!Array.isArray(state.extraTerms)) state.extraTerms = [];
+        var curVal = String(queryInput.value == null ? '' : queryInput.value).trim();
+        var composed = composeFlatQuery(queryInput._baseQuery != null ? queryInput._baseQuery : state.q, state.extraTerms);
+        if (curVal !== composed) {
+            state.extraTerms = [];
+            queryInput._baseQuery = curVal;
+        }
+        if (state.extraTerms.indexOf(clean) === -1) {
+            state.extraTerms.push(clean);
+        }
+        state.q = composeFlatQuery(queryInput._baseQuery != null ? queryInput._baseQuery : state.q, state.extraTerms);
         queryInput.value = state.q;
         state.page = 1;
         loadLogs();
@@ -568,16 +600,43 @@
         });
     }
 
+    function parseJsonOrAuthError(r) {
+        if (r.status === 401 || r.status === 419) {
+            throw new Error('Please log in again (your session expired).');
+        }
+        var ct = String(r.headers.get('content-type') || '').toLowerCase();
+        var respUrl = String(r.url || '');
+        if (r.redirected && /\/login\b/i.test(respUrl)) {
+            throw new Error('Please log in again (your session expired).');
+        }
+        if (!ct.includes('application/json')) {
+            if (/\/login\b/i.test(respUrl)) {
+                throw new Error('Please log in again (your session expired).');
+            }
+            throw new Error('The server returned an error (HTTP ' + r.status + ').');
+        }
+        return r.json();
+    }
+
     function loadTimeline() {
         if (!tlBody || !timelineUrl) return;
         tlBody.innerHTML = '<div class="text-muted text-center" style="padding: 16px;">Loading correlated incident timeline…</div>';
-        fetch(timelineUrl + '?range=' + encodeURIComponent(String(state.range)), { headers: { 'Accept': 'application/json' } })
-            .then(function (r) { return r.json(); })
+        var tp = new URLSearchParams();
+        if (state.from && state.to) {
+            tp.set('from', state.from);
+            tp.set('to', state.to);
+        } else {
+            tp.set('range', String(state.range));
+        }
+        fetch(timelineUrl + '?' + tp.toString(), { headers: { 'Accept': 'application/json' } })
+            .then(parseJsonOrAuthError)
             .then(function (d) {
                 var evs = d.events || [];
                 var c = d.counts || {};
                 if (tlCounts) {
-                    tlCounts.textContent = 'Graylog: ' + (c.graylog || 0) + ' · Alerts: ' + (c.alert || 0) + ' · Eventlog: ' + (c.eventlog || 0);
+                    tlCounts.textContent = 'Graylog: ' + (c.graylog || 0)
+                        + (d.graylog_truncated ? ' (showing the latest 100 messages)' : '')
+                        + ' · Alerts: ' + (c.alert || 0) + ' · Eventlog: ' + (c.eventlog || 0);
                 }
                 if (!evs.length) {
                     tlBody.innerHTML = '<div class="text-muted text-center" style="padding: 16px;">No correlated incidents, alerts, or notable logs in this window.</div>';
@@ -656,7 +715,7 @@
         if (activeController) fetchOpts.signal = activeController.signal;
 
         fetch(searchUrl + '?' + buildParams().toString(), fetchOpts)
-            .then(function (r) { return r.json(); })
+            .then(parseJsonOrAuthError)
             .then(function (data) {
                 if (!data.ok && data.error) {
                     errBox.style.display = 'block';
@@ -692,10 +751,14 @@
                 var totalLabel = hasExactTotal
                     ? Number(data.total).toLocaleString()
                     : (state.lastRows.length >= state.limit ? state.limit + ' or more' : state.lastRows.length + ' or more');
+                var offset = (state.page - 1) * state.limit;
+                var atHardLimit = (offset + state.limit) >= 10000;
+                var atEnd = hasExactTotal ? (offset + state.lastRows.length >= data.total) : (state.lastRows.length < state.limit);
                 summaryEl.textContent = '(' + state.lastRows.length + ' shown / ' + totalLabel + ' in window)';
-                pageInfoEl.textContent = 'Page ' + state.page + ' — showing ' + state.lastRows.length + ' of ' + totalLabel;
+                pageInfoEl.textContent = 'Page ' + state.page + ' — showing ' + state.lastRows.length + ' of ' + totalLabel
+                    + (atHardLimit ? ' · Narrow the search to see older logs' : '');
                 prevBtn.disabled = state.page <= 1;
-                nextBtn.disabled = state.lastRows.length < state.limit;
+                nextBtn.disabled = atEnd || atHardLimit;
                 if (data.deep_link && deepLink) {
                     deepLink.href = data.deep_link;
                     deepLink.style.display = '';
@@ -714,7 +777,7 @@
 
     document.getElementById('gl-search-form').addEventListener('submit', function (e) {
         e.preventDefault();
-        state.q = queryInput.value.trim();
+        setBaseQuery(queryInput.value);
         state.stream = streamSelect ? streamSelect.value : '';
         state.level = levelSelect ? levelSelect.value : '';
         state.limit = limitSelect ? (parseInt(limitSelect.value, 10) || 50) : 50;
@@ -723,12 +786,11 @@
     });
 
     document.getElementById('gl-clear-btn').addEventListener('click', function () {
-        state.q = '';
+        setBaseQuery('');
         state.portId = '';
         state.level = '';
         state.stream = '';
         state.page = 1;
-        queryInput.value = '';
         if (portSelect) portSelect.value = '';
         if (levelSelect) levelSelect.value = '';
         if (streamSelect) streamSelect.value = '';
@@ -737,6 +799,27 @@
         });
         loadLogs();
     });
+
+    var portSearchEl = document.getElementById('gl-port-search');
+    if (portSearchEl && portSelect) {
+        var allPortOpts = Array.prototype.slice.call(portSelect.options).map(function (o) {
+            return { value: o.value, text: o.text };
+        });
+        portSearchEl.addEventListener('input', function () {
+            var needle = portSearchEl.value.trim().toLowerCase();
+            var curVal = portSelect.value;
+            portSelect.innerHTML = '';
+            allPortOpts.forEach(function (opt) {
+                if (opt.value === '' || opt.value === curVal || needle === '' || opt.text.toLowerCase().indexOf(needle) !== -1) {
+                    var el = document.createElement('option');
+                    el.value = opt.value;
+                    el.text = opt.text;
+                    if (opt.value === curVal) el.selected = true;
+                    portSelect.appendChild(el);
+                }
+            });
+        });
+    }
 
     [portSelect, streamSelect, levelSelect, limitSelect].forEach(function (el) {
         if (!el) return;
@@ -772,6 +855,14 @@
     var absBarEl = document.getElementById('gl-abs-bar');
     var absFromEl = document.getElementById('gl-abs-from');
     var absToEl = document.getElementById('gl-abs-to');
+    function toDatetimeLocalUtc(iso) {
+        if (!iso) return '';
+        var m = String(iso).match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+        return m ? m[1] : '';
+    }
+    if (absFromEl && state.from) absFromEl.value = toDatetimeLocalUtc(state.from);
+    if (absToEl && state.to) absToEl.value = toDatetimeLocalUtc(state.to);
+    setBaseQuery(state.q);
     if (absToggle && absBarEl) {
         absToggle.addEventListener('click', function () {
             absBarEl.style.display = absBarEl.style.display === 'none' ? 'flex' : 'none';
@@ -841,10 +932,9 @@
             go.className = 'gl-sub-chip-btn';
             go.textContent = bm.name;
             go.addEventListener('click', function () {
-                state.q = bm.q || '';
+                setBaseQuery(bm.q || '');
                 state.level = bm.level || '';
                 state.stream = bm.stream || '';
-                queryInput.value = state.q;
                 if (levelSelect) levelSelect.value = state.level;
                 if (streamSelect) streamSelect.value = state.stream;
                 state.page = 1;
@@ -894,9 +984,8 @@
         pill.addEventListener('click', function () {
             document.querySelectorAll('#gl-quick-pills .gl-pill').forEach(function (p) { p.classList.remove('active'); });
             pill.classList.add('active');
-            state.q = pill.getAttribute('data-qf-query') || '';
+            setBaseQuery(pill.getAttribute('data-qf-query') || '');
             state.level = pill.getAttribute('data-qf-level') || '';
-            queryInput.value = state.q;
             if (levelSelect) levelSelect.value = state.level;
             state.page = 1;
             loadLogs();
@@ -919,7 +1008,12 @@
         aiOut.innerHTML = '<div class="text-muted">Analyzing bounded, redacted evidence…</div>';
         var body = new URLSearchParams();
         body.append('_token', csrf);
-        body.append('range', String(state.range));
+        if (state.from && state.to) {
+            body.append('from', state.from);
+            body.append('to', state.to);
+        } else {
+            body.append('range', String(state.range));
+        }
         if (aiQ && aiQ.value.trim()) body.append('question', aiQ.value.trim());
 
         fetch(investigateUrl, {
@@ -927,10 +1021,10 @@
             headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
             body: body.toString()
         })
-        .then(function (r) { return r.json(); })
+        .then(parseJsonOrAuthError)
         .then(function (d) {
             if (aiModeBadge) aiModeBadge.textContent = d.mode === 'local_llm' ? 'Local LLM' : 'Deterministic';
-            if (aiConfBadge) aiConfBadge.textContent = 'Confidence: ' + (d.confidence || 'medium');
+            if (aiConfBadge) { aiConfBadge.textContent = d.confidence ? ('Confidence: ' + d.confidence) : ''; aiConfBadge.style.display = d.confidence ? '' : 'none'; }
             var parts = [];
             parts.push('<div style="margin-bottom:8px;"><strong>Likely cause:</strong> ' + esc(d.likely_cause || '') + '</div>');
             if (d.evidence && d.evidence.length) {

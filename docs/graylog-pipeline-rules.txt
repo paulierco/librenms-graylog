@@ -12,50 +12,73 @@ end
 
 rule "librenms_normalize_loop_detected"
 when
-  regex("(?i)\\b(loop\\s+detected|loopback[-_\\s]?detect|loop[-_\\s]?guard|bpdu[\\s_-]?guard|root[-_\\s]?guard|stp\\s+topology\\s+change)\\b", to_string($message.message)).matches
+  regex("(?i)\\b(loop\\s+detected|loopback[-_\\s]?detect|loop[-_\\s]?guard|bpdu[\\s_-]?guard|root[-_\\s]?guard|stp\\s+topology\\s+change|topology\\s+change\\s+detected)\\b", to_string($message.message)).matches
 then
   set_field("network_event", "security.loop.detected");
 end
 
 rule "librenms_normalize_bgp_down"
 when
-  regex("(?i)\\b(bgp\\b.*(down|reset|idle|disconnected|notification)|BGP-\\d-ADJCHANGE.*\\bDown\\b)", to_string($message.message)).matches
+  to_bool(regex("(?i)\\bbgp\\b.*\\b(?:from\\s+established\\s+to\\s+(?:idle|down|active|connect|opensent|openconfirm)|old\\s+state\\s+established\\b.*\\bnew\\s+state\\s+(?:idle|down|active|connect|opensent|openconfirm)|established\\s*->\\s*(?:idle|down|active|connect|opensent|openconfirm)|(?:from\\s+\\S+\\s+to|old\\s+state\\s+\\S+\\b.*\\bnew\\s+state|\\S+\\s*->)\\s*down)\\b", to_string($message.message)).matches) ||
+  (!to_bool(regex("(?i)\\bbgp\\b.*\\b(?:from\\s+\\S+\\s+to|old\\s+state\\s+\\S+\\b.*\\bnew\\s+state|\\S+\\s*->)\\s*\\S+\\b", to_string($message.message)).matches) &&
+   (!to_bool(regex("(?i)\\bbgp\\b.*\\b(?:from\\s+\\S+\\s+to\\s+established|new\\s+state\\s+established|->\\s*established|\\bestablished\\b)", to_string($message.message)).matches) ||
+    to_bool(regex("(?i)\\bbgp\\b.*\\blast\\s+state\\s+established\\b", to_string($message.message)).matches)) &&
+   to_bool(regex("(?i)\\b(bgp\\b.*(down|reset|notification|hold\\s+timer|peer\\s+disconnected)|bgp\\b.*\\bstate\\b.*\\bidle\\b|BGP-\\d-ADJCHANGE.*\\bDown\\b)", to_string($message.message)).matches))
 then
   set_field("network_event", "routing.bgp.down");
 end
 
 rule "librenms_normalize_ospf_down"
 when
-  regex("(?i)\\b(ospf\\b.*(down|full\\s+to|adjacency\\s+lost|neighbor\\s+down)|OSPF-\\d-ADJCHG.*\\bDown\\b)", to_string($message.message)).matches
+  regex("(?i)\\b(ospf\\b.*(down|full\\s+to|adjacency\\s+lost|neighbor\\s+down|dead\\s+timer)|OSPF-\\d-ADJCHG.*\\bDown\\b)", to_string($message.message)).matches
 then
   set_field("network_event", "routing.ospf.down");
 end
 
 rule "librenms_normalize_vpn_down"
 when
-  regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(down|failed|deleted|peer[-_\\s]?dead)\\b", to_string($message.message)).matches
+  to_bool(regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:from\\s+\\S+\\s+to|old\\s+state\\s+\\S+\\b.*\\bnew\\s+state|\\S+\\s*->)\\s*down\\b", to_string($message.message)).matches) ||
+  (!to_bool(regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:from\\s+\\S+\\s+to|old\\s+state\\s+\\S+\\b.*\\bnew\\s+state|\\S+\\s*->)\\s*(?:up|established)\\b", to_string($message.message)).matches) &&
+   (to_bool(regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:is\\s+down|went\\s+down|negotiation\\s+failed|failed\\s+to|could\\s+not\\s+set\\s+up)\\b", to_string($message.message)).matches) ||
+    (to_bool(regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(down|failed|deleted|peer[-_\\s]?dead|expired|error)\\b", to_string($message.message)).matches) &&
+     !to_bool(regex("(?i)\\b(?:no\\s+error|without\\s+error|0\\s+errors?)\\b", to_string($message.message)).matches) &&
+     !to_bool(regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:up|established)\\b", to_string($message.message)).matches))))
 then
   set_field("network_event", "vpn.tunnel.down");
 end
 
 rule "librenms_normalize_power_failure"
 when
-  regex("(?i)\\b(power\\s+supply|psu|fan\\s+tray|overtemp|thermal)\\b.*\\b(fail|failed|fault|down|removed|critical)\\b", to_string($message.message)).matches
+  regex("(?i)\\b(power\\s+supply|psu|fan\\s+tray|fan\\s+\\d+|overtemp|thermal)\\b.*\\b(fail|failed|fault|down|removed|critical|alarm)\\b", to_string($message.message)).matches
 then
   set_field("network_event", "system.power.failure");
 end
 
+rule "librenms_normalize_stack_member_lost"
+when
+  regex("(?i)\\b(stackmgr|stack\\s+member|virtual[-_\\s]?chassis|stack\\s+link|chassis\\s+\\d+)\\b.*\\b(down|lost|removed|failed|disconnected)\\b", to_string($message.message)).matches
+then
+  set_field("network_event", "system.stack.member.lost");
+end
+
 rule "librenms_normalize_config_changed"
 when
-  regex("(?i)(SYS-5-CONFIG_I|UI_COMMIT|configuration\\s+changed|config\\s+changed|configured\\s+from|write\\s+memory)", to_string($message.message)).matches
+  regex("(?i)(SYS-5-CONFIG_I|UI_COMMIT|configuration\\s+changed|config\\s+changed|configured\\s+from|write\\s+memory|running-config\\s+saved)", to_string($message.message)).matches
 then
   set_field("network_event", "system.config.changed");
+end
+
+rule "librenms_normalize_auth_failure"
+when
+  regex("(?i)\\b(authentication\\s+failed|auth\\s+failed|login\\s+fail(?:ed|ure)|failed\\s+password|invalid\\s+user|access[\\s_-]?reject|radius.*timeout|tacacs.*fail|dot1x.*fail|802\\.1x.*fail)\\b", to_string($message.message)).matches
+then
+  set_field("network_event", "security.auth.failure");
 end
 
 rule "librenms_normalize_interface_down"
 when
   !has_field("network_event") &&
-  regex("(?i)\\b(changed\\s+state\\s+to\\s+down|link[\\s_-]?down|SNMP_TRAP_LINK_DOWN|operational\\s+status\\s+down)\\b", to_string($message.message)).matches
+  to_bool(regex("(?i)\\b(changed\\s+state\\s+to\\s+down|link[\\s_-]?down|port\\s+[\\w\\/-]+\\s+(?:is\\s+)?down|operational\\s+status\\s+down|interface\\s+[\\w\\/-]+\\s+(?:lost\\s+connectivity|went\\s+down|is\\s+down)|SNMP_TRAP_LINK_DOWN)\\b", to_string($message.message)).matches)
 then
   set_field("network_event", "interface.down");
 end
@@ -63,7 +86,7 @@ end
 rule "librenms_normalize_interface_up"
 when
   !has_field("network_event") &&
-  regex("(?i)\\b(changed\\s+state\\s+to\\s+up|link[\\s_-]?up|SNMP_TRAP_LINK_UP|operational\\s+status\\s+up)\\b", to_string($message.message)).matches
+  to_bool(regex("(?i)\\b(changed\\s+state\\s+to\\s+up|link[\\s_-]?up|port\\s+[\\w\\/-]+\\s+(?:is\\s+)?up|operational\\s+status\\s+up|interface\\s+[\\w\\/-]+\\s+(?:came\\s+up|is\\s+up)|SNMP_TRAP_LINK_UP)\\b", to_string($message.message)).matches)
 then
   set_field("network_event", "interface.up");
 end

@@ -62,6 +62,7 @@
                     <div class="gl-more-grid">
                         <div>
                             <label for="gl-port" style="font-size: 11px; margin-bottom: 2px;">Port</label>
+                            <input type="search" id="gl-port-search" class="form-control input-sm" placeholder="Filter ports…" style="margin-bottom: 4px;" aria-label="Filter port list">
                             <select id="gl-port" class="form-control input-sm" title="Filter logs to a specific LibreNMS port">
                                 <option value="">All Ports ({{ count($devicePorts ?? []) }})</option>
                                 @foreach (($devicePorts ?? []) as $dp)

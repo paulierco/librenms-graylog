@@ -68,6 +68,10 @@ return [
     // Optional JSON array of regional Graylog server profiles
     'servers' => (string) env('GRAYLOG_PLUGIN_SERVERS', ''),
 
+    // Optional syslog target host/port shown in remediation hints for silent devices
+    'syslog_host' => (string) env('GRAYLOG_PLUGIN_SYSLOG_HOST', ''),
+    'syslog_port' => (int) env('GRAYLOG_PLUGIN_SYSLOG_PORT', 514),
+
     // Log-silence monitoring during graylog:sync-inventory (off by default)
     'silence_events' => filter_var(env('GRAYLOG_PLUGIN_SILENCE_EVENTS', false), FILTER_VALIDATE_BOOL),
     'silence_min_hours' => (int) env('GRAYLOG_PLUGIN_SILENCE_MIN_HOURS', 2),
