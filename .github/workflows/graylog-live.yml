@@ -1,6 +1,11 @@
 name: Graylog 7 Live Contract
 
 on:
+  pull_request:
+    paths:
+      - 'src/Services/GraylogClient.php'
+      - 'tests/graylog-live-contract.php'
+      - '.github/workflows/graylog-live.yml'
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:

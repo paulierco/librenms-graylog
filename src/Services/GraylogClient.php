@@ -402,12 +402,16 @@ final class GraylogClient
         return ['count' => $total, 'error' => null];
     }
 
+    public const NO_PERMISSION_MESSAGE = 'Not available: this Graylog user has no permission';
+
     /**
      * Collect Graylog 7 infrastructure health metrics (nodes, throughput, journal,
      * buffers via metrics API, OpenSearch/Elasticsearch cluster health, and indexing
      * failures over the last 24 hours).
      *
      * Never masks failed calls or non-responding nodes as `0` or healthy.
+     * HTTP 403 on optional values (throughput, journal, buffers, indexing failures)
+     * shows `NO_PERMISSION_MESSAGE` without changing the overall status.
      *
      * @return array<string, mixed>
      */
@@ -421,18 +425,21 @@ final class GraylogClient
             try {
                 $res = $this->readRequest()->get($path);
                 if (! $res->successful()) {
+                    $status = $res->status();
+                    if ($status === 403) {
+                        return ['ok' => false, 'status' => 403, 'data' => [], 'error' => self::NO_PERMISSION_MESSAGE];
+                    }
                     $detail = self::extractErrorMessage($res->json(), $res->body());
-                    $hint = $res->status() === 403 ? ' (no permission)' : '';
 
-                    return ['ok' => false, 'data' => [], 'error' => 'HTTP '.$res->status().$hint.($detail !== '' ? ': '.$detail : '')];
+                    return ['ok' => false, 'status' => $status, 'data' => [], 'error' => 'HTTP '.$status.($detail !== '' ? ': '.$detail : '')];
                 }
                 $json = $res->json();
 
                 return is_array($json)
-                    ? ['ok' => true, 'data' => $json, 'error' => null]
-                    : ['ok' => false, 'data' => [], 'error' => 'Invalid JSON'];
+                    ? ['ok' => true, 'status' => $res->status(), 'data' => $json, 'error' => null]
+                    : ['ok' => false, 'status' => $res->status(), 'data' => [], 'error' => 'Invalid JSON'];
             } catch (Throwable $e) {
-                return ['ok' => false, 'data' => [], 'error' => $e->getMessage()];
+                return ['ok' => false, 'status' => 0, 'data' => [], 'error' => $e->getMessage()];
             }
         };
 
@@ -440,18 +447,21 @@ final class GraylogClient
             try {
                 $res = $this->readRequest()->post($path, $body);
                 if (! $res->successful()) {
+                    $status = $res->status();
+                    if ($status === 403) {
+                        return ['ok' => false, 'status' => 403, 'data' => [], 'error' => self::NO_PERMISSION_MESSAGE];
+                    }
                     $detail = self::extractErrorMessage($res->json(), $res->body());
-                    $hint = $res->status() === 403 ? ' (no permission)' : '';
 
-                    return ['ok' => false, 'data' => [], 'error' => 'HTTP '.$res->status().$hint.($detail !== '' ? ': '.$detail : '')];
+                    return ['ok' => false, 'status' => $status, 'data' => [], 'error' => 'HTTP '.$status.($detail !== '' ? ': '.$detail : '')];
                 }
                 $json = $res->json();
 
                 return is_array($json)
-                    ? ['ok' => true, 'data' => $json, 'error' => null]
-                    : ['ok' => false, 'data' => [], 'error' => 'Invalid JSON'];
+                    ? ['ok' => true, 'status' => $res->status(), 'data' => $json, 'error' => null]
+                    : ['ok' => false, 'status' => $res->status(), 'data' => [], 'error' => 'Invalid JSON'];
             } catch (Throwable $e) {
-                return ['ok' => false, 'data' => [], 'error' => $e->getMessage()];
+                return ['ok' => false, 'status' => 0, 'data' => [], 'error' => $e->getMessage()];
             }
         };
 
@@ -474,7 +484,22 @@ final class GraylogClient
 
         $degradedReasons = [];
         $unavailableReasons = [];
+        $noPermissionReasons = [];
         $sectionErrors = [];
+
+        $recordOptionalFailure = static function (
+            string $label,
+            string $sectionKey,
+            array $res
+        ) use (&$sectionErrors, &$noPermissionReasons, &$unavailableReasons): void {
+            $err = (string) ($res['error'] ?? 'Unavailable');
+            $sectionErrors[$sectionKey] = $err;
+            if ((int) ($res['status'] ?? 0) === 403) {
+                $noPermissionReasons[] = "{$label}: ".self::NO_PERMISSION_MESSAGE;
+            } else {
+                $unavailableReasons[] = "{$label} unavailable: {$err}";
+            }
+        };
 
         $nodes = [];
         $respondingNodeIds = [];
@@ -547,7 +572,11 @@ final class GraylogClient
                         'error' => $jRes['error'],
                     ];
                     $journalError = $jRes['error'];
-                    $unavailableReasons[] = "Journal for {$nName} unavailable: {$jRes['error']}";
+                    if ((int) ($jRes['status'] ?? 0) === 403) {
+                        $noPermissionReasons[] = "Journal for {$nName}: ".self::NO_PERMISSION_MESSAGE;
+                    } else {
+                        $unavailableReasons[] = "Journal for {$nName} unavailable: {$jRes['error']}";
+                    }
                 }
             }
         } else {
@@ -558,8 +587,7 @@ final class GraylogClient
                 $nodeJournals[] = self::normalizeJournalPayload('', 'Responding node', $jRes['data']);
             } else {
                 $journalError = $jRes['error'];
-                $sectionErrors['journal'] = $jRes['error'];
-                $unavailableReasons[] = 'Journal unavailable: '.$jRes['error'];
+                $recordOptionalFailure('Journal', 'journal', $jRes);
             }
         }
 
@@ -578,8 +606,7 @@ final class GraylogClient
             $throughput = (int) $throughputRes['data']['throughput'];
         } else {
             $tErr = $throughputRes['error'] ?? 'Missing throughput field';
-            $sectionErrors['throughput'] = $tErr;
-            $unavailableReasons[] = 'Throughput unavailable: '.$tErr;
+            $recordOptionalFailure('Throughput', 'throughput', array_merge($throughputRes, ['error' => $tErr]));
         }
 
         // Summarize journal (worst utilization across responding nodes, or null if none readable).
@@ -635,8 +662,7 @@ final class GraylogClient
         ];
         if (! $clusterMetricsRes['ok']) {
             $buffers['error'] = $clusterMetricsRes['error'];
-            $sectionErrors['buffers'] = $clusterMetricsRes['error'];
-            $unavailableReasons[] = 'Buffer metrics unavailable: '.$clusterMetricsRes['error'];
+            $recordOptionalFailure('Buffer metrics', 'buffers', $clusterMetricsRes);
         } else {
             $maxInput = null;
             $maxProcess = null;
@@ -735,8 +761,7 @@ final class GraylogClient
             }
         } else {
             $failuresError = $failuresRes['error'] ?? 'Missing count field';
-            $sectionErrors['indexer_failures'] = $failuresError;
-            $unavailableReasons[] = 'Indexing failures unavailable: '.$failuresError;
+            $recordOptionalFailure('Indexing failures', 'indexer_failures', array_merge($failuresRes, ['error' => $failuresError]));
         }
 
         $nodesTotal = $clusterRes['ok'] ? count($nodes) : null;
@@ -755,6 +780,7 @@ final class GraylogClient
             'status' => $overallStatus,
             'degraded_reasons' => $degradedReasons,
             'unavailable_reasons' => $unavailableReasons,
+            'no_permission_reasons' => $noPermissionReasons,
             'errors' => $sectionErrors,
             'throughput_per_sec' => $throughput,
             'nodes_total' => $nodesTotal,

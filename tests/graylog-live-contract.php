@@ -177,10 +177,63 @@ $firstNodeMetrics = is_array($metRes['json']) ? reset($metRes['json']) : null;
 $returnedCount = is_array($firstNodeMetrics) ? count((array) ($firstNodeMetrics['metrics'] ?? [])) : 0;
 liveCheck($metRes['status'] === 200 && $returnedCount === 6, "POST /api/cluster/metrics/multiple returns all 6 buffer metrics (got {$returnedCount})", $metRes['body']);
 
-// 8. DELETE & PUT /api/cluster/inputstates/{id}
+/**
+ * Poll GET /api/cluster/inputstates until the input reaches the expected state on all nodes
+ * (or is absent from all nodes when waiting for stopped).
+ */
+function waitForInputState(string $inputId, string $want, int $timeoutSeconds = 20): array
+{
+    $deadline = time() + $timeoutSeconds;
+    $lastSummary = '';
+    while (time() <= $deadline) {
+        $st = glReq('GET', '/api/cluster/inputstates');
+        if ($st['status'] === 200 && is_array($st['json']) && $st['json'] !== []) {
+            $allOk = true;
+            $seen = [];
+            foreach ($st['json'] as $nodeId => $states) {
+                if (! is_array($states)) {
+                    $allOk = false;
+                    $seen[] = "{$nodeId}:null";
+                    continue;
+                }
+                $foundState = null;
+                foreach ($states as $entry) {
+                    if (is_array($entry) && (string) ($entry['id'] ?? '') === $inputId) {
+                        $foundState = strtoupper((string) ($entry['state'] ?? ''));
+                        break;
+                    }
+                }
+                $seen[] = "{$nodeId}:".($foundState ?? 'ABSENT');
+                if ($want === 'STOPPED') {
+                    if ($foundState !== null && $foundState !== 'STOPPED') {
+                        $allOk = false;
+                    }
+                } elseif ($foundState !== $want) {
+                    $allOk = false;
+                }
+            }
+            $lastSummary = implode(', ', $seen);
+            if ($allOk) {
+                return ['ok' => true, 'detail' => $lastSummary];
+            }
+        } else {
+            $lastSummary = 'HTTP '.$st['status'].' '.$st['body'];
+        }
+        sleep(1);
+    }
+
+    return ['ok' => false, 'detail' => $lastSummary];
+}
+
+// 8. DELETE & PUT /api/cluster/inputstates/{id} + verify real state transition via GET /api/cluster/inputstates
 $stopRes = glReq('DELETE', '/api/cluster/inputstates/'.rawurlencode($inputId));
 liveCheck($stopRes['status'] === 200 && is_array($stopRes['json']) && $stopRes['json'] !== [], 'DELETE /api/cluster/inputstates/{id} stops input', $stopRes['body']);
+$stopPoll = waitForInputState($inputId, 'STOPPED', 20);
+liveCheck($stopPoll['ok'], 'Input actually reached STOPPED (or absent) state within 20s', $stopPoll['detail']);
+
 $startRes = glReq('PUT', '/api/cluster/inputstates/'.rawurlencode($inputId));
 liveCheck($startRes['status'] === 200 && is_array($startRes['json']) && $startRes['json'] !== [], 'PUT /api/cluster/inputstates/{id} starts input', $startRes['body']);
+$startPoll = waitForInputState($inputId, 'RUNNING', 20);
+liveCheck($startPoll['ok'], 'Input actually reached RUNNING state within 20s', $startPoll['detail']);
 
 echo "\nSUMMARY: {$passed} live Graylog 7 contract checks passed.\n";

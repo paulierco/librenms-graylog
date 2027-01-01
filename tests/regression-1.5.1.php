@@ -46,6 +46,7 @@ foreach ([
     'src/Services/GraylogDataService.php',
     'src/Http/Controllers/GraylogIdentityController.php',
     'src/Http/Controllers/GraylogDeviceController.php',
+    'src/Http/Controllers/GraylogMcpController.php',
     'tests/support/FakeGraylogServer.php',
 ] as $relFile) {
     require_once __DIR__.'/../'.$relFile;
@@ -69,6 +70,7 @@ use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogDeviceController;
 use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogIdentityController;
+use LibreNMS\Plugins\Graylog\Http\Controllers\GraylogMcpController;
 use LibreNMS\Plugins\Graylog\Services\CacheManager;
 use LibreNMS\Plugins\Graylog\Services\EventIngestionService;
 use LibreNMS\Plugins\Graylog\Services\FleetAuditService;
@@ -506,7 +508,35 @@ try {
         'A5: clusterHealth uses since=24h, POST cluster/metrics/multiple, counts null nodes as Not responding, and marks degraded'
     );
 
-    // A5: 403 on failures & empty metrics -> Not available (null, never 0) and status unknown
+    // A5: 403 on optional failures with everything else good -> healthy + exact text
+    $serverReader = new FakeGraylogServer();
+    $serverReader->forceStatus = ['/api/system/indexer/failures/count' => 403];
+    $serverReader->install();
+    $healthReader = $glClient->clusterHealth();
+    check151(
+        ($healthReader['ok'] ?? false) === true
+            && ($healthReader['status'] ?? '') === 'healthy'
+            && $healthReader['indexer']['failures'] === null
+            && ($healthReader['errors']['indexer_failures'] ?? '') === GraylogClient::NO_PERMISSION_MESSAGE
+            && count($healthReader['no_permission_reasons'] ?? []) === 1
+            && ($healthReader['unavailable_reasons'] ?? []) === [],
+        'A5: 403 on indexing failures (optional) keeps status healthy and shows no-permission text'
+    );
+
+    // A5: 500 on optional failures -> unknown (non-403 failure)
+    $server500 = new FakeGraylogServer();
+    $server500->forceStatus = ['/api/system/indexer/failures/count' => 500];
+    $server500->install();
+    $health500 = $glClient->clusterHealth();
+    check151(
+        ($health500['ok'] ?? false) === true
+            && ($health500['status'] ?? '') === 'unknown'
+            && $health500['indexer']['failures'] === null
+            && str_contains((string) ($health500['errors']['indexer_failures'] ?? ''), '500'),
+        'A5: HTTP 500 on indexing failures sets overall status unknown'
+    );
+
+    // A5: missing metrics in HTTP 200 -> unknown (fail-safe)
     $serverUnk = new FakeGraylogServer();
     $serverUnk->forceStatus = ['/api/system/indexer/failures/count' => 403];
     $serverUnk->nodeBuffers = ['node-1' => []];
@@ -517,11 +547,11 @@ try {
             && ($healthUnk['status'] ?? '') === 'unknown'
             && $healthUnk['indexer']['failures'] === null
             && $healthUnk['buffers']['input_pct'] === null
-            && str_contains((string) ($healthUnk['errors']['indexer_failures'] ?? ''), '403'),
+            && ($healthUnk['errors']['indexer_failures'] ?? '') === GraylogClient::NO_PERMISSION_MESSAGE,
         'A5: missing metrics / 403 failures return null (never 0) and overall status unknown'
     );
 
-    // A5: /api/cluster fails -> falls back to /api/system/journal with scope=single_node
+    // A5: /api/cluster returns 403 -> status unknown, nodes_total null, journal scope single_node
     $serverSingle = new FakeGraylogServer();
     $serverSingle->forceStatus = ['/api/cluster' => 403];
     $serverSingle->install();
@@ -531,7 +561,7 @@ try {
             && $healthSingle['nodes_total'] === null
             && ($healthSingle['journal']['scope'] ?? '') === 'single_node'
             && ($healthSingle['status'] ?? '') === 'unknown',
-        'A5: failed /api/cluster marks nodes_total null and labels journal scope single_node'
+        'A5: 403 on /api/cluster marks nodes_total null, journal scope single_node, and status unknown'
     );
 
     // =========================================================================
@@ -629,6 +659,25 @@ try {
             && ($expJsonBody['total_exact'] ?? false) === true
             && ! $hasHistogramGroup,
         'A6: JSON export returns exact total (120) via countMessages without running histogram aggregations'
+    );
+
+    // MCP getDeviceLastSeen returns null (not 0) when total is unknown
+    $serverMcp = new FakeGraylogServer();
+    $serverMcp->messages = $server->messages;
+    $serverMcp->failAggregates = true;
+    $serverMcp->install();
+    $mcpCtrl = new GraylogMcpController();
+    $mcpReq = Request::create('/plugin/graylog/mcp/call', 'POST', [
+        'tool' => 'get_device_last_seen',
+        'arguments' => ['device_id' => $devAllowed->device_id, 'range' => 3600],
+    ]);
+    $mcpReq->setUserResolver(static fn () => $admin);
+    $mcpBody = $mcpCtrl->call($mcpReq, $dataSvc, $glClient)->getData(true);
+    check151(
+        ($mcpBody['ok'] ?? false) === true
+            && array_key_exists('total_in_window', $mcpBody)
+            && $mcpBody['total_in_window'] === null,
+        'MCP: getDeviceLastSeen returns total_in_window=null (not 0) when total is unknown'
     );
 
     // Ensure zero contract violations on the main server instance across the whole test run

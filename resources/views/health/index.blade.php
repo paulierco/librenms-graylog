@@ -52,6 +52,11 @@
                 <strong>Some health metrics are not available:</strong> {{ implode(' · ', $health['unavailable_reasons']) }}
             </div>
         @endif
+        @if (! empty($health['no_permission_reasons']))
+            <div class="alert alert-info">
+                <strong>Limited Graylog token permissions:</strong> {{ implode(' · ', $health['no_permission_reasons']) }}
+            </div>
+        @endif
 
         @php
             $tp = $health['throughput_per_sec'] ?? null;
@@ -70,8 +75,11 @@
                 @if ($tp !== null)
                     <div class="gl-kpi-value">{{ number_format((int) $tp) }} <span class="gl-kpi-unit">msg/s</span></div>
                 @else
-                    <div class="gl-kpi-value" style="font-size: 15px;">Not available</div>
-                    <div class="text-muted" style="font-size: 11px;">{{ $health['errors']['throughput'] ?? 'Unavailable' }}</div>
+                    @php $tpErr = (string) ($health['errors']['throughput'] ?? 'Unavailable'); @endphp
+                    <div class="gl-kpi-value" style="font-size: 14px;">{{ str_starts_with($tpErr, 'Not available') ? $tpErr : 'Not available' }}</div>
+                    @if (! str_starts_with($tpErr, 'Not available'))
+                        <div class="text-muted" style="font-size: 11px;">{{ $tpErr }}</div>
+                    @endif
                 @endif
             </div>
             <div class="gl-kpi {{ ($nRun === null || $nTot === null) ? 'is-warn' : ((int) $nRun < (int) $nTot ? 'is-warn' : 'is-ok') }}">
@@ -97,8 +105,11 @@
                 @if ($idxFail !== null)
                     <div class="gl-kpi-value">{{ number_format((int) $idxFail) }}</div>
                 @else
-                    <div class="gl-kpi-value" style="font-size: 15px;">Not available</div>
-                    <div class="text-muted" style="font-size: 11px;">{{ $health['indexer']['failures_error'] ?? 'Unavailable' }}</div>
+                    @php $failErr = (string) ($health['indexer']['failures_error'] ?? 'Unavailable'); @endphp
+                    <div class="gl-kpi-value" style="font-size: 14px;">{{ str_starts_with($failErr, 'Not available') ? $failErr : 'Not available' }}</div>
+                    @if (! str_starts_with($failErr, 'Not available'))
+                        <div class="text-muted" style="font-size: 11px;">{{ $failErr }}</div>
+                    @endif
                 @endif
             </div>
         </div>
@@ -145,7 +156,8 @@
                             @if ($bar['pct'] !== null)
                                 <strong>{{ (int) $bar['pct'] }}%</strong>
                             @else
-                                <span class="text-muted">Not available{{ ! empty($bar['error']) ? ' — '.$bar['error'] : '' }}</span>
+                                @php $barErr = (string) ($bar['error'] ?? ''); @endphp
+                                <span class="text-muted">{{ str_starts_with($barErr, 'Not available') ? $barErr : 'Not available'.($barErr !== '' ? ' — '.$barErr : '') }}</span>
                             @endif
                         </div>
                         @if ($bar['pct'] !== null)
