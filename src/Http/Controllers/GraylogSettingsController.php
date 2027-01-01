@@ -30,7 +30,7 @@ final class GraylogSettingsController extends Controller
 
         $client = new GraylogClient();
         if ($client->isConfigured()) {
-            $streamRes = $client->listStreams();
+            $streamRes = $client->listStreams(3);
             if ($streamRes['error'] === null) {
                 $streamsLoaded = true;
                 $seenIds = [];

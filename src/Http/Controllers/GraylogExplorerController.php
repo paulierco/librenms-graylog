@@ -50,8 +50,9 @@ final class GraylogExplorerController extends Controller
         Gate::authorize('viewAny', Device::class);
 
         $payload = $service->searchFleet($request->user(), $request);
+        $status = $payload['ok'] ? 200 : (! empty($payload['busy']) ? 503 : 422);
 
-        return response()->json($payload, $payload['ok'] ? 200 : 422);
+        return response()->json($payload, $status);
     }
 
     public function export(Request $request, GraylogDataService $service): StreamedResponse|JsonResponse
@@ -85,6 +86,7 @@ final class GraylogExplorerController extends Controller
                 'limit' => $pageSize,
                 'page' => $page,
                 'defer_facets' => '1',
+                'skip_ports' => '1',
             ]));
             $subReq->setUserResolver(static fn () => $request->user());
             $pagePayload = $service->searchFleet($request->user(), $subReq);
@@ -118,6 +120,10 @@ final class GraylogExplorerController extends Controller
             return response()->json([
                 'query' => $payload['query'] ?? '',
                 'total' => count($safeRows),
+                'searched_devices_count' => $payload['searched_devices_count'] ?? 0,
+                'matched_devices_count' => $payload['matched_devices_count'] ?? 0,
+                'truncated_scope' => ! empty($payload['truncated_scope']),
+                'scope_warning' => $payload['scope_warning'] ?? null,
                 'messages' => $safeRows,
             ], 200, [
                 'Content-Disposition' => 'attachment; filename="graylog-explorer.json"',

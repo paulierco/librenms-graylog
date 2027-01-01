@@ -441,6 +441,111 @@ try {
         'Settings double-save: saving twice without changes keeps identical values including missing stream and token'
     );
 
+    // --- PR #12 review fixes (Fixes 1 & 7 PHP tests) ---
+    $app['config']->set('graylog_plugin.servers', '');
+    $app['config']->set('graylog_plugin.match_any_address', true);
+    SettingsStore::save(['match_any_address' => true]);
+    $locScope = DB::table('locations')->insertGetId(['location' => 'ScopeTest', 'timestamp' => gmdate('Y-m-d H:i:s')]);
+    $serverScope = new FakeGraylogServer();
+    $serverScope->messages = [];
+    $serverScope->install();
+
+    // Fix 1a: 100 devices with 3 names each (hostname, sysName, primary IP) -> ALL 100 searched
+    DB::table('devices')->update(['disabled' => 1]);
+    $rows100 = [];
+    for ($i = 1; $i <= 100; $i++) {
+        $rows100[] = [
+            'hostname' => sprintf('sc100-%03d.example.test', $i),
+            'sysName' => sprintf('sys100-%03d', $i),
+            'ip' => sprintf('10.220.%d.%d', intdiv($i, 250), ($i % 250) + 1),
+            'os' => 'iosxe', 'status' => 1, 'status_reason' => '', 'ignore' => 0, 'disabled' => 0, 'location_id' => $locScope,
+        ];
+    }
+    DB::table('devices')->insert($rows100);
+    CacheManager::invalidateAll();
+    $reqScope = Request::create('/explorer/search', 'GET', ['range' => 3600, 'location_id' => $locScope]);
+    $reqScope->setUserResolver(static fn () => $admin);
+    $res100 = $dataSvc->searchFleet($admin, $reqScope);
+    check190(
+        ($res100['searched_devices_count'] ?? 0) === 100 && empty($res100['truncated_scope']),
+        'PR #12 Fix 1a: 100 devices with 3 names each -> all 100 searched',
+        sprintf('searched=%s trunc=%s', var_export($res100['searched_devices_count'] ?? null, true), var_export($res100['truncated_scope'] ?? null, true))
+    );
+
+    // Fix 1b: 400 devices with 3 names each -> floor(500 / 3) = 166 searched + yellow scope_warning
+    DB::table('devices')->update(['disabled' => 1]);
+    $rows400 = [];
+    for ($i = 1; $i <= 400; $i++) {
+        $rows400[] = [
+            'hostname' => sprintf('sc400-%03d.example.test', $i),
+            'sysName' => sprintf('sys400-%03d', $i),
+            'ip' => sprintf('10.221.%d.%d', intdiv($i, 250), ($i % 250) + 1),
+            'os' => 'iosxe', 'status' => 1, 'status_reason' => '', 'ignore' => 0, 'disabled' => 0, 'location_id' => $locScope,
+        ];
+    }
+    DB::table('devices')->insert($rows400);
+    CacheManager::invalidateAll();
+    $res400 = $dataSvc->searchFleet($admin, $reqScope);
+    check190(
+        ($res400['searched_devices_count'] ?? 0) === 166
+            && ! empty($res400['truncated_scope'])
+            && str_contains((string) ($res400['scope_warning'] ?? ''), 'Only 166 of 400 devices were searched.'),
+        'PR #12 Fix 1b: 400 devices with 3 names each -> 166 searched with scope_warning',
+        sprintf('searched=%s warning=%s', var_export($res400['searched_devices_count'] ?? null, true), var_export($res400['scope_warning'] ?? null, true))
+    );
+
+    // Fix 1c: 1 device with 300 IPs (capped at 20 names) + 50 normal devices -> all 51 searched
+    DB::table('devices')->update(['disabled' => 1]);
+    $bigDev = $makeDev('big-rtr.example.test', 'big-rtr', '10.222.0.1', $locScope, 'iosxe');
+    $pIdBig = DB::table('ports')->insertGetId(['device_id' => $bigDev->device_id, 'ifIndex' => 1, 'ifName' => 'Lo0', 'ifDescr' => 'Lo0', 'ifAlias' => '', 'ifOperStatus' => 'up', 'deleted' => 0]);
+    $ipRows = [];
+    for ($i = 1; $i <= 300; $i++) {
+        $ipRows[] = ['port_id' => $pIdBig, 'ipv4_address' => sprintf('10.223.%d.%d', intdiv($i, 250), ($i % 250) + 1), 'ipv4_prefixlen' => 32, 'ipv4_network_id' => 1];
+    }
+    DB::table('ipv4_addresses')->insert($ipRows);
+    $rows50 = [];
+    for ($i = 1; $i <= 50; $i++) {
+        $rows50[] = [
+            'hostname' => sprintf('nm50-%02d.example.test', $i),
+            'sysName' => sprintf('sys50-%02d', $i),
+            'ip' => sprintf('10.224.0.%d', $i),
+            'os' => 'iosxe', 'status' => 1, 'status_reason' => '', 'ignore' => 0, 'disabled' => 0, 'location_id' => $locScope,
+        ];
+    }
+    DB::table('devices')->insert($rows50);
+    CacheManager::invalidateAll();
+    $res51 = $dataSvc->searchFleet($admin, $reqScope);
+    check190(
+        ($res51['searched_devices_count'] ?? 0) === 51 && empty($res51['truncated_scope']),
+        'PR #12 Fix 1c: 1 device with 300 IPs + 50 normal devices -> all 51 searched (20-name cap per device)',
+        sprintf('searched=%s matched=%s trunc=%s', var_export($res51['searched_devices_count'] ?? null, true), var_export($res51['matched_devices_count'] ?? null, true), var_export($res51['truncated_scope'] ?? null, true))
+    );
+
+    // Fix 7: deviceTabEnabled=false flag, ports_by_device contains only ports referenced in rows, and skip_ports=1 returns empty ports_by_device
+    $app['config']->set('graylog_plugin.device_tab', false);
+    $facetsNoTab = $dataSvc->explorerFacets($admin);
+    $serverPorts = new FakeGraylogServer();
+    $serverPorts->messages = [['timestamp' => '2027-01-01T12:00:00.000Z', 'source' => 'big-rtr.example.test', 'level' => 3, 'message' => 'Port 1/1/99 down']];
+    $serverPorts->install();
+    $pUsed = DB::table('ports')->insertGetId(['device_id' => $bigDev->device_id, 'ifIndex' => 2, 'ifName' => '1/1/99', 'ifDescr' => '1/1/99', 'ifAlias' => '', 'ifOperStatus' => 'up', 'deleted' => 0]);
+    DB::table('ports')->insert(['device_id' => $bigDev->device_id, 'ifIndex' => 3, 'ifName' => '1/1/88', 'ifDescr' => '1/1/88', 'ifAlias' => '', 'ifOperStatus' => 'up', 'deleted' => 0]);
+    $resPorts = $dataSvc->searchFleet($admin, $reqScope);
+    $bigPorts = $resPorts['ports_by_device'][(string) $bigDev->device_id] ?? [];
+    $portNames = array_column($bigPorts, 'name');
+    $reqSkip = Request::create('/explorer/search', 'GET', ['range' => 3600, 'location_id' => $locScope, 'skip_ports' => '1']);
+    $reqSkip->setUserResolver(static fn () => $admin);
+    $resSkip = $dataSvc->searchFleet($admin, $reqSkip);
+    check190(
+        ($facetsNoTab['deviceTabEnabled'] ?? true) === false
+            && $portNames === ['1/1/99']
+            && ($resSkip['ports_by_device'] ?? ['x']) === [],
+        'PR #12 Fix 7: deviceTabEnabled=false, ports_by_device only includes referenced ports, and skip_ports=1 omits ports',
+        sprintf('tabEnabled=%s portNames=%s skipPorts=%d', var_export($facetsNoTab['deviceTabEnabled'] ?? null, true), implode(',', $portNames), count($resSkip['ports_by_device'] ?? []))
+    );
+    $app['config']->set('graylog_plugin.device_tab', true);
+    $app['config']->set('graylog_plugin.match_any_address', false);
+    SettingsStore::save(['match_any_address' => false]);
+
     echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";
 } catch (Throwable $e) {
     fwrite(STDERR, $e->getMessage()."\n".$e->getTraceAsString()."\n");

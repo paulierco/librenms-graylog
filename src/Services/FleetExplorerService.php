@@ -16,6 +16,9 @@ use Throwable;
  */
 final class FleetExplorerService
 {
+    public const MAX_SCOPE_NAMES = 500;
+    public const MAX_NAMES_PER_DEVICE = 20;
+
     public function __construct(
         private readonly ?GraylogClient $client = null,
         private readonly ?GraylogDataService $dataService = null
@@ -106,6 +109,7 @@ final class FleetExplorerService
             'configured' => $api->isConfigured(),
             'isAdmin' => class_exists(PluginAuthorizer::class) && PluginAuthorizer::isAdmin($user),
             'canExport' => class_exists(PluginAuthorizer::class) && PluginAuthorizer::canExportLogs($user),
+            'deviceTabEnabled' => (bool) SettingsStore::cfg('graylog_plugin.device_tab', true),
             'publicUrl' => HistogramBuilder::publicBaseUrl(),
             'locations' => $locations,
             'oses' => $oses,
@@ -246,52 +250,36 @@ final class FleetExplorerService
         $bulkMatches = DeviceMatcher::matchDevicesBulk($filteredDevices, $deviceMap, $matchAny);
         $sourceToDevice = [];
         $ambiguousByDevId = [];
-        $perDeviceCands = [];
-        $maxCandDepth = 0;
+        $orderedDeviceCands = [];
+        $totalCandidatesCount = 0;
+
         foreach ($filteredDevices as $dev) {
             $id = (int) $dev->device_id;
             $meta = $bulkMatches[$id] ?? ['candidates' => [], 'suppressed_aliases' => []];
-            $cands = $meta['candidates'] ?? [];
+            $rawCands = $meta['candidates'] ?? [];
             $ambiguousByDevId[$id] = ! empty($meta['suppressed_aliases']);
-            $perDeviceCands[] = ['device' => $dev, 'cands' => $cands];
-            if (count($cands) > $maxCandDepth) {
-                $maxCandDepth = count($cands);
-            }
-            foreach ($cands as $c) {
-                $k = strtolower($c);
-                if (! isset($sourceToDevice[$k])) {
-                    $sourceToDevice[$k] = $dev;
-                }
-            }
+
+            // Order each device's allowed (non-suppressed) candidates:
+            // manual name, hostname, sysName, short names, primary IP, other IPs; capped at MAX_NAMES_PER_DEVICE.
+            $ordered = self::orderDeviceCandidates($dev, $rawCands, $deviceMap, self::MAX_NAMES_PER_DEVICE);
+            $orderedDeviceCands[] = ['device' => $dev, 'cands' => $ordered];
+            $totalCandidatesCount += count($ordered);
         }
 
-        // Round-robin candidates across devices so one router with many IPs never starves others.
-        $allCandidates = [];
-        $seenCand = [];
-        $includedDeviceIds = [];
-        for ($depth = 0; $depth < $maxCandDepth; $depth++) {
-            foreach ($perDeviceCands as $entry) {
-                if (! isset($entry['cands'][$depth])) {
-                    continue;
-                }
-                $c = $entry['cands'][$depth];
-                $k = strtolower($c);
-                if (! isset($seenCand[$k])) {
-                    $seenCand[$k] = true;
-                    $allCandidates[] = $c;
-                    if (count($allCandidates) <= 150) {
-                        $includedDeviceIds[(int) $entry['device']->device_id] = true;
-                    }
-                }
-            }
-        }
-
+        // Fill device by device so every searched device has ALL its names (up to 20) in the query or none at all.
         $hasDeviceFilter = $locationId > 0 || $osFilter !== '' || $groupId > 0 || $deviceIdFilter > 0;
         $canViewGlobal = GraylogDataService::canViewGlobalFleet($user);
         $truncatedScope = false;
+        $includesUnmanaged = false;
+        $scopeWarning = null;
         $searchedDevicesCount = count($filteredDevices);
+        $allCandidates = [];
+        $seenCand = [];
+        $searchedDevices = [];
 
-        if (! $hasDeviceFilter && $canViewGlobal && count($allCandidates) > 150) {
+        if (! $hasDeviceFilter && $canViewGlobal && $totalCandidatesCount > self::MAX_SCOPE_NAMES) {
+            // Admin global search without device filter searches '*' so all devices (and unmanaged sources) are covered.
+            $includesUnmanaged = true;
             $parts = [];
             if ($combinedUserQuery !== '') {
                 $parts[] = '('.$combinedUserQuery.')';
@@ -300,13 +288,57 @@ final class FleetExplorerService
                 $parts[] = 'level:<='.$maxLevel;
             }
             $query = $parts !== [] ? implode(' AND ', $parts) : '*';
-        } else {
-            $truncatedScope = count($allCandidates) > 150;
-            if ($truncatedScope) {
-                $searchedDevicesCount = count($includedDeviceIds);
+            foreach ($orderedDeviceCands as $entry) {
+                $searchedDevices[] = $entry['device'];
+                foreach ($entry['cands'] as $c) {
+                    $k = strtolower($c);
+                    if (! isset($sourceToDevice[$k])) {
+                        $sourceToDevice[$k] = $entry['device'];
+                    }
+                }
             }
-            $scopeCands = array_slice($allCandidates, 0, 150);
-            $deviceClause = DeviceMatcher::buildDeviceQuery($scopeCands, $sourceField, $matchAny);
+        } else {
+            foreach ($orderedDeviceCands as $entry) {
+                $dev = $entry['device'];
+                $devCands = $entry['cands'];
+                if ($devCands === []) {
+                    continue;
+                }
+                // Calculate how many NEW names this device would add
+                $newNames = [];
+                foreach ($devCands as $c) {
+                    $k = strtolower($c);
+                    if (! isset($seenCand[$k])) {
+                        $newNames[$k] = $c;
+                    }
+                }
+                if (count($allCandidates) + count($newNames) > self::MAX_SCOPE_NAMES) {
+                    $truncatedScope = true;
+                    break;
+                }
+                foreach ($newNames as $k => $c) {
+                    $seenCand[$k] = true;
+                    $allCandidates[] = $c;
+                }
+                foreach ($devCands as $c) {
+                    $k = strtolower($c);
+                    if (! isset($sourceToDevice[$k])) {
+                        $sourceToDevice[$k] = $dev;
+                    }
+                }
+                $searchedDevices[] = $dev;
+            }
+
+            $searchedDevicesCount = count($searchedDevices);
+            if ($truncatedScope) {
+                $scopeWarning = sprintf(
+                    'Only %d of %d devices were searched. Choose a location, system or group to search the rest.',
+                    $searchedDevicesCount,
+                    count($filteredDevices)
+                );
+            }
+
+            $deviceClause = DeviceMatcher::buildDeviceQuery($allCandidates, $sourceField, $matchAny);
             if ($deviceClause === '') {
                 return $this->emptyResponse(
                     'No unambiguous Graylog source identifiers could be resolved for the selected devices.',
@@ -322,57 +354,75 @@ final class FleetExplorerService
 
         $deferFacets = $request->query('defer_facets') === '1';
         $facetsOnly = $request->query('facets_only') === '1';
+        $skipPorts = $request->query('skip_ports') === '1';
+
+        $runGraylog = static function () use ($api, $query, $timerange, $limit, $offset, $streams, $facetsOnly, $deferFacets, $page, $range): array {
+            if ($facetsOnly) {
+                $tsAgg = $api->aggregate($query, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000);
+                if ($tsAgg['error'] === null) {
+                    $effRange = ! empty($tsAgg['effective_timerange']) ? $tsAgg['effective_timerange'] : $timerange;
+                    $built = HistogramBuilder::buildFromAggregate($tsAgg['rows'], $effRange, $range);
+
+                    return ['facets_ok' => true, 'histogram' => $built['buckets'], 'severity_totals' => $built['severity_totals'], 'total' => $built['severity_totals']['total'] ?? null, 'error' => null];
+                }
+                $lvlAgg = $api->aggregate($query, $timerange, ['level'], ['count'], $streams, 20);
+                $sevTotals = ($lvlAgg['error'] === null && ! empty($lvlAgg['rows']))
+                    ? HistogramBuilder::summarizeSeverityAggregate($lvlAgg['rows'])
+                    : null;
+
+                return ['facets_ok' => $sevTotals !== null, 'histogram' => [], 'severity_totals' => $sevTotals, 'total' => $sevTotals['total'] ?? null, 'error' => $sevTotals !== null ? null : (string) ($tsAgg['error'] ?? $lvlAgg['error'] ?? 'Aggregation unavailable.')];
+            }
+
+            $res = $api->searchMessages($query, $timerange, $limit, $offset, $streams);
+            $total = $res['total'];
+            $totalExact = is_int($total);
+            $totalLabel = null;
+            if ($res['error'] === null && ! $totalExact && ! $deferFacets) {
+                $countRes = $api->countMessages($query, $timerange, $streams);
+                if ($countRes['error'] === null && $countRes['count'] !== null) {
+                    $total = $countRes['count'];
+                    $totalExact = true;
+                } elseif (count($res['rows']) === 0 && $page === 1) {
+                    $total = 0;
+                    $totalExact = true;
+                } else {
+                    $total = null;
+                    $totalExact = false;
+                }
+            }
+
+            return ['res' => $res, 'total' => $total, 'total_exact' => $totalExact, 'total_label' => $totalLabel];
+        };
+
+        $slot = class_exists(CacheManager::class)
+            ? CacheManager::withConcurrencyLimit('interactive', $runGraylog, 25)
+            : ['acquired' => true, 'result' => $runGraylog()];
+
+        if (! $slot['acquired']) {
+            $busy = $this->emptyResponse('Graylog is busy, try again', false, count($filteredDevices));
+            $busy['busy'] = true;
+
+            return $busy;
+        }
+
+        $glData = is_array($slot['result']) ? $slot['result'] : $runGraylog();
 
         if ($facetsOnly) {
-            $tsAgg = $api->aggregate($query, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000);
-            if ($tsAgg['error'] === null) {
-                $effRange = ! empty($tsAgg['effective_timerange']) ? $tsAgg['effective_timerange'] : $timerange;
-                $built = HistogramBuilder::buildFromAggregate($tsAgg['rows'], $effRange, $range);
-
-                return [
-                    'ok' => true,
-                    'error' => null,
-                    'facets_only' => true,
-                    'histogram' => $built['buckets'],
-                    'severity_totals' => $built['severity_totals'],
-                    'total' => $built['severity_totals']['total'] ?? null,
-                    'total_exact' => true,
-                ];
-            }
-            $lvlAgg = $api->aggregate($query, $timerange, ['level'], ['count'], $streams, 20);
-            $sevTotals = ($lvlAgg['error'] === null && ! empty($lvlAgg['rows']))
-                ? HistogramBuilder::summarizeSeverityAggregate($lvlAgg['rows'])
-                : null;
-
             return [
-                'ok' => $sevTotals !== null,
-                'error' => $sevTotals !== null ? null : (string) ($tsAgg['error'] ?? $lvlAgg['error'] ?? 'Aggregation unavailable.'),
+                'ok' => ! empty($glData['facets_ok']),
+                'error' => $glData['error'] ?? null,
                 'facets_only' => true,
-                'histogram' => [],
-                'severity_totals' => $sevTotals,
-                'total' => $sevTotals['total'] ?? null,
-                'total_exact' => $sevTotals !== null,
+                'histogram' => $glData['histogram'] ?? [],
+                'severity_totals' => $glData['severity_totals'] ?? null,
+                'total' => $glData['total'] ?? null,
+                'total_exact' => ! empty($glData['facets_ok']),
             ];
         }
 
-        $res = $api->searchMessages($query, $timerange, $limit, $offset, $streams);
-        $total = $res['total'];
-        $totalExact = is_int($total);
-        $totalLabel = null;
-        if ($res['error'] === null && ! $totalExact && ! $deferFacets) {
-            $countRes = $api->countMessages($query, $timerange, $streams);
-            if ($countRes['error'] === null && $countRes['count'] !== null) {
-                $total = $countRes['count'];
-                $totalExact = true;
-            } elseif (count($res['rows']) === 0 && $page === 1) {
-                $total = 0;
-                $totalExact = true;
-            } else {
-                $total = null;
-                $totalExact = false;
-                $totalLabel = (count($res['rows']) >= $limit ? $limit : max(1, count($res['rows']))).' or more';
-            }
-        }
+        $res = $glData['res'];
+        $total = $glData['total'];
+        $totalExact = (bool) $glData['total_exact'];
+        $totalLabel = $glData['total_label'];
 
         $enrichedRows = [];
         $whichMap = [];
@@ -427,9 +477,24 @@ final class FleetExplorerService
             return $cmp !== 0 ? $cmp : ($b['count'] <=> $a['count']);
         });
 
-        // Load ports ONLY for devices present on this page (single query, safe for 3,000-device fleets).
+        // Load ports ONLY when not skipped (skip for export) and return ONLY ports actually referenced in the loaded rows.
         $portsByDevice = [];
-        if ($rowDeviceIds !== [] && class_exists(DB::class)) {
+        if (! $skipPorts && $rowDeviceIds !== [] && class_exists(DB::class)) {
+            $haystacksByDev = [];
+            foreach ($enrichedRows as $er) {
+                $eid = $er['device_id'] ?? null;
+                if ($eid === null) {
+                    continue;
+                }
+                $fields = is_array($er['fields'] ?? null) ? $er['fields'] : [];
+                $haystacksByDev[(int) $eid][] = implode(' ', [
+                    (string) ($er['message'] ?? ''),
+                    (string) ($er['interface'] ?? ''),
+                    (string) ($fields['interface'] ?? ''),
+                    (string) ($fields['port'] ?? ''),
+                    (string) ($fields['ifName'] ?? ''),
+                ]);
+            }
             try {
                 $pRows = DB::table('ports')
                     ->whereIn('device_id', array_keys($rowDeviceIds))
@@ -441,10 +506,21 @@ final class FleetExplorerService
                     if ($name === '') {
                         continue;
                     }
-                    $portsByDevice[(string) (int) $pr->device_id][] = [
-                        'port_id' => (int) $pr->port_id,
-                        'name' => $name,
-                    ];
+                    $pidDev = (int) $pr->device_id;
+                    $joined = implode("\n", $haystacksByDev[$pidDev] ?? []);
+                    if ($joined === '' || stripos($joined, $name) === false) {
+                        continue;
+                    }
+                    $safe = preg_quote($name, '/');
+                    $pattern = preg_match('/^\d+$/', $name) === 1
+                        ? '/\b(?:port|interface|intf)\s+'.$safe.'(?![A-Za-z0-9\/])/i'
+                        : '/(^|[^A-Za-z0-9\/])'.$safe.'($|[^A-Za-z0-9\/])/i';
+                    if (preg_match($pattern, $joined) === 1) {
+                        $portsByDevice[(string) $pidDev][] = [
+                            'port_id' => (int) $pr->port_id,
+                            'name' => $name,
+                        ];
+                    }
                 }
             } catch (Throwable) {
                 // Ignore if ports table unavailable
@@ -461,19 +537,101 @@ final class FleetExplorerService
             'total_exact' => $totalExact,
             'total_label' => $totalLabel,
             'facets_deferred' => $deferFacets,
+            'includes_unmanaged' => $includesUnmanaged,
             'matched_devices_count' => count($filteredDevices),
             'searched_devices_count' => $searchedDevicesCount,
             'authorized_devices_count' => count($authorizedDevices),
             'other_server_count' => $otherServerCount,
             'truncated_scope' => $truncatedScope,
-            'scoped_candidates' => min(150, count($allCandidates)),
-            'total_candidates' => count($allCandidates),
+            'scope_warning' => $scopeWarning,
+            'scoped_candidates' => count($allCandidates),
+            'total_candidates' => $totalCandidatesCount,
             'page' => $page,
             'limit' => $limit,
             'effective_timerange' => $res['effective_timerange'] ?? $timerange,
             'query' => $query,
             'deep_link' => HistogramBuilder::buildDeepLink(HistogramBuilder::publicBaseUrl(), $query, $timerange, $streams),
         ];
+    }
+
+    /**
+     * Order a single device's allowed (non-suppressed) candidates:
+     * manual name, hostname, sysName, short names, primary IP, other IPs — capped at $maxNames.
+     *
+     * @param array<int, string> $allowedCandidates
+     * @param array<string, string|array<int, string>> $deviceMap
+     * @return array<int, string>
+     */
+    private static function orderDeviceCandidates(Device $dev, array $allowedCandidates, array $deviceMap, int $maxNames): array
+    {
+        $allowedMap = [];
+        foreach ($allowedCandidates as $c) {
+            $trim = trim($c);
+            if ($trim !== '') {
+                $allowedMap[strtolower($trim)] = $trim;
+            }
+        }
+        if ($allowedMap === []) {
+            return [];
+        }
+
+        $ordered = [];
+        $pushIfAllowed = static function (string $val) use (&$ordered, &$allowedMap, $maxNames): void {
+            if (count($ordered) >= $maxNames) {
+                return;
+            }
+            $clean = trim($val);
+            if ($clean === '') {
+                return;
+            }
+            $k = strtolower($clean);
+            if (isset($allowedMap[$k])) {
+                $ordered[] = $allowedMap[$k];
+                unset($allowedMap[$k]);
+            }
+        };
+
+        // 1. Manual device_map entry
+        foreach ([(string) $dev->device_id, trim((string) ($dev->hostname ?? ''))] as $lk) {
+            if ($lk !== '' && isset($deviceMap[$lk])) {
+                $mapped = is_array($deviceMap[$lk]) ? $deviceMap[$lk] : [$deviceMap[$lk]];
+                foreach ($mapped as $mv) {
+                    $pushIfAllowed((string) $mv);
+                }
+            }
+        }
+
+        // 2. Hostname
+        $host = trim((string) ($dev->hostname ?? ''));
+        $pushIfAllowed($host);
+
+        // 3. sysName
+        $sys = trim((string) ($dev->sysName ?? ''));
+        $pushIfAllowed($sys);
+
+        // 4. Short names
+        if ($host !== '' && filter_var($host, FILTER_VALIDATE_IP) === false && str_contains($host, '.')) {
+            $pushIfAllowed(explode('.', $host, 2)[0]);
+        }
+        if ($sys !== '' && filter_var($sys, FILTER_VALIDATE_IP) === false && str_contains($sys, '.')) {
+            $pushIfAllowed(explode('.', $sys, 2)[0]);
+        }
+
+        // 5. Primary IP
+        $ip = DeviceMatcher::normalizeIp((string) ($dev->ip ?? ''));
+        if ($ip !== null) {
+            $pushIfAllowed($ip);
+        }
+
+        // 6. Other IPs / remaining allowed entries
+        foreach ($allowedMap as $rem) {
+            if (count($ordered) >= $maxNames) {
+                break;
+            }
+            $ordered[] = $rem;
+        }
+
+        return $ordered;
     }
 
     /**

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'src/Services/GraylogClient.php'
+      - 'src/Services/FleetExplorerService.php'
       - 'tests/graylog-live-contract.php'
       - 'docs/graylog-pipeline-rules.txt'
       - '.github/workflows/graylog-live.yml'

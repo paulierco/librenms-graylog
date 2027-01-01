@@ -133,6 +133,22 @@ $msgs = glReq('POST', '/api/search/messages', [
 liveCheck($msgs['status'] === 200 && count($msgs['json']['datarows'] ?? []) === 10, 'POST /api/search/messages returns 10 rows', $msgs['body']);
 liveCheck(! array_key_exists('total_results', (array) ($msgs['json']['metadata'] ?? [])), 'Graylog metadata omits total_results as expected');
 
+// 3b. Verify POST /api/search/messages accepts a 500-name source:(...) OR query
+$names500 = [];
+for ($i = 1; $i <= 500; $i++) {
+    $names500[] = sprintf('"ci-live-500-%03d.example.test"', $i);
+}
+$query500 = 'source:('.implode(' OR ', $names500).')';
+$res500 = glReq('POST', '/api/search/messages', [
+    'query' => $query500,
+    'timerange' => ['type' => 'relative', 'from' => 3600],
+    'size' => 1,
+    'from' => 0,
+    'sort' => 'timestamp',
+    'sort_order' => 'Descending',
+]);
+liveCheck($res500['status'] === 200 && is_array($res500['json']['datarows'] ?? null), 'POST /api/search/messages accepts 500-name source OR query (len='.strlen($query500).')', 'HTTP '.$res500['status'].' '.substr($res500['body'], 0, 300));
+
 // 4. Timestamp count aggregation returns 40
 $cntAgg = glReq('POST', '/api/search/aggregate', [
     'query' => '*',

@@ -268,14 +268,7 @@
     }
 
     function composeFlatQuery(baseQuery, extraTerms) {
-        var parts = [];
-        var base = String(baseQuery == null ? '' : baseQuery).trim();
-        if (base !== '') parts.push('(' + base + ')');
-        (extraTerms || []).forEach(function (t) {
-            var clean = String(t == null ? '' : t).trim();
-            if (clean !== '') parts.push(clean);
-        });
-        return parts.join(' AND ');
+        return H.composeFlatQuery(baseQuery, extraTerms);
     }
 
     function syncUnsavedQuery() {

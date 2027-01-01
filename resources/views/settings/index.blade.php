@@ -8,7 +8,8 @@
     $advError = $errors->has('timeout') || $errors->has('cache_ttl') || $errors->has('default_range') || $errors->has('default_limit');
     $currentMode = old('access_mode', $settings['access_mode'] ?? 'read_only');
     $savedStreamList = (string) old('default_streams', $settings['default_streams'] ?? '');
-    $oldStreamIds = old('default_streams_ids');
+    $hadOldStreamList = old('default_streams_mode') === 'list';
+    $oldStreamIds = $hadOldStreamList ? (array) old('default_streams_ids', []) : null;
     $useStreamList = ! empty($streamsLoaded);
 @endphp
 <div class="container-fluid gl-wrap" style="max-width:980px;">
@@ -348,6 +349,17 @@
                 '<td class="text-center"><button type="button" class="btn btn-danger btn-xs gl-rm-filter-btn" title="Remove" aria-label="Remove saved search">&times;</button></td>';
             filtersBody.appendChild(tr);
         });
+    }
+
+    var settingsForm = document.getElementById('gl-settings-form');
+    var advDetails = document.getElementById('gl-settings-advanced');
+    if (settingsForm && advDetails) {
+        settingsForm.addEventListener('invalid', function (ev) {
+            if (ev.target && advDetails.contains(ev.target)) {
+                advDetails.open = true;
+                setTimeout(function () { try { ev.target.focus(); } catch (e) {} }, 0);
+            }
+        }, true);
     }
 
     var btn = document.getElementById('gl-test-btn');

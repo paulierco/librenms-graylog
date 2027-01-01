@@ -35,6 +35,7 @@
      data-search-url="{{ route('graylog_plugin.explorer.search') }}"
      data-export-url="{{ ! empty($canExport) ? route('graylog_plugin.explorer.export') : '' }}"
      data-device-base-url="{{ url('/device') }}"
+     data-device-tab-enabled="{{ ! empty($deviceTabEnabled) ? '1' : '0' }}"
      data-identity-url="{{ ! empty($isAdmin) ? route('graylog_plugin.identity') : '' }}"
      data-default-range="{{ $rangeInt }}"
      data-default-limit="{{ $initLimit }}"
@@ -152,7 +153,8 @@
             </div>
         </div>
 
-        {{-- 3. Result title + warnings --}}
+        {{-- 3. Result title + scope warning banner --}}
+        <div id="gl-exp-scope-warn" class="alert alert-warning" style="display:none;" role="status"></div>
         <div style="margin-bottom:10px;">
             <h1 id="gl-exp-title" class="gl-status-title" style="font-size:20px;">Searching logs&hellip;</h1>
             <div id="gl-exp-sub" class="gl-status-sub"></div>
@@ -239,9 +241,12 @@
     var searchUrl = root.getAttribute('data-search-url');
     var exportUrl = root.getAttribute('data-export-url') || '';
     var deviceBaseUrl = String(root.getAttribute('data-device-base-url') || '/device').replace(/\/+$/, '');
+    var deviceTabEnabled = root.getAttribute('data-device-tab-enabled') !== '0';
     var identityUrl = root.getAttribute('data-identity-url') || '';
     var eventCatalog = {};
     try { eventCatalog = JSON.parse(root.getAttribute('data-event-catalog-json') || '{}') || {}; } catch (e) {}
+
+    var initParsed = H.parseFlatQuery(root.getAttribute('data-initial-q') || '');
 
     var tzKey = 'librenms_graylog_tz_v1';
     var savedTz = 'local';
@@ -252,6 +257,8 @@
 
     var state = {
         q: root.getAttribute('data-initial-q') || '',
+        baseQuery: initParsed.baseQuery,
+        extraTerms: initParsed.extraTerms,
         locationId: root.getAttribute('data-initial-loc') !== '0' ? (root.getAttribute('data-initial-loc') || '') : '',
         os: root.getAttribute('data-initial-os') || '',
         groupId: root.getAttribute('data-initial-group') !== '0' ? (root.getAttribute('data-initial-group') || '') : '',
@@ -291,6 +298,7 @@
     var clearBtn = document.getElementById('gl-exp-clear');
     var titleEl = document.getElementById('gl-exp-title');
     var subEl = document.getElementById('gl-exp-sub');
+    var scopeWarnEl = document.getElementById('gl-exp-scope-warn');
     var errBox = document.getElementById('gl-exp-error');
     var devListEl = document.getElementById('gl-exp-devices');
     var histoEl = document.getElementById('gl-exp-histogram');
@@ -334,7 +342,84 @@
     }
 
     function syncUnsaved() {
-        if (qEl) state.q = String(qEl.value || '').trim();
+        if (!qEl) return;
+        var cur = String(qEl.value || '').trim();
+        var composed = H.composeFlatQuery(state.baseQuery, state.extraTerms);
+        if (cur !== composed) {
+            var parsed = H.parseFlatQuery(cur);
+            state.baseQuery = parsed.baseQuery;
+            state.extraTerms = parsed.extraTerms;
+            state.q = cur;
+        }
+    }
+
+    function appendFlatTerm(term) {
+        var clean = String(term == null ? '' : term).trim();
+        if (!clean) return;
+        syncUnsaved();
+        if (state.extraTerms.indexOf(clean) === -1) {
+            state.extraTerms.push(clean);
+        }
+        state.q = H.composeFlatQuery(state.baseQuery, state.extraTerms);
+        if (qEl) qEl.value = state.q;
+        state.page = 1;
+        runSearch();
+    }
+
+    function formatExplorerHeader(data) {
+        var d = data || {};
+        var rows = Array.isArray(d.rows) ? d.rows : [];
+        var whichCount = Array.isArray(d.which_devices) ? d.which_devices.length : 0;
+        var matched = Number(d.matched_devices_count || 0);
+        var searched = Number(d.searched_devices_count != null ? d.searched_devices_count : matched);
+        var hasExact = typeof d.total === 'number';
+        var total = hasExact ? Number(d.total) : rows.length;
+        var msgWord = total === 1 ? 'message' : 'messages';
+        var devWord = matched === 1 ? 'device' : 'devices';
+        var pageNum = Number(d.page || 1);
+
+        var title = '';
+        var notes = [];
+        if (hasExact && (rows.length < total || pageNum > 1)) {
+            title = total.toLocaleString() + ' ' + msgWord;
+            notes.push('The ' + rows.length.toLocaleString() + ' ' + (rows.length === 1 ? 'message' : 'messages') + ' on this page are from ' + whichCount.toLocaleString() + ' ' + (whichCount === 1 ? 'device' : 'devices') + '. ' + searched.toLocaleString() + ' ' + (searched === 1 ? 'device' : 'devices') + ' searched.');
+        } else if (hasExact) {
+            title = total.toLocaleString() + ' ' + msgWord + ' on ' + whichCount.toLocaleString() + ' of ' + matched.toLocaleString() + ' ' + devWord;
+        } else {
+            title = rows.length.toLocaleString() + ' shown on ' + whichCount.toLocaleString() + ' of ' + matched.toLocaleString() + ' ' + devWord;
+        }
+        if (d.includes_unmanaged) {
+            notes.push('Includes sources not in LibreNMS.');
+        }
+        if (Number(d.other_server_count || 0) > 0) {
+            var oc = Number(d.other_server_count);
+            notes.push(oc.toLocaleString() + ' ' + (oc === 1 ? 'device is' : 'devices are') + ' on another Graylog server and not searched.');
+        }
+        return { title: title, subtitle: notes.join(' ') };
+    }
+
+    function computeExplorerPaging(ctx) {
+        var c = ctx || {};
+        var page = Number(c.page || 1);
+        var limit = Number(c.limit || 50);
+        var rowCount = Number(c.rowCount || 0);
+        var hasExact = typeof c.total === 'number';
+        var offset = (page - 1) * limit;
+        var fromRow = rowCount > 0 ? offset + 1 : 0;
+        var toRow = offset + rowCount;
+        var atHardLimit = (offset + limit) >= 10000;
+        var label = '0 messages';
+        if (rowCount > 0) {
+            label = hasExact
+                ? (fromRow + ' to ' + toRow + ' of ' + Number(c.total).toLocaleString())
+                : (fromRow + ' to ' + toRow);
+            if (atHardLimit) label += ' · Narrow the search to see older logs';
+        }
+        return {
+            label: label,
+            disablePrev: page <= 1,
+            disableNext: atHardLimit || (hasExact ? toRow >= Number(c.total) : rowCount < limit)
+        };
     }
 
     function buildParams() {
@@ -398,7 +483,27 @@
             sp.appendChild(b);
             chipsEl.appendChild(sp);
         }
-        if (state.q) add('Search: ' + (state.q.length > 36 ? state.q.slice(0, 36) + '…' : state.q), false, 'Remove search text', function () { state.q = ''; if (qEl) qEl.value = ''; state.page = 1; runSearch(); });
+        if (state.baseQuery) {
+            var baseChip = H.formatTermChipLabel(state.baseQuery, eventCatalog);
+            var bLabel = baseChip.isEvent ? baseChip.label : ('Search: ' + (state.baseQuery.length > 36 ? state.baseQuery.slice(0, 36) + '…' : state.baseQuery));
+            add(bLabel, baseChip.isExc, 'Remove search text', function () {
+                state.baseQuery = '';
+                state.q = H.composeFlatQuery('', state.extraTerms);
+                if (qEl) qEl.value = state.q;
+                state.page = 1;
+                runSearch();
+            });
+        }
+        (state.extraTerms || []).forEach(function (term, idx) {
+            var info = H.formatTermChipLabel(term, eventCatalog);
+            add(info.label, info.isExc, (info.isExc ? 'Stop hiding ' : 'Remove ') + info.label, function () {
+                state.extraTerms.splice(idx, 1);
+                state.q = H.composeFlatQuery(state.baseQuery, state.extraTerms);
+                if (qEl) qEl.value = state.q;
+                state.page = 1;
+                runSearch();
+            });
+        });
         if (state.locationId) add(selectedText(locEl) || ('Location #' + state.locationId), false, 'Remove location filter', function () { state.locationId = ''; if (locEl) locEl.value = ''; state.page = 1; runSearch(); });
         if (state.os) add(state.os, false, 'Remove system filter', function () { state.os = ''; if (osEl) osEl.value = ''; state.page = 1; runSearch(); });
         if (state.groupId) add(selectedText(grpEl) || ('Group #' + state.groupId), false, 'Remove group filter', function () { state.groupId = ''; if (grpEl) grpEl.value = ''; state.page = 1; runSearch(); });
@@ -489,6 +594,16 @@
             meta.textContent = d.first_ts ? ('First at ' + H.formatAxisTimeInMode(d.first_ts, state.tzMode)) : '';
             left.appendChild(name);
             left.appendChild(meta);
+            if (d.name_ambiguous) {
+                var amb = document.createElement('span');
+                amb.className = 'label label-warning';
+                amb.style.fontSize = '9px';
+                amb.style.alignSelf = 'flex-start';
+                amb.style.marginTop = '2px';
+                amb.title = 'Logs sent with a shared name are not included';
+                amb.textContent = 'Name not clear';
+                left.appendChild(amb);
+            }
             var cnt = document.createElement('span');
             cnt.className = 'gl-facet-count';
             cnt.textContent = Number(d.count || 0).toLocaleString();
@@ -545,14 +660,10 @@
 
             var devPorts = row.device_id ? (state.portsByDevice[String(row.device_id)] || []) : [];
             var devUrlBase = row.device_url || (row.device_id ? (deviceBaseUrl + '/' + row.device_id) : '');
+            var devLinkHref = deviceTabEnabled ? (devUrlBase + '/graylog7') : devUrlBase;
             var devHtml = row.device_id
-                ? '<a href="' + H.esc(devUrlBase + '/graylog7') + '" onclick="event.stopPropagation();"><strong>' + H.esc(row.device_hostname || row.source) + '</strong></a>'
+                ? '<a href="' + H.esc(devLinkHref) + '" onclick="event.stopPropagation();"><strong>' + H.esc(row.device_hostname || row.source) + '</strong></a>'
                 : '<code>' + H.esc(row.source || row.gl2_remote_ip) + '</code>';
-            if (row.name_ambiguous) {
-                devHtml += identityUrl
-                    ? ' <div><a href="' + H.esc(identityUrl + '?q=' + encodeURIComponent(row.device_hostname || '')) + '" class="label label-warning" onclick="event.stopPropagation();">Name not clear</a></div>'
-                    : ' <div><span class="label label-warning">Name not clear</span></div>';
-            }
 
             var evParts = [];
             if (row.normalized_event) {
@@ -603,22 +714,13 @@
                     runSearch();
                 },
                 onHidePattern: function (pat) {
-                    syncUnsaved();
                     var escPat = String(pat).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-                    state.q = (state.q ? '(' + state.q + ') AND ' : '') + 'NOT "' + escPat + '"';
-                    if (qEl) qEl.value = state.q;
-                    state.page = 1;
-                    runSearch();
+                    appendFlatTerm('NOT "' + escPat + '"');
                 }
             }));
             td.appendChild(H.buildFieldsGrid(row, function (field, val, exclude) {
-                syncUnsaved();
                 var ev = String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-                var term = (exclude ? 'NOT ' : '') + field + ':"' + ev + '"';
-                state.q = (state.q ? '(' + state.q + ') AND ' : '') + term;
-                if (qEl) qEl.value = state.q;
-                state.page = 1;
-                runSearch();
+                appendFlatTerm((exclude ? 'NOT ' : '') + field + ':"' + ev + '"');
             }));
             detailTr.appendChild(td);
             H.bindExpandableRow(tr, detailTr, rKey, state.openRowKeys);
@@ -628,26 +730,29 @@
     }
 
     function updateHeader(data) {
-        if (!titleEl) return;
-        var rows = data.rows || [];
-        var whichCount = Array.isArray(data.which_devices) ? data.which_devices.length : 0;
-        var matched = Number(data.matched_devices_count || 0);
-        var searched = Number(data.searched_devices_count != null ? data.searched_devices_count : matched);
-        var hasExact = typeof data.total === 'number';
-        var msgNum = hasExact ? data.total : rows.length;
-        var msgWord = msgNum === 1 ? 'message' : 'messages';
-        var devWord = matched === 1 ? 'device' : 'devices';
-        titleEl.textContent = (hasExact ? msgNum.toLocaleString() : (rows.length + ' shown'))
-            + ' ' + msgWord + ' on ' + whichCount.toLocaleString() + ' of ' + matched.toLocaleString() + ' ' + devWord;
-
-        var notes = [];
-        if (whichCount > 0) notes.push('Device list counts are on this page.');
-        if (data.truncated_scope) notes.push('Searched ' + searched.toLocaleString() + ' of ' + matched.toLocaleString() + ' devices (narrow filters to search all).');
-        if (Number(data.other_server_count || 0) > 0) {
-            var oCnt = Number(data.other_server_count);
-            notes.push(oCnt.toLocaleString() + ' ' + (oCnt === 1 ? 'device is' : 'devices are') + ' on another Graylog server and not searched.');
+        if (scopeWarnEl) {
+            if (data && data.truncated_scope && data.scope_warning) {
+                scopeWarnEl.textContent = data.scope_warning;
+                scopeWarnEl.style.display = 'block';
+            } else {
+                scopeWarnEl.style.display = 'none';
+            }
         }
-        if (subEl) subEl.textContent = notes.join(' ');
+        var h = formatExplorerHeader(data);
+        if (titleEl) titleEl.textContent = h.title;
+        if (subEl) subEl.textContent = h.subtitle;
+    }
+
+    function updatePaging() {
+        var pg = computeExplorerPaging({
+            page: state.page,
+            limit: state.limit,
+            rowCount: state.lastRows.length,
+            total: state.lastMeta ? state.lastMeta.total : null
+        });
+        if (pageInfo) pageInfo.textContent = pg.label;
+        if (prevBtn) prevBtn.disabled = pg.disablePrev;
+        if (nextBtn) nextBtn.disabled = pg.disableNext;
     }
 
     var activeCtrl = null;
@@ -679,6 +784,7 @@
                 if (typeof fd.total === 'number' && state.lastMeta) {
                     state.lastMeta.total = fd.total;
                     updateHeader(state.lastMeta);
+                    updatePaging();
                 }
                 H.renderHistogramBars(histoEl, fd.histogram || [], {
                     tzMode: state.tzMode,
@@ -752,15 +858,7 @@
                 updateHeader(data);
                 renderWhichDevices(data.which_devices || []);
                 renderRows(state.lastRows);
-
-                var offset = (state.page - 1) * state.limit;
-                var fromRow = state.lastRows.length ? offset + 1 : 0;
-                var toRow = offset + state.lastRows.length;
-                var hasExact = typeof data.total === 'number';
-                var totalLbl = hasExact ? data.total.toLocaleString() : (data.total_label || (state.lastRows.length + ' or more'));
-                if (pageInfo) pageInfo.textContent = state.lastRows.length ? (fromRow + ' to ' + toRow + ' of ' + totalLbl) : '0 messages';
-                if (prevBtn) prevBtn.disabled = state.page <= 1;
-                if (nextBtn) nextBtn.disabled = hasExact ? (toRow >= data.total) : (state.lastRows.length < state.limit);
+                updatePaging();
                 if (data.deep_link && deepLink) { deepLink.href = data.deep_link; deepLink.style.display = ''; }
 
                 if (data.facets_deferred && state.lastRows.length >= 0 && Number(data.matched_devices_count || 0) > 0) {
@@ -842,7 +940,8 @@
     if (zoomOutBtn) zoomOutBtn.addEventListener('click', function () { syncUnsaved(); restoreZoom(); });
 
     if (clearBtn) clearBtn.addEventListener('click', function () {
-        state.q = ''; state.locationId = ''; state.os = ''; state.groupId = ''; state.eventType = '';
+        state.q = ''; state.baseQuery = ''; state.extraTerms = [];
+        state.locationId = ''; state.os = ''; state.groupId = ''; state.eventType = '';
         state.level = ''; state.deviceId = ''; state.deviceLabel = ''; state.page = 1;
         [qEl, locEl, osEl, grpEl, evEl, lvlEl].forEach(function (el) { if (el) el.value = ''; });
         if (state.from && state.to) { resetLastHour(); return; }

@@ -224,6 +224,73 @@
         return { label: (isExc ? 'Hide ' : '') + clean, title: raw, isExc: isExc, isEvent: false };
     }
 
+    function composeFlatQuery(baseQuery, extraTerms) {
+        var parts = [];
+        var base = String(baseQuery == null ? '' : baseQuery).trim();
+        if (base !== '') parts.push('(' + base + ')');
+        var seen = {};
+        (extraTerms || []).forEach(function (t) {
+            var clean = String(t == null ? '' : t).trim();
+            if (clean !== '' && !seen[clean]) {
+                seen[clean] = true;
+                parts.push(clean);
+            }
+        });
+        return parts.join(' AND ');
+    }
+
+    function parseFlatQuery(rawQuery) {
+        var raw = String(rawQuery == null ? '' : rawQuery).trim();
+        if (!raw) return { baseQuery: '', extraTerms: [] };
+        // Split top-level " AND " segments respecting quotes and parens
+        var parts = [];
+        var cur = '';
+        var depth = 0;
+        var inQuote = false;
+        for (var i = 0; i < raw.length; i++) {
+            var ch = raw[i];
+            if (ch === '\\' && inQuote && i + 1 < raw.length) {
+                cur += ch + raw[i + 1];
+                i++;
+                continue;
+            }
+            if (ch === '"') { inQuote = !inQuote; cur += ch; continue; }
+            if (!inQuote) {
+                if (ch === '(') depth++;
+                else if (ch === ')') depth = Math.max(0, depth - 1);
+                if (depth === 0 && raw.slice(i, i + 5).toUpperCase() === ' AND ') {
+                    if (cur.trim() !== '') parts.push(cur.trim());
+                    cur = '';
+                    i += 4;
+                    continue;
+                }
+            }
+            cur += ch;
+        }
+        if (cur.trim() !== '') parts.push(cur.trim());
+        if (parts.length <= 1) return { baseQuery: raw, extraTerms: [] };
+
+        var first = parts[0];
+        var baseQuery = first;
+        var startIdx = 1;
+        if (first.length >= 2 && first.charAt(0) === '(' && first.charAt(first.length - 1) === ')') {
+            baseQuery = first.slice(1, -1).trim();
+        } else if (/^NOT\s+/i.test(first)) {
+            baseQuery = '';
+            startIdx = 0;
+        }
+        var extraTerms = [];
+        var seen = {};
+        for (var j = startIdx; j < parts.length; j++) {
+            var t = parts[j].trim();
+            if (t !== '' && !seen[t]) {
+                seen[t] = true;
+                extraTerms.push(t);
+            }
+        }
+        return { baseQuery: baseQuery, extraTerms: extraTerms };
+    }
+
     function computeSeverityCounts(st) {
         var s = st || {};
         var err = Number(s.error || 0);
@@ -622,6 +689,8 @@
         buildHidePatternFromRow: buildHidePatternFromRow,
         humanRangeLabel: humanRangeLabel,
         formatTermChipLabel: formatTermChipLabel,
+        composeFlatQuery: composeFlatQuery,
+        parseFlatQuery: parseFlatQuery,
         computeSeverityCounts: computeSeverityCounts,
         sevKey: sevKey,
         sevBadge: sevBadge,

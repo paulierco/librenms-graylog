@@ -832,14 +832,18 @@ final class GraylogClient
      *
      * @return array{streams: array<int, array<string, mixed>>, error: string|null}
      */
-    public function listStreams(): array
+    public function listStreams(?int $timeoutSeconds = null): array
     {
         if (! $this->isConfigured()) {
             return ['streams' => [], 'error' => 'Graylog is not configured.'];
         }
 
         try {
-            $res = $this->readRequest()->get('/api/streams');
+            $req = $this->readRequest();
+            if ($timeoutSeconds !== null) {
+                $req = $req->timeout(max(1, min(30, $timeoutSeconds)));
+            }
+            $res = $req->get('/api/streams');
             if (! $res->successful()) {
                 return ['streams' => [], 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
             }
