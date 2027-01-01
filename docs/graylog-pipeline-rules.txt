@@ -19,8 +19,10 @@ end
 
 rule "librenms_normalize_bgp_down"
 when
-  regex("(?i)\\bbgp\\b.*\\bfrom\\s+\\S+\\s+to\\s+(?:idle|down|active|connect|opensent)\\b", to_string($message.message)).matches ||
-  (!regex("(?i)\\bbgp\\b.*\\b(?:from\\s+\\S+\\s+to\\s+established|\\bestablished\\b)", to_string($message.message)).matches &&
+  regex("(?i)\\bbgp\\b.*\\b(?:from\\s+established\\s+to\\s+(?:idle|down|active|connect|opensent|openconfirm)|old\\s+state\\s+established\\b.*\\bnew\\s+state\\s+(?:idle|down|active|connect|opensent|openconfirm)|established\\s*->\\s*(?:idle|down|active|connect|opensent|openconfirm)|(?:from\\s+\\S+\\s+to|old\\s+state\\s+\\S+\\b.*\\bnew\\s+state|\\S+\\s*->)\\s*down)\\b", to_string($message.message)).matches ||
+  (!regex("(?i)\\bbgp\\b.*\\b(?:from\\s+\\S+\\s+to|old\\s+state\\s+\\S+\\b.*\\bnew\\s+state|\\S+\\s*->)\\s*\\S+\\b", to_string($message.message)).matches &&
+   (!regex("(?i)\\bbgp\\b.*\\b(?:from\\s+\\S+\\s+to\\s+established|new\\s+state\\s+established|->\\s*established|\\bestablished\\b)", to_string($message.message)).matches ||
+    regex("(?i)\\bbgp\\b.*\\blast\\s+state\\s+established\\b", to_string($message.message)).matches) &&
    regex("(?i)\\b(bgp\\b.*(down|reset|notification|hold\\s+timer|peer\\s+disconnected)|bgp\\b.*\\bstate\\b.*\\bidle\\b|BGP-\\d-ADJCHANGE.*\\bDown\\b)", to_string($message.message)).matches)
 then
   set_field("network_event", "routing.bgp.down");
@@ -35,9 +37,9 @@ end
 
 rule "librenms_normalize_vpn_down"
 when
-  regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\bfrom\\s+\\S+\\s+to\\s+down\\b", to_string($message.message)).matches ||
-  (!regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\bfrom\\s+\\S+\\s+to\\s+up\\b", to_string($message.message)).matches &&
-   (regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:is\\s+down|went\\s+down|negotiation\\s+failed|failed\\s+to|could\\s+not\\s+set\\s+up|peer[-_\\s]?dead|deleted|expired)\\b", to_string($message.message)).matches ||
+  regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:from\\s+\\S+\\s+to|old\\s+state\\s+\\S+\\b.*\\bnew\\s+state|\\S+\\s*->)\\s*down\\b", to_string($message.message)).matches ||
+  (!regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:from\\s+\\S+\\s+to|old\\s+state\\s+\\S+\\b.*\\bnew\\s+state|\\S+\\s*->)\\s*(?:up|established)\\b", to_string($message.message)).matches &&
+   (regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:is\\s+down|went\\s+down|negotiation\\s+failed|failed\\s+to|could\\s+not\\s+set\\s+up)\\b", to_string($message.message)).matches ||
     (regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(down|failed|deleted|peer[-_\\s]?dead|expired|error)\\b", to_string($message.message)).matches &&
      !regex("(?i)\\b(?:no\\s+error|without\\s+error|0\\s+errors?)\\b", to_string($message.message)).matches &&
      !regex("(?i)\\b(vpn|ipsec|ike|tunnel)\\b.*\\b(?:up|established)\\b", to_string($message.message)).matches)))

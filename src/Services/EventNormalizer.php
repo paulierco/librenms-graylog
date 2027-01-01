@@ -119,12 +119,16 @@ final class EventNormalizer
             return 'security.loop.detected';
         }
 
-        // BGP: decide by final state transition first so "from Established to Idle/down" matches,
-        // while "from Idle to Established" and "established after idle" return null.
-        if (preg_match('/\bbgp\b.*\bfrom\s+\S+\s+to\s+(?:idle|down|active|connect|opensent)\b/i', $msg) === 1) {
+        // BGP: decide by final state transition first ("from X to Y", "old state X ... new state Y", "X -> Y").
+        // A two-state transition counts as down only when old state was Established (to non-Established) or new state is down.
+        $bgpDownTransition = preg_match('/\bbgp\b.*\b(?:from\s+established\s+to\s+(?:idle|down|active|connect|opensent|openconfirm)|old\s+state\s+established\b.*\bnew\s+state\s+(?:idle|down|active|connect|opensent|openconfirm)|established\s*->\s*(?:idle|down|active|connect|opensent|openconfirm)|(?:from\s+\S+\s+to|old\s+state\s+\S+\b.*\bnew\s+state|\S+\s*->)\s*down)\b/i', $msg) === 1;
+        $bgpAnyTransition = preg_match('/\bbgp\b.*\b(?:from\s+\S+\s+to|old\s+state\s+\S+\b.*\bnew\s+state|\S+\s*->)\s*\S+\b/i', $msg) === 1;
+        if ($bgpDownTransition) {
             return 'routing.bgp.down';
         }
-        if (preg_match('/\bbgp\b.*\b(?:from\s+\S+\s+to\s+established|\bestablished\b)/i', $msg) !== 1
+        if (! $bgpAnyTransition
+            && (preg_match('/\bbgp\b.*\b(?:from\s+\S+\s+to\s+established|new\s+state\s+established|->\s*established|\bestablished\b)/i', $msg) !== 1
+                || preg_match('/\bbgp\b.*\blast\s+state\s+established\b/i', $msg) === 1)
             && preg_match('/\b(bgp\b.*(down|reset|notification|hold\s+timer|peer\s+disconnected)|bgp\b.*\bstate\b.*\bidle\b|BGP-\d-ADJCHANGE.*\bDown\b)/i', $msg) === 1) {
             return 'routing.bgp.down';
         }
@@ -133,12 +137,13 @@ final class EventNormalizer
             return 'routing.ospf.down';
         }
 
-        // VPN/IPsec/IKE/tunnel: decide by final state / explicit failure rather than rejecting any "up".
-        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\bfrom\s+\S+\s+to\s+down\b/i', $msg) === 1) {
+        // VPN/IPsec/IKE/tunnel: decide by final state transition ("from X to Y", "old state X ... new state Y", "X -> Y")
+        // or explicit outage phrases; do not treat "SA deleted" as down when the tunnel is up/established.
+        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:from\s+\S+\s+to|old\s+state\s+\S+\b.*\bnew\s+state|\S+\s*->)\s*down\b/i', $msg) === 1) {
             return 'vpn.tunnel.down';
         }
-        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\bfrom\s+\S+\s+to\s+up\b/i', $msg) !== 1) {
-            if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:is\s+down|went\s+down|negotiation\s+failed|failed\s+to|could\s+not\s+set\s+up|peer[-_\s]?dead|deleted|expired)\b/i', $msg) === 1) {
+        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:from\s+\S+\s+to|old\s+state\s+\S+\b.*\bnew\s+state|\S+\s*->)\s*(?:up|established)\b/i', $msg) !== 1) {
+            if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:is\s+down|went\s+down|negotiation\s+failed|failed\s+to|could\s+not\s+set\s+up)\b/i', $msg) === 1) {
                 return 'vpn.tunnel.down';
             }
             if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(down|failed|deleted|peer[-_\s]?dead|expired|error)\b/i', $msg) === 1

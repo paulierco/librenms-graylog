@@ -82,9 +82,9 @@ final class AiEvidenceService
             $s
         ) ?? $s;
 
-        // Network config keys: "radius-server [host X] key 7 110A...", "tacacs[-server] [host X] key foo", "key-string 7 0822...", "pre-shared-key abc"
+        // Network config keys: "radius-server [host X [opts...]] key 7 110A...", "tacacs[-server] [host X [opts...]] key foo", "key-string 7 0822...", "pre-shared-key abc"
         $s = preg_replace(
-            '/\b((?:radius|tacacs)(?:[-_]server)?(?:\s+host\s+\S+)?\s+key|key-string|pre[-_\s]?shared[-_\s]?key)\s+(?:[0-9]\s+)?(?:"[^"]*"|\'[^\']*\'|\S+)/i',
+            '/\b((?:radius|tacacs)(?:[-_]server)?(?:\s+host\s+\S+(?:\s+(?!key\b)[A-Za-z0-9._:\/-]+){0,12})?\s+key|key-string|pre[-_\s]?shared[-_\s]?key)\s+(?:[0-9]\s+)?(?:"[^"]*"|\'[^\']*\'|\S+)/i',
             '$1 [REDACTED]',
             $s
         ) ?? $s;

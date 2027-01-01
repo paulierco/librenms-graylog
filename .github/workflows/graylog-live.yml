@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/Services/GraylogClient.php'
       - 'tests/graylog-live-contract.php'
+      - 'docs/graylog-pipeline-rules.txt'
       - '.github/workflows/graylog-live.yml'
   schedule:
     - cron: '17 3 * * 1'

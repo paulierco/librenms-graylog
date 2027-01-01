@@ -236,4 +236,24 @@ liveCheck($startRes['status'] === 200 && is_array($startRes['json']) && $startRe
 $startPoll = waitForInputState($inputId, 'RUNNING', 20);
 liveCheck($startPoll['ok'], 'Input actually reached RUNNING state within 20s', $startPoll['detail']);
 
+// 9. Parse every pipeline rule in docs/graylog-pipeline-rules.txt against POST /api/system/pipelines/rule/parse
+$rulesFile = __DIR__.'/../docs/graylog-pipeline-rules.txt';
+$rulesText = is_file($rulesFile) ? (string) file_get_contents($rulesFile) : '';
+preg_match_all('/^rule\s+"([^"]+)".*?^end\s*$/ms', $rulesText, $ruleMatches, PREG_SET_ORDER);
+liveCheck(count($ruleMatches) >= 10, 'Found pipeline rules in docs/graylog-pipeline-rules.txt (count='.count($ruleMatches).')');
+foreach ($ruleMatches as $rm) {
+    $ruleName = $rm[1];
+    $ruleSource = $rm[0];
+    $parseRes = glReq('POST', '/api/system/pipelines/rule/parse', [
+        'title' => $ruleName,
+        'source' => $ruleSource,
+    ]);
+    $parseErrors = is_array($parseRes['json'] ?? null) ? ($parseRes['json']['errors'] ?? null) : null;
+    liveCheck(
+        $parseRes['status'] === 200 && empty($parseErrors),
+        "Pipeline rule \"{$ruleName}\" parses cleanly in Graylog",
+        'HTTP '.$parseRes['status'].' '.$parseRes['body']
+    );
+}
+
 echo "\nSUMMARY: {$passed} live Graylog 7 contract checks passed.\n";

@@ -200,6 +200,19 @@ try {
         ['BGP peer 192.0.2.1 changed state from Idle to Established', null],
         ['tunnel interface up, no error', null],
         ['IPsec tunnel HQ state changed from down to up', null],
+        // Step 1a follow-up cases
+        ['BGP neighbor 192.0.2.1 old state Established new state Idle', 'routing.bgp.down'],
+        ['BGP peer 192.0.2.1 (old state Established event HoldTime new state Idle)', 'routing.bgp.down'],
+        ['bgp peer 192.0.2.1 went down, last state Established', 'routing.bgp.down'],
+        ['BGP peer 192.0.2.1 changed state from Established to Active', 'routing.bgp.down'],
+        ['tunnel HQ status: up -> down', 'vpn.tunnel.down'],
+        ['BGP peer 192.0.2.1 changed state from Idle to Connect', null],
+        ['BGP peer 192.0.2.1 changed state from Idle to Active', null],
+        ['BGP peer 192.0.2.1 changed state from Active to OpenSent', null],
+        ['BGP peer 192.0.2.1 (old state OpenConfirm event RecvKeepAlive new state Established)', null],
+        ['tunnel HQ status: down -> up', null],
+        ['IKE SA deleted, rekey completed, tunnel up', null],
+        ['IPsec phase1 tunnel HQ established, previous SA deleted', null],
     ];
     foreach ($evCases as [$msg, $expected]) {
         $got = EventNormalizer::classify($msg);
@@ -237,11 +250,17 @@ try {
     $rText3 = AiEvidenceService::redactSensitiveText('{"a":{"password":"two words"}}');
     $rKeep1 = AiEvidenceService::redactSensitiveText('Password required for user bob');
     $rKeep2 = AiEvidenceService::redactSensitiveText('token expired for user');
+    $rText4 = AiEvidenceService::redactSensitiveText('radius-server host 192.0.2.1 auth-port 1812 acct-port 1813 key 7 110A');
+    $rText5 = AiEvidenceService::redactSensitiveText('tacacs-server host 192.0.2.1 port 49 timeout 5 key foo');
+    $rKeep3 = AiEvidenceService::redactSensitiveText('ssh host 192.0.2.1 key exchange failed');
     checkPr8(! str_contains($rText1, '110A'), 'FIX 2b: radius-server host ... key 7 110A hides 110A', "got \"{$rText1}\"");
     checkPr8(! str_contains($rText2, 'foo'), 'FIX 2b: tacacs-server host ... key foo hides foo', "got \"{$rText2}\"");
     checkPr8(! str_contains($rText3, 'two') && ! str_contains($rText3, 'words'), 'FIX 2b: nested JSON password="two words" hides full value', "got \"{$rText3}\"");
     checkPr8($rKeep1 === 'Password required for user bob', 'FIX 2b: keeps "Password required for user bob"', "got \"{$rKeep1}\"");
     checkPr8($rKeep2 === 'token expired for user', 'FIX 2b: keeps "token expired for user"', "got \"{$rKeep2}\"");
+    checkPr8(! str_contains($rText4, '110A'), 'Step 1b: radius-server host ... auth-port/acct-port key 7 110A hides 110A', "got \"{$rText4}\"");
+    checkPr8(! str_contains($rText5, 'foo'), 'Step 1b: tacacs-server host ... port/timeout key foo hides foo', "got \"{$rText5}\"");
+    checkPr8($rKeep3 === 'ssh host 192.0.2.1 key exchange failed', 'Step 1b: keeps "ssh host 192.0.2.1 key exchange failed"', "got \"{$rKeep3}\"");
 
     // =========================================================================
     // FIX 4: Concurrent SettingsStore::updateDeviceMap() preserves both updates
