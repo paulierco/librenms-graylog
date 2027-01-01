@@ -60,8 +60,6 @@ jobs:
                 - action.auto_create_index=false
                 - DISABLE_SECURITY_PLUGIN=true
                 - DISABLE_INSTALL_DEMO_CONFIG=true
-                - plugins.security.ssl.http.enabled=false
-                - plugins.security.disabled=true
               ulimits:
                 memlock:
                   soft: -1
