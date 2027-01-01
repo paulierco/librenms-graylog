@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 - 2027-01-01
 
 - Redesigned the Device Graylog tab around a single search row (search, time range, Live on/off, Export CSV/JSON dropdown, and Share link) with no "More" menu, active filter chips with `×` and "Clear all", and a "Saved searches" menu combining Settings filters with existing browser bookmarks.
-- Added the left "Narrow down" panel with full-window Severity counts loaded after the messages (showing "Numbers not available" on failure, never `0`) plus page-scoped counts marked "on this page" for What happened, Port (with port search and dropdown), Part of the device (with `×` to hide), and Stream.
-- Replaced the chart with a 90 px unstretched bar chart showing hover tooltips, click-to-zoom, a "Zoom out" button, and browser local time by default with a remembered UTC switch (custom date inputs follow the active timezone while requests stay in UTC).
-- Renamed views to "Messages", "Group repeats", and "With alerts and changes", added expanded row actions ("Show 5 min around it", "Hide messages like this", "Open port" when matched, and "Copy"), kept open rows and the current page intact during live refresh, and moved source identity and related tools into a collapsible "Device info & related tools" footer section.
+- Added the left "Narrow down" panel (collapsed behind a button with active filter count below 768 px) with full-window cumulative Severity counts (`Error or worse`, `Warning or worse`, `All`, plus plain-text `Without severity`) loaded after the messages (showing "Numbers not available" on failure, never `0`), plus page-scoped counts marked "on this page" for What happened, Port (with port search and dropdown), Part of the device (with `×` to hide), and Stream.
+- Replaced the chart with a 90 px unstretched bar chart showing hover tooltips, click-to-zoom, a "Zoom out" button (restoring the exact previous window, shown only after a zoom), "Reset to Last hour", and browser local time by default with a remembered UTC switch (custom date inputs follow the active timezone while requests stay in UTC).
+- Renamed views to "Messages", "Group repeats", and "With alerts and changes", added expanded row actions ("Show 5 min around it", "Hide messages like this" using the longest real consecutive phrase in the message or disabled with "No fixed text to hide", "Open port" using LibreNMS `url()` when matched, and "Copy"), kept dark-mode contrast >= 4.5:1 across footers and field buttons, and moved source identity and related tools into a collapsible "Device info & related tools" footer section.
+- Fixed live refresh to pause when the tab is hidden, defer updates with a "New messages - show" banner (checking only the newest message via `id`) when a row is open, page > 1, or scrolled down, and avoid flickering or clearing charts/numbers; fixed `highlightMsg` to match plain text safely without highlighting `NOT` words; added event-label chips, custom Settings range/limit dropdown options (`limit` clamped to 10–250 in PHP and preserved in URLs when non-default), unsaved search preservation across every filter click, and clearing old counts after failed requests.
 
 ## 1.7.0 - 2027-01-01
 
