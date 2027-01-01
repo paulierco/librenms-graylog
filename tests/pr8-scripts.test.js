@@ -35,14 +35,20 @@ if (scriptsSrc.includes('function setBaseQuery(')) {
   const m = scriptsSrc.match(/function composeFlatQuery[\s\S]*?function appendQueryTerm[\s\S]*?\n    \}/);
   const mSet = scriptsSrc.match(/function setBaseQuery[\s\S]*?\n    \}/);
   if (m && mSet) {
+    const helpersSrc = fs.readFileSync(path.join(__dirname, '../resources/views/partials/log-helpers.blade.php'), 'utf8');
+    const mHelperCompose = helpersSrc.match(/function composeFlatQuery\([\s\S]*?\n    \}/);
     const state = { q: '', extraTerms: [], page: 1 };
     const queryInput = { value: '', _baseQuery: '' };
     let loaded = 0;
     const ctx = vm.createContext({
       state,
       queryInput,
+      H: {},
       loadLogs: () => { loaded++; },
     });
+    if (mHelperCompose) {
+      vm.runInContext(mHelperCompose[0] + '\nH.composeFlatQuery = composeFlatQuery;', ctx);
+    }
     vm.runInContext(mSet[0] + '\n' + m[0], ctx);
     // 1. Search "old search" -> saved search "bgp" -> hide "app0"
     ctx.setBaseQuery('old search');

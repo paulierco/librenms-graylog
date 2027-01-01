@@ -5,6 +5,11 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
+const helpersPath = path.resolve(__dirname, '../resources/views/partials/log-helpers.blade.php');
+const helpersRaw = fs.readFileSync(helpersPath, 'utf8');
+const helpersMatch = helpersRaw.match(/<script>([\s\S]*?)<\/script>/);
+assert.ok(helpersMatch, 'log-helpers.blade.php must contain a <script> block');
+
 const bladePath = path.resolve(__dirname, '../resources/views/device/tabs/partials/scripts.blade.php');
 const rawBlade = fs.readFileSync(bladePath, 'utf8');
 const scriptMatch = rawBlade.match(/<script>([\s\S]*?)<\/script>/);
@@ -21,6 +26,7 @@ const sandbox = {
 sandbox.globalThis = sandbox;
 sandbox.window = sandbox;
 
+vm.runInNewContext(helpersMatch[1], sandbox, { filename: 'log-helpers.blade.php' });
 vm.runInNewContext(scriptSrc, sandbox, { filename: 'scripts.blade.php' });
 
 const helpers = sandbox.__glDeviceNotice;

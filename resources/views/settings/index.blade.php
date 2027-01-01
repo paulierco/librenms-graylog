@@ -1,25 +1,31 @@
 @extends('layouts.librenmsv1')
 
-@section('title', 'Graylog 7 — Settings')
+@section('title', 'Graylog — Settings')
 
 @section('content')
 @include('graylog_plugin::hooks.styles')
-<div class="container-fluid gl-wrap" style="max-width: 980px;">
+@php
+    $advError = $errors->has('timeout') || $errors->has('cache_ttl') || $errors->has('default_range') || $errors->has('default_limit');
+    $currentMode = old('access_mode', $settings['access_mode'] ?? 'read_only');
+    $savedStreamList = (string) old('default_streams', $settings['default_streams'] ?? '');
+    $hadOldStreamList = old('default_streams_mode') === 'list';
+    $oldStreamIds = $hadOldStreamList ? (array) old('default_streams_ids', []) : null;
+    $useStreamList = ! empty($streamsLoaded);
+@endphp
+<div class="container-fluid gl-wrap" style="max-width:980px;">
     @include('graylog_plugin::partials.nav', ['active' => 'settings'])
 
     <div class="gl-head">
-        <h3>
-            <i class="fa fa-cog gl-head-icon" aria-hidden="true"></i> Graylog Settings
-        </h3>
+        <h3><i class="fa fa-cog gl-head-icon" aria-hidden="true"></i> Settings</h3>
     </div>
 
     @if (session('status'))
-        <div class="alert alert-success">{{ session('status') }}</div>
+        <div class="alert alert-success" role="status">{{ session('status') }}</div>
     @endif
 
     @if ($errors->any())
-        <div class="alert alert-danger">
-            <ul style="margin-bottom: 0;">
+        <div class="alert alert-danger" role="alert">
+            <ul style="margin-bottom:0;">
                 @foreach ($errors->all() as $err)
                     <li>{{ $err }}</li>
                 @endforeach
@@ -27,13 +33,14 @@
         </div>
     @endif
 
-    <div id="gl-test-result" class="alert" style="display: none;"></div>
+    <div id="gl-test-result" class="alert" style="display:none;" role="status"></div>
 
     <form method="POST" action="{{ route('graylog_plugin.settings.save') }}" id="gl-settings-form">
         @csrf
 
+        {{-- Section 1: Connection --}}
         <div class="panel panel-default">
-            <div class="panel-heading"><strong>Graylog 7.x Connection &amp; Access Mode</strong></div>
+            <div class="panel-heading"><strong>Connection</strong></div>
             <div class="panel-body">
                 <div class="row">
                     <div class="col-md-6">
@@ -51,7 +58,7 @@
                             <input type="url" class="form-control" id="gl-public-url" name="public_url"
                                    value="{{ old('public_url', $settings['public_url'] ?? '') }}"
                                    placeholder="Defaults to Server URL">
-                            <p class="help-block">Used for <em>Open in Graylog ↗</em> deep links if different from internal URL.</p>
+                            <p class="help-block">Used for <em>Open in Graylog</em> links when different from the internal URL.</p>
                         </div>
                     </div>
                 </div>
@@ -59,14 +66,18 @@
                 <div class="row">
                     <div class="col-md-6">
                         <div class="form-group">
-                            <label for="gl-token">Graylog 7 API Access Token</label>
-                            <input type="password" class="form-control" id="gl-token" name="token"
+                            <label for="gl-token">Graylog API Access Token</label>
+                            <input type="password" class="form-control" id="gl-token" name="token" value=""
                                    autocomplete="new-password"
-                                   placeholder="{{ $hasToken ? '•••••••• (saved — leave blank to keep)' : 'Paste Graylog API token' }}">
+                                   placeholder="{{ $hasToken ? 'Leave blank to keep the saved token' : 'Paste Graylog API token' }}">
                             <p class="help-block">
-                                Created in Graylog under <strong>System → Users &amp; Teams → Edit tokens</strong>. Stored encrypted at rest.
+                                @if ($hasToken)
+                                    The token is never shown. Leave this field blank to keep the saved token.
+                                @else
+                                    Created in Graylog under <strong>System → Users &amp; Teams → Edit tokens</strong>. Stored encrypted at rest.
+                                @endif
                                 @if ($hasDbToken)
-                                    <label style="font-weight: normal; margin-left: 8px;">
+                                    <label style="font-weight:normal;margin-left:8px;">
                                         <input type="checkbox" name="clear_token" value="1"> Clear saved token
                                     </label>
                                 @endif
@@ -76,65 +87,71 @@
                     <div class="col-md-6">
                         <div class="form-group">
                             <label for="gl-access-mode">Plugin Access Mode</label>
-                            @php
-                                $currentMode = old('access_mode', $settings['access_mode'] ?? 'read_only');
-                            @endphp
                             <select class="form-control" id="gl-access-mode" name="access_mode">
                                 <option value="read_only" {{ $currentMode === 'read_only' ? 'selected' : '' }}>
-                                    Read-Only (Recommended — search, histograms, fleet audits only)
+                                    Read-Only (Recommended — search, charts, fleet audits only)
                                 </option>
                                 <option value="read_write" {{ $currentMode === 'read_write' ? 'selected' : '' }}>
-                                    Read-Write (Enables Pause/Resume Streams, Start/Stop Inputs, Add Stream Rules for admins)
+                                    Read-Write (Allows admins to manage streams, inputs, and stream rules)
                                 </option>
                             </select>
-                            <p class="help-block">Write endpoints are strictly blocked server-side when set to <code>read_only</code>.</p>
+                            <p class="help-block">Write endpoints stay blocked on the server when set to <code>read_only</code>.</p>
                         </div>
                     </div>
                 </div>
 
-                <div class="row">
-                    <div class="col-md-3">
-                        <div class="form-group">
-                            <label for="gl-timeout">HTTP Timeout (s)</label>
-                            <input type="number" class="form-control" id="gl-timeout" name="timeout" min="2" max="30"
-                                   value="{{ old('timeout', $settings['timeout'] ?? 10) }}">
-                        </div>
-                    </div>
-                    <div class="col-md-3">
-                        <div class="form-group">
-                            <label for="gl-cache-ttl">Cache TTL (s)</label>
-                            <input type="number" class="form-control" id="gl-cache-ttl" name="cache_ttl" min="0" max="3600"
-                                   value="{{ old('cache_ttl', $settings['cache_ttl'] ?? 30) }}">
-                        </div>
-                    </div>
-                    <div class="col-md-3">
-                        <div class="form-group">
-                            <label for="gl-default-range">Default Window (s)</label>
-                            <input type="number" class="form-control" id="gl-default-range" name="default_range" min="300" max="2592000"
-                                   value="{{ old('default_range', $settings['default_range'] ?? 3600) }}">
-                        </div>
-                    </div>
-                    <div class="col-md-3">
-                        <div class="form-group">
-                            <label for="gl-default-limit">Default Page Size</label>
-                            <input type="number" class="form-control" id="gl-default-limit" name="default_limit" min="10" max="250"
-                                   value="{{ old('default_limit', $settings['default_limit'] ?? 50) }}">
-                        </div>
-                    </div>
-                </div>
-
-                <div class="checkbox">
+                <div class="checkbox" style="margin-bottom:10px;">
                     <label>
                         <input type="checkbox" id="gl-verify-ssl" name="verify_ssl" value="1"
                                {{ old('verify_ssl', $settings['verify_ssl'] ?? true) ? 'checked' : '' }}>
                         Verify TLS certificates (uncheck only for lab self-signed certificates)
                     </label>
                 </div>
+
+                <details id="gl-settings-advanced" class="gl-dt-details" style="margin-top:8px;" {{ $advError ? 'open' : '' }}>
+                    <summary>
+                        <span>Advanced</span>
+                        <span class="text-muted" aria-hidden="true">&#9662;</span>
+                    </summary>
+                    <div class="gl-dt-details-body">
+                        <div class="row">
+                            <div class="col-sm-6 col-md-3">
+                                <div class="form-group {{ $errors->has('timeout') ? 'has-error' : '' }}" style="margin-bottom:0;">
+                                    <label for="gl-timeout">HTTP Timeout (s)</label>
+                                    <input type="number" class="form-control" id="gl-timeout" name="timeout" min="2" max="30"
+                                           value="{{ old('timeout', $settings['timeout'] ?? 10) }}">
+                                </div>
+                            </div>
+                            <div class="col-sm-6 col-md-3">
+                                <div class="form-group {{ $errors->has('cache_ttl') ? 'has-error' : '' }}" style="margin-bottom:0;">
+                                    <label for="gl-cache-ttl">Cache TTL (s)</label>
+                                    <input type="number" class="form-control" id="gl-cache-ttl" name="cache_ttl" min="0" max="3600"
+                                           value="{{ old('cache_ttl', $settings['cache_ttl'] ?? 30) }}">
+                                </div>
+                            </div>
+                            <div class="col-sm-6 col-md-3">
+                                <div class="form-group {{ $errors->has('default_range') ? 'has-error' : '' }}" style="margin-bottom:0;">
+                                    <label for="gl-default-range">Default Time Range (s)</label>
+                                    <input type="number" class="form-control" id="gl-default-range" name="default_range" min="300" max="2592000"
+                                           value="{{ old('default_range', $settings['default_range'] ?? 3600) }}">
+                                </div>
+                            </div>
+                            <div class="col-sm-6 col-md-3">
+                                <div class="form-group {{ $errors->has('default_limit') ? 'has-error' : '' }}" style="margin-bottom:0;">
+                                    <label for="gl-default-limit">Rows per Page</label>
+                                    <input type="number" class="form-control" id="gl-default-limit" name="default_limit" min="10" max="250"
+                                           value="{{ old('default_limit', $settings['default_limit'] ?? 50) }}">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </details>
             </div>
         </div>
 
+        {{-- Section 2: Devices and streams --}}
         <div class="panel panel-default">
-            <div class="panel-heading"><strong>Device Matching &amp; Streams</strong></div>
+            <div class="panel-heading"><strong>Devices and streams</strong></div>
             <div class="panel-body">
                 <div class="row">
                     <div class="col-md-4">
@@ -146,44 +163,82 @@
                     </div>
                     <div class="col-md-8">
                         <div class="form-group">
-                            <label for="gl-default-streams">Default Stream IDs (comma-separated, optional)</label>
-                            <input type="text" class="form-control" id="gl-default-streams" name="default_streams"
-                                   value="{{ old('default_streams', $settings['default_streams'] ?? '') }}"
-                                   placeholder="Leave blank to search all permitted streams">
+                            <label for="gl-default-streams">Default Streams (optional)</label>
+                            @if ($useStreamList)
+                                <input type="hidden" name="default_streams_mode" value="list">
+                                <div id="gl-streams-checklist" style="max-height:190px;overflow-y:auto;border:1px solid var(--gl-border);border-radius:var(--gl-radius-sm);padding:8px 10px;background:var(--gl-stripe);">
+                                    @forelse (($streamChoices ?? []) as $sc)
+                                        @php
+                                            $isChecked = is_array($oldStreamIds)
+                                                ? in_array($sc['id'], $oldStreamIds, true)
+                                                : ! empty($sc['checked']);
+                                        @endphp
+                                        <div class="checkbox" style="margin:3px 0;">
+                                            <label>
+                                                <input type="checkbox" name="default_streams_ids[]" value="{{ $sc['id'] }}" {{ $isChecked ? 'checked' : '' }}>
+                                                <strong>{{ $sc['title'] }}</strong>
+                                                @if (! empty($sc['missing']))
+                                                    <span class="label label-warning" style="margin-left:4px;">Not found in Graylog</span>
+                                                @else
+                                                    <code style="margin-left:4px;font-size:10px;">{{ $sc['id'] }}</code>
+                                                @endif
+                                            </label>
+                                        </div>
+                                    @empty
+                                        <div class="text-muted" style="font-size:12px;">No streams returned by Graylog. Leave empty to search all permitted streams.</div>
+                                    @endforelse
+                                </div>
+                                <p class="help-block" style="margin-bottom:0;">Leave all unchecked to search all permitted streams. Saved streams that Graylog does not return stay checked as <em>Not found in Graylog</em> until you uncheck them.</p>
+                            @else
+                                <input type="hidden" name="default_streams_mode" value="text">
+                                <input type="text" class="form-control" id="gl-default-streams" name="default_streams"
+                                       value="{{ $savedStreamList }}"
+                                       placeholder="Leave blank to search all permitted streams (comma-separated IDs)">
+                                <p class="help-block" style="margin-bottom:0;">
+                                    @if (! empty($streamsError))
+                                        Could not load stream names from Graylog ({{ $streamsError }}). Using text field so saved stream IDs are preserved.
+                                    @else
+                                        Connect to Graylog above to pick streams by name, or enter comma-separated stream IDs.
+                                    @endif
+                                </p>
+                            @endif
                         </div>
                     </div>
                 </div>
 
-                <div class="checkbox" style="margin-bottom: 14px;">
+                <div class="checkbox" style="margin-bottom:12px;">
                     <label>
                         <input type="checkbox" name="match_any_address" value="1"
                                {{ old('match_any_address', $settings['match_any_address'] ?? false) ? 'checked' : '' }}>
                         Match any discovered device IPv4/IPv6 address and <code>gl2_remote_ip</code>
                     </label>
-                    <p class="help-block" style="margin-top: 4px; margin-bottom: 0;">
+                    <p class="help-block" style="margin-top:4px;margin-bottom:0;">
                         <strong>Warning:</strong> If a syslog relay is monitored in LibreNMS, enabling this option can expose relayed logs from other devices to anyone who can view the relay device. Leave disabled unless required.
                     </p>
                 </div>
 
-                <p class="help-block" style="margin-bottom: 0;">
-                    Manual device name mappings are managed on the <a href="{{ route('graylog_plugin.identity') }}"><strong>Identity</strong></a> page (so saving Settings never overwrites them, and large maps never block this form). <code>GRAYLOG_PLUGIN_DEVICE_MAP</code> in <code>.env</code> is still supported as a fallback.
+                <p class="help-block" style="margin-bottom:0;">
+                    Manual device name mappings are managed on the <a href="{{ route('graylog_plugin.identity') }}"><strong>Identity</strong></a> page so saving Settings never overwrites them. <code>GRAYLOG_PLUGIN_DEVICE_MAP</code> in <code>.env</code> is still supported as a fallback.
                 </p>
             </div>
         </div>
 
+        {{-- Section 3: Saved searches --}}
         <div class="panel panel-default">
-            <div class="panel-heading" style="display: flex; justify-content: space-between; align-items: center;">
-                <strong>Custom Quick Filter Pills</strong>
-                <button type="button" class="btn btn-success btn-xs" id="gl-add-filter-btn">
-                    <i class="fa fa-plus" aria-hidden="true"></i> Add Filter
-                </button>
+            <div class="panel-heading">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <strong>Saved searches</strong>
+                    <button type="button" class="btn btn-success btn-xs" id="gl-add-filter-btn">
+                        <i class="fa fa-plus" aria-hidden="true"></i> Add search
+                    </button>
+                </div>
             </div>
             <div class="panel-body">
-                <div class="checkbox" style="margin-top: 0; margin-bottom: 12px;">
+                <div class="checkbox" style="margin-top:0;margin-bottom:12px;">
                     <label>
                         <input type="checkbox" name="show_builtin_filters" value="1"
                                {{ old('show_builtin_filters', $settings['show_builtin_filters'] ?? true) ? 'checked' : '' }}>
-                        Show built-in OS-aware quick filters alongside custom filters
+                        Show built-in OS-aware quick searches alongside custom saved searches
                     </label>
                 </div>
 
@@ -195,14 +250,14 @@
                 @endphp
 
                 <div class="table-responsive">
-                    <table class="table table-condensed" id="gl-custom-filters-table" style="margin-bottom: 6px;">
+                    <table class="table table-condensed" id="gl-custom-filters-table" style="margin-bottom:6px;">
                         <thead>
                             <tr>
-                                <th style="width: 180px;">Label</th>
-                                <th>Lucene Query</th>
-                                <th style="width: 135px;">Max Severity</th>
-                                <th style="width: 150px;">OS Scope</th>
-                                <th style="width: 40px;"></th>
+                                <th style="width:180px;">Label</th>
+                                <th>Query</th>
+                                <th style="width:140px;">Max Severity</th>
+                                <th style="width:145px;">OS Scope</th>
+                                <th style="width:40px;"></th>
                             </tr>
                         </thead>
                         <tbody id="gl-custom-filters-body">
@@ -214,7 +269,7 @@
                                     </td>
                                     <td>
                                         <input type="text" class="form-control input-sm" name="custom_filters[{{ $i }}][query]"
-                                               value="{{ $cf['query'] ?? '' }}" placeholder='e.g. NOT "flashManager"' style="font-family: monospace;">
+                                               value="{{ $cf['query'] ?? '' }}" placeholder='e.g. NOT "flashManager"' style="font-family:monospace;">
                                     </td>
                                     <td>
                                         @php
@@ -235,24 +290,24 @@
                                                value="{{ $cf['os'] ?? '' }}" placeholder="* or aos7,aos8">
                                     </td>
                                     <td class="text-center">
-                                        <button type="button" class="btn btn-danger btn-xs gl-rm-filter-btn" title="Remove">&times;</button>
+                                        <button type="button" class="btn btn-danger btn-xs gl-rm-filter-btn" title="Remove" aria-label="Remove saved search">&times;</button>
                                     </td>
                                 </tr>
                             @endforeach
                         </tbody>
                     </table>
                 </div>
-                <p class="help-block" style="margin-bottom: 0;">
-                    Leave <strong>OS Scope</strong> blank or <code>*</code> to show on all devices, or enter comma-separated LibreNMS OS names (e.g. <code>aos7,aos8</code>, <code>fortigate</code>, <code>routeros</code>). Saved in LibreNMS DB and preserved across plugin upgrades.
+                <p class="help-block" style="margin-bottom:0;">
+                    Leave <strong>OS Scope</strong> blank or <code>*</code> to show on all devices, or enter comma-separated LibreNMS OS names (e.g. <code>aos7,aos8</code>, <code>fortigate</code>, <code>routeros</code>). Shown under <strong>Saved searches</strong> on the Device Graylog tab.
                 </p>
             </div>
         </div>
 
-        <div style="margin-bottom: 24px;">
+        <div style="margin-bottom:24px;">
             <button type="submit" class="btn btn-primary">
                 <i class="fa fa-save" aria-hidden="true"></i> Save Settings
             </button>
-            <button type="button" class="btn btn-default" id="gl-test-btn" style="margin-left: 8px;">
+            <button type="button" class="btn btn-default" id="gl-test-btn" style="margin-left:8px;">
                 <i class="fa fa-plug" aria-hidden="true"></i> Test Connection
             </button>
         </div>
@@ -291,9 +346,20 @@
                     '<option value="7">&le; 7 Debug</option>' +
                 '</select></td>' +
                 '<td><input type="text" class="form-control input-sm" name="custom_filters[' + i + '][os]" placeholder="* or aos7,aos8"></td>' +
-                '<td class="text-center"><button type="button" class="btn btn-danger btn-xs gl-rm-filter-btn" title="Remove">&times;</button></td>';
+                '<td class="text-center"><button type="button" class="btn btn-danger btn-xs gl-rm-filter-btn" title="Remove" aria-label="Remove saved search">&times;</button></td>';
             filtersBody.appendChild(tr);
         });
+    }
+
+    var settingsForm = document.getElementById('gl-settings-form');
+    var advDetails = document.getElementById('gl-settings-advanced');
+    if (settingsForm && advDetails) {
+        settingsForm.addEventListener('invalid', function (ev) {
+            if (ev.target && advDetails.contains(ev.target)) {
+                advDetails.open = true;
+                setTimeout(function () { try { ev.target.focus(); } catch (e) {} }, 0);
+            }
+        }, true);
     }
 
     var btn = document.getElementById('gl-test-btn');
@@ -304,7 +370,7 @@
         btn.disabled = true;
         box.style.display = 'block';
         box.className = 'alert alert-info';
-        box.textContent = 'Testing connection to Graylog 7 API...';
+        box.textContent = 'Testing connection to Graylog API...';
 
         var body = new URLSearchParams();
         body.append('_token', '{{ csrf_token() }}');

@@ -7,7 +7,8 @@ const vm = require('vm');
 const root = path.resolve(__dirname, '..');
 const toolbarSrc = fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/toolbar.blade.php'), 'utf8');
 const panelsSrc = fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/panels.blade.php'), 'utf8');
-const scriptsSrc = fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/scripts.blade.php'), 'utf8');
+const helpersSrc = fs.readFileSync(path.join(root, 'resources/views/partials/log-helpers.blade.php'), 'utf8');
+const scriptsSrc = helpersSrc + '\n' + fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/scripts.blade.php'), 'utf8');
 
 let passed = 0;
 let failed = 0;
@@ -146,6 +147,7 @@ check(sandbox.findMatchingPortId({ message: 'port 1 is down' }, samplePorts) ===
 check(sandbox.findMatchingPortId({ message: 'user 1 logged in' }, samplePorts) === null, 'Digit-only port 1 ignores "user 1 logged in"');
 check(sandbox.findMatchingPortId({ message: 'port 10 is down' }, samplePorts) === null, 'Digit-only port 1 ignores "port 10 is down"');
 check(sandbox.findMatchingPortId({ message: 'Port 1/1/48 link down' }, samplePorts) === 10, 'Matches slot/port 1/1/48');
+check(sandbox.findMatchingPortId({ message: 'OSPF neighbor down', interface: '1/1/48' }, samplePorts) === 10, 'Matches top-level row.interface');
 check(sandbox.buildHidePatternFromRow({ subsystem: 'ipni/dos', message: 'drop from 192.0.2.1' }) === 'drop from', 'Hide pattern prefers real message phrase over subsystem not in message');
 check(sandbox.buildHidePatternFromRow({ subsystem: '', message: 'NTP poll timeout 192.0.2.5 port 123' }) === 'NTP poll timeout', 'Hide pattern returns longest consecutive phrase in message');
 

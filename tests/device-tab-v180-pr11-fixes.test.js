@@ -12,7 +12,8 @@ const vm = require('vm');
 const root = path.resolve(__dirname, '..');
 const toolbarSrc = fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/toolbar.blade.php'), 'utf8');
 const panelsSrc = fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/panels.blade.php'), 'utf8');
-const scriptsSrc = fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/scripts.blade.php'), 'utf8');
+const helpersSrc = fs.readFileSync(path.join(root, 'resources/views/partials/log-helpers.blade.php'), 'utf8');
+const scriptsSrc = helpersSrc + '\n' + fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/scripts.blade.php'), 'utf8');
 const stylesSrc = fs.readFileSync(path.join(root, 'resources/views/hooks/styles.blade.php'), 'utf8');
 const graylog7Src = fs.readFileSync(path.join(root, 'resources/views/device/tabs/graylog7.blade.php'), 'utf8');
 

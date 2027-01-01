@@ -1,70 +1,26 @@
 <script>
 (function () {
-    function esc(str) {
-        return String(str == null ? '' : str)
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
-
-    function pad2(n) { return (n < 10 ? '0' : '') + n; }
-
-    function detectTimeZoneName() {
-        try {
-            return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local';
-        } catch (e) {
-            return 'Local';
-        }
-    }
-
-    function formatTsInMode(iso, tzMode) {
-        if (!iso) return '';
-        var d = new Date(iso);
-        if (isNaN(d.getTime())) return String(iso);
-        if (tzMode === 'utc') {
-            return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
-                + ' ' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds());
-        }
-        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
-            + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
-    }
-
-    function formatAxisTimeInMode(iso, tzMode) {
-        if (!iso) return '';
-        var d = new Date(iso);
-        if (isNaN(d.getTime())) return String(iso);
-        if (tzMode === 'utc') {
-            return pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes());
-        }
-        return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
-    }
-
-    function isoToDatetimeLocalInput(iso, tzMode) {
-        if (!iso) return '';
-        var d = new Date(iso);
-        if (isNaN(d.getTime())) return '';
-        if (tzMode === 'utc') {
-            return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
-                + 'T' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes());
-        }
-        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
-            + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
-    }
-
-    function datetimeLocalInputToUtcIso(val, tzMode) {
-        var m = String(val || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
-        if (!m) return '';
-        var y = parseInt(m[1], 10);
-        var mo = parseInt(m[2], 10);
-        var da = parseInt(m[3], 10);
-        var hh = parseInt(m[4], 10);
-        var mm = parseInt(m[5], 10);
-        var ss = m[6] ? parseInt(m[6], 10) : 0;
-        var d = tzMode === 'utc'
-            ? new Date(Date.UTC(y, mo - 1, da, hh, mm, ss))
-            : new Date(y, mo - 1, da, hh, mm, ss);
-        if (isNaN(d.getTime())) return '';
-        return d.toISOString();
-    }
+    var H = window.__glLogHelpers || {};
+    var esc = H.esc;
+    var pad2 = H.pad2;
+    var detectTimeZoneName = H.detectTimeZoneName;
+    var formatTsInMode = H.formatTsInMode;
+    var formatAxisTimeInMode = H.formatAxisTimeInMode;
+    var isoToDatetimeLocalInput = H.isoToDatetimeLocalInput;
+    var datetimeLocalInputToUtcIso = H.datetimeLocalInputToUtcIso;
+    var rowStableKey = H.rowStableKey;
+    var normalizePattern = H.normalizePattern;
+    var countOpenRowsInCurrentList = H.countOpenRowsInCurrentList;
+    var findMatchingPortId = H.findMatchingPortId;
+    var buildHidePatternFromRow = H.buildHidePatternFromRow;
+    var humanRangeLabel = H.humanRangeLabel;
+    var formatTermChipLabel = H.formatTermChipLabel;
+    var computeSeverityCounts = H.computeSeverityCounts;
+    var sevKey = H.sevKey;
+    var sevBadge = H.sevBadge;
+    var highlightMsg = H.highlightMsg;
+    var copyTextWithFallback = H.copyTextWithFallback;
+    var wireDropdown = H.wireDropdown;
 
     function shouldShowAmbiguousNotice(data, filters) {
         if (!data || !data.ok) return false;
@@ -88,145 +44,11 @@
         return msg;
     }
 
-    function findMatchingPortId(row, ports) {
-        if (!row || !Array.isArray(ports) || !ports.length) return null;
-        var haystack = String(row.message || '');
-        var f = row.fields || {};
-        if (f.interface) haystack += ' ' + String(f.interface);
-        if (f.port) haystack += ' ' + String(f.port);
-        if (f.ifName) haystack += ' ' + String(f.ifName);
-        var sorted = ports.slice().sort(function (a, b) {
-            return String(b.name || '').length - String(a.name || '').length;
-        });
-        for (var i = 0; i < sorted.length; i++) {
-            var p = sorted[i];
-            var name = String(p.name || '').trim();
-            if (!name) continue;
-            var safe = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            var re = /^\d+$/.test(name)
-                ? new RegExp('\\b(?:port|interface|intf)\\s+' + safe + '(?![A-Za-z0-9/])', 'i')
-                : new RegExp('(^|[^A-Za-z0-9/])' + safe + '($|[^A-Za-z0-9/])', 'i');
-            if (re.test(haystack)) {
-                return Number(p.port_id);
-            }
-        }
-        return null;
-    }
 
-    function buildHidePatternFromRow(row) {
-        if (!row) return '';
-        var origMsg = String(row.message || '');
-        // Split message at variable parts: digits, slashes, IPs, MACs, IDs, times, and punctuation boundaries.
-        var rawTokens = origMsg.split(/[\s,;:()\[\]{}=<>|]+/);
-        var runs = [];
-        var curRun = [];
-        for (var i = 0; i < rawTokens.length; i++) {
-            var tok = rawTokens[i];
-            if (!tok) {
-                if (curRun.length) { runs.push(curRun); curRun = []; }
-                continue;
-            }
-            var isVariable = /[\d\/\\@#%$*+~`"'^!?]/.test(tok) || !/^[A-Za-z][A-Za-z_-]*$/.test(tok);
-            if (isVariable) {
-                if (curRun.length) { runs.push(curRun); curRun = []; }
-            } else {
-                curRun.push(tok);
-            }
-        }
-        if (curRun.length) runs.push(curRun);
 
-        function phraseExistsInMessage(phrase, message) {
-            var pWords = String(phrase || '').toLowerCase().match(/[a-z0-9]+/g) || [];
-            var mWords = String(message || '').toLowerCase().match(/[a-z0-9]+/g) || [];
-            if (!pWords.length || pWords.length > mWords.length) return false;
-            for (var a = 0; a <= mWords.length - pWords.length; a++) {
-                var ok = true;
-                for (var b = 0; b < pWords.length; b++) {
-                    if (mWords[a + b] !== pWords[b]) { ok = false; break; }
-                }
-                if (ok) return true;
-            }
-            return false;
-        }
 
-        // Longest run of >= 2 consecutive fixed words
-        var bestRun = [];
-        for (var r = 0; r < runs.length; r++) {
-            if (runs[r].length >= 2 && runs[r].length > bestRun.length) {
-                bestRun = runs[r];
-            }
-        }
-        if (bestRun.length >= 2) {
-            var bestPhrase = bestRun.join(' ');
-            if (phraseExistsInMessage(bestPhrase, origMsg)) return bestPhrase;
-        }
 
-        // Fallback: single fixed word with >= 5 letters
-        var bestWord = '';
-        for (var r2 = 0; r2 < runs.length; r2++) {
-            for (var w = 0; w < runs[r2].length; w++) {
-                var cand = runs[r2][w];
-                if (cand.length >= 5 && cand.length > bestWord.length && phraseExistsInMessage(cand, origMsg)) {
-                    bestWord = cand;
-                }
-            }
-        }
-        if (bestWord !== '') return bestWord;
 
-        // Fallback: subsystem name ONLY if it actually appears in the message
-        if (row.subsystem) {
-            var subTok = String(row.subsystem).split('/')[0].trim();
-            if (subTok.length >= 5 && !/[\d\/]/.test(subTok) && phraseExistsInMessage(subTok, origMsg)) {
-                return subTok;
-            }
-        }
-        return '';
-    }
-
-    function humanRangeLabel(sec) {
-        var n = parseInt(sec, 10) || 3600;
-        if (n % 86400 === 0) {
-            var d = n / 86400;
-            return d === 1 ? 'Last day' : 'Last ' + d + ' days';
-        }
-        if (n % 3600 === 0) {
-            var h = n / 3600;
-            return h === 1 ? 'Last hour' : 'Last ' + h + ' hours';
-        }
-        var m = Math.max(1, Math.round(n / 60));
-        return m === 1 ? 'Last 1 minute' : 'Last ' + m + ' minutes';
-    }
-
-    function formatTermChipLabel(term, catalog) {
-        var raw = String(term == null ? '' : term).trim();
-        var isExc = /^NOT\s+/i.test(raw);
-        var body = raw.replace(/^NOT\s+/i, '').trim();
-        var unwrapped = (body.length >= 2 && body.charAt(0) === '(' && body.charAt(body.length - 1) === ')')
-            ? body.slice(1, -1).trim()
-            : body;
-        var cat = catalog || {};
-        var keys = Object.keys(cat);
-        for (var i = 0; i < keys.length; i++) {
-            var entry = cat[keys[i]];
-            if (!entry || !entry.lucene) continue;
-            var luc = String(entry.lucene).trim();
-            if (body === luc || unwrapped === luc || ('(' + luc + ')') === body) {
-                return { label: String(entry.label || keys[i]), title: raw, isExc: isExc, isEvent: true };
-            }
-        }
-        var clean = body.replace(/^"(.*)"$/, '$1');
-        return { label: (isExc ? 'Hide ' : '') + clean, title: raw, isExc: isExc, isEvent: false };
-    }
-
-    function computeSeverityCounts(st) {
-        var s = st || {};
-        var err = Number(s.error || 0);
-        var warn = Number(s.warning || 0);
-        var info = Number(s.info || 0);
-        var unk = Number(s.unknown || 0);
-        var all = typeof s.total === 'number' ? Number(s.total) : (err + warn + info + unk);
-        return { err: err, warnOrWorse: err + warn, all: all, unknown: unk };
-    }
 
     function shouldDeferLiveUpdate(ctx) {
         var c = ctx || {};
@@ -297,6 +119,7 @@
         tzMode: savedTz,
         tzName: detectTimeZoneName(),
         lastRows: [],
+        lastPage1TopKey: '',
         severityTotals: null,
         facetsError: false,
         openRowKeys: {},
@@ -347,69 +170,12 @@
     var narrowAside = document.getElementById('gl-narrow-aside');
     var narrowBadge = document.getElementById('gl-narrow-badge');
 
-    function copyTextWithFallback(text, onDone) {
-        function fallback() {
-            try {
-                var ta = document.createElement('textarea');
-                ta.value = text;
-                ta.setAttribute('readonly', '');
-                ta.style.position = 'fixed';
-                ta.style.opacity = '0';
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand('copy');
-                document.body.removeChild(ta);
-                if (onDone) onDone(true);
-            } catch (e) {
-                if (onDone) onDone(false);
-            }
-        }
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function () {
-                if (onDone) onDone(true);
-            }).catch(fallback);
-        } else {
-            fallback();
-        }
-    }
 
-    function wireDropdown(wrapId, btnId, menuId) {
-        var wrap = document.getElementById(wrapId);
-        var btn = document.getElementById(btnId);
-        var menu = document.getElementById(menuId);
-        if (!wrap || !btn || !menu) return function () {};
-        function setOpen(open) {
-            menu.style.display = open ? 'block' : 'none';
-            btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-        }
-        btn.addEventListener('click', function (ev) {
-            ev.stopPropagation();
-            setOpen(menu.style.display === 'none');
-        });
-        document.addEventListener('click', function (ev) {
-            if (!wrap.contains(ev.target)) setOpen(false);
-        });
-        document.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Escape') setOpen(false);
-        });
-        return setOpen;
-    }
 
     var setExportOpen = wireDropdown('gl-export-wrap', 'gl-export-btn', 'gl-export-menu');
     var setSavedOpen = wireDropdown('gl-saved-wrap', 'gl-saved-btn', 'gl-saved-menu');
 
-    function rowStableKey(row) {
-        if (!row) return '';
-        if (row.id) return 'id:' + String(row.id);
-        return 'tm:' + String(row.timestamp || '') + '|' + String(row.message || '').slice(0, 80);
-    }
 
-    function sevKey(level) {
-        if (level === null || level === undefined) return 'unknown';
-        if (level <= 3) return 'err';
-        if (level === 4) return 'warn';
-        return level <= 6 ? 'info' : 'debug';
-    }
 
     function sevLabel(level) {
         var map = { '2': 'Critical or worse', '3': 'Error or worse', '4': 'Warning or worse', '5': 'Notice or worse', '6': 'Info or worse', '7': 'Debug or worse' };
@@ -451,70 +217,7 @@
             '<div class="gl-empty-body">Try a longer time range, or clear the search and filters.</div></div></div></td></tr>';
     }
 
-    function sevBadge(level, name) {
-        var cls = 'gl-sev-debug';
-        if (level !== null && level !== undefined) {
-            if (level <= 3) cls = 'gl-sev-err';
-            else if (level === 4) cls = 'gl-sev-warn';
-            else if (level <= 6) cls = 'gl-sev-info';
-        } else {
-            cls = 'gl-sev-unk';
-        }
-        var label = name || (level !== null && level !== undefined ? ('Level ' + level) : 'Unknown');
-        return '<span class="gl-sev-badge ' + cls + '" title="Syslog level ' + esc(level == null ? '?' : level) + '">' + esc(label) + '</span>';
-    }
 
-    function highlightMsg(text, query) {
-        var plain = String(text == null ? '' : text);
-        if (!query || !query.trim()) return esc(plain);
-        // Strip NOT clauses (NOT field:"...", NOT "...", NOT word) so hidden words are never highlighted
-        var cleanedQ = String(query)
-            .replace(/\bNOT\s+[A-Za-z0-9_.-]+:"(?:\\.|[^"\\])*"/gi, ' ')
-            .replace(/\bNOT\s+"(?:\\.|[^"\\])*"/gi, ' ')
-            .replace(/\bNOT\s+\S+/gi, ' ');
-        var tokens = [];
-        var re = /"([^"]{2,40})"|\b([A-Za-z0-9._\/-]{3,32})\b/g;
-        var m;
-        while ((m = re.exec(cleanedQ)) !== null && tokens.length < 8) {
-            var tok = (m[1] || m[2] || '').trim();
-            if (!tok || /^(AND|OR|NOT|level|source|action|gl2_remote_ip)$/i.test(tok)) continue;
-            tokens.push(tok);
-        }
-        if (!tokens.length) return esc(plain);
-
-        // Find all match spans in the PLAIN text first, merge overlaps, then escape each segment separately
-        var ranges = [];
-        tokens.forEach(function (tok) {
-            var reTok = new RegExp(tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-            var tm;
-            while ((tm = reTok.exec(plain)) !== null) {
-                if (tm[0].length > 0) {
-                    ranges.push([tm.index, tm.index + tm[0].length]);
-                }
-                if (reTok.lastIndex === tm.index) reTok.lastIndex++;
-            }
-        });
-        if (!ranges.length) return esc(plain);
-        ranges.sort(function (a, b) { return a[0] - b[0] || b[1] - a[1]; });
-        var merged = [ranges[0]];
-        for (var i = 1; i < ranges.length; i++) {
-            var prev = merged[merged.length - 1];
-            if (ranges[i][0] <= prev[1]) {
-                if (ranges[i][1] > prev[1]) prev[1] = ranges[i][1];
-            } else {
-                merged.push(ranges[i]);
-            }
-        }
-        var out = '';
-        var cursor = 0;
-        merged.forEach(function (r) {
-            if (r[0] > cursor) out += esc(plain.slice(cursor, r[0]));
-            out += '<mark style="padding:0 2px;background:#fff3cd;color:#000;">' + esc(plain.slice(r[0], r[1])) + '</mark>';
-            cursor = r[1];
-        });
-        if (cursor < plain.length) out += esc(plain.slice(cursor));
-        return out;
-    }
 
     function buildParams() {
         var p = new URLSearchParams();
@@ -565,14 +268,7 @@
     }
 
     function composeFlatQuery(baseQuery, extraTerms) {
-        var parts = [];
-        var base = String(baseQuery == null ? '' : baseQuery).trim();
-        if (base !== '') parts.push('(' + base + ')');
-        (extraTerms || []).forEach(function (t) {
-            var clean = String(t == null ? '' : t).trim();
-            if (clean !== '') parts.push(clean);
-        });
-        return parts.join(' AND ');
+        return H.composeFlatQuery(baseQuery, extraTerms);
     }
 
     function syncUnsavedQuery() {
@@ -919,270 +615,48 @@
     }
 
     function renderHistogram(buckets, unavailable) {
-        if (!histoEl) return;
-        if (unavailable) {
-            histoEl.innerHTML = '<div class="gl-facet-na" style="padding:32px 0;text-align:center;">Chart not available</div>';
-            return;
-        }
-        if (!buckets || !buckets.length) {
-            histoEl.innerHTML = '<div class="text-muted text-center" style="padding:34px 0;font-size:12px;">No messages in this time range.</div>';
-            return;
-        }
-        var maxVal = 0;
-        buckets.forEach(function (b) { if (b.total > maxVal) maxVal = b.total; });
-        if (maxVal === 0) {
-            histoEl.innerHTML = '<div class="text-muted text-center" style="padding:34px 0;font-size:12px;">No messages in this time range.</div>';
-            return;
-        }
-
-        histoEl.innerHTML = '';
-        var tip = document.createElement('div');
-        tip.className = 'gl-chart-tip';
-        tip.style.display = 'none';
-        histoEl.appendChild(tip);
-
-        var barsWrap = document.createElement('div');
-        barsWrap.className = 'gl-chart-bars';
-        barsWrap.setAttribute('role', 'group');
-        barsWrap.setAttribute('aria-label', 'Message volume bars');
-
-        var plotH = 88;
-        buckets.forEach(function (b, idx) {
-            var barBtn = document.createElement('button');
-            barBtn.type = 'button';
-            barBtn.className = 'gl-chart-bar';
-            var axisLbl = b.start_iso ? formatAxisTimeInMode(b.start_iso, state.tzMode) : String(b.bucket || '');
-            var fullTime = b.start_iso ? formatTs(b.start_iso) : String(b.bucket || '');
-            var tipText = fullTime + ' — ' + b.total + ' total (' + (b.error || 0) + ' err, ' + (b.warning || 0) + ' warn, ' + (b.info || 0) + ' info' + ((b.unknown || 0) > 0 ? ', ' + b.unknown + ' unk' : '') + ')';
-            barBtn.setAttribute('aria-label', tipText + '. Click to zoom in.');
-            barBtn.setAttribute('title', tipText);
-
-            function addSeg(val, cls) {
-                if (!val) return;
-                var seg = document.createElement('span');
-                seg.className = 'gl-chart-seg ' + cls;
-                seg.style.height = Math.max(2, Math.round((val / maxVal) * plotH)) + 'px';
-                barBtn.appendChild(seg);
-            }
-            addSeg(b.error || 0, 'is-err');
-            addSeg(b.warning || 0, 'is-warn');
-            addSeg(b.info || 0, 'is-info');
-            addSeg(b.unknown || 0, 'is-unk');
-
-            function showTip() {
-                tip.textContent = tipText;
-                tip.style.display = 'block';
-                var pct = ((idx + 0.5) / buckets.length) * 100;
-                tip.style.left = Math.max(15, Math.min(85, pct)) + '%';
-            }
-            function hideTip() { tip.style.display = 'none'; }
-            barBtn.addEventListener('mouseenter', showTip);
-            barBtn.addEventListener('focus', showTip);
-            barBtn.addEventListener('mouseleave', hideTip);
-            barBtn.addEventListener('blur', hideTip);
-
-            barBtn.addEventListener('click', function () {
-                if (!b.start_iso || !b.end_iso) return;
+        H.renderHistogramBars(histoEl, buckets, {
+            unavailable: unavailable,
+            tzMode: state.tzMode,
+            onZoom: function (sIso, eIso) {
                 syncUnsavedQuery();
                 if (!state.prevWindow) {
                     state.prevWindow = { range: state.range, from: state.from, to: state.to };
                 }
-                state.from = b.start_iso;
-                state.to = b.end_iso;
+                state.from = sIso;
+                state.to = eIso;
                 state.page = 1;
-                if (rangeSelect) rangeSelect.value = 'custom';
-                if (absBarEl) absBarEl.style.display = 'flex';
+                if (rangeSelect) rangeSelect.value = "custom";
+                if (absBarEl) absBarEl.style.display = "flex";
                 updateTzUi();
                 loadLogs();
-            });
-
-            barsWrap.appendChild(barBtn);
-        });
-        histoEl.appendChild(barsWrap);
-
-        var axis = document.createElement('div');
-        axis.className = 'gl-chart-axis';
-        var ticks = [0, Math.floor((buckets.length - 1) * 0.25), Math.floor((buckets.length - 1) * 0.5), Math.floor((buckets.length - 1) * 0.75), buckets.length - 1];
-        var used = {};
-        ticks.forEach(function (i) {
-            if (used[i] || !buckets[i]) return;
-            used[i] = true;
-            var s = document.createElement('span');
-            s.textContent = buckets[i].start_iso ? formatAxisTimeInMode(buckets[i].start_iso, state.tzMode) : String(buckets[i].bucket || '');
-            axis.appendChild(s);
-        });
-        histoEl.appendChild(axis);
-    }
-
-    function buildRowActions(row) {
-        var bar = document.createElement('div');
-        bar.className = 'gl-row-actions';
-
-        // 1. Show 5 min around it
-        var aroundBtn = document.createElement('button');
-        aroundBtn.type = 'button';
-        aroundBtn.className = 'btn btn-default btn-xs';
-        aroundBtn.textContent = 'Show 5 min around it';
-        aroundBtn.addEventListener('click', function (ev) {
-            ev.stopPropagation();
-            syncUnsavedQuery();
-            var d = new Date(row.timestamp || '');
-            if (isNaN(d.getTime())) return;
-            if (!state.prevWindow) {
-                state.prevWindow = { range: state.range, from: state.from, to: state.to };
-            }
-            state.from = new Date(d.getTime() - 150000).toISOString();
-            state.to = new Date(d.getTime() + 150000).toISOString();
-            state.page = 1;
-            if (rangeSelect) rangeSelect.value = 'custom';
-            if (absBarEl) absBarEl.style.display = 'flex';
-            updateTzUi();
-            loadLogs();
-        });
-        bar.appendChild(aroundBtn);
-
-        // 2. Hide messages like this
-        var hidePat = buildHidePatternFromRow(row);
-        var hideBtn = document.createElement('button');
-        hideBtn.type = 'button';
-        hideBtn.className = 'btn btn-default btn-xs';
-        hideBtn.textContent = 'Hide messages like this';
-        if (!hidePat) {
-            hideBtn.disabled = true;
-            hideBtn.title = 'No fixed text to hide';
-        } else {
-            hideBtn.title = 'Hide messages containing "' + hidePat + '"';
-            hideBtn.addEventListener('click', function (ev) {
-                ev.stopPropagation();
-                var escapedPat = hidePat.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-                appendQueryTerm('NOT "' + escapedPat + '"');
-            });
-        }
-        bar.appendChild(hideBtn);
-
-        // 3. Open port (only if port is known on this device; uses LibreNMS url() base)
-        var matchedPortId = findMatchingPortId(row, devicePorts);
-        if (matchedPortId !== null && deviceId) {
-            var portLink = document.createElement('a');
-            portLink.className = 'btn btn-default btn-xs';
-            portLink.href = deviceUrlBase + '/tab=port/port=' + encodeURIComponent(String(matchedPortId)) + '/';
-            portLink.textContent = 'Open port';
-            portLink.addEventListener('click', function (ev) { ev.stopPropagation(); });
-            bar.appendChild(portLink);
-        }
-
-        // 4. Copy
-        var copyBtn = document.createElement('button');
-        copyBtn.type = 'button';
-        copyBtn.className = 'btn btn-default btn-xs';
-        copyBtn.textContent = 'Copy';
-        copyBtn.addEventListener('click', function (ev) {
-            ev.stopPropagation();
-            var txt = formatTs(row.timestamp) + ' ' + (row.level_name || '') + ' ' + (row.message || '');
-            copyTextWithFallback(txt.trim(), function (ok) {
-                copyBtn.textContent = ok ? '✓ Copied' : 'Copy failed';
-                setTimeout(function () { copyBtn.textContent = 'Copy'; }, 1500);
-            });
-        });
-        bar.appendChild(copyBtn);
-
-        return bar;
-    }
-
-    function buildFieldsGrid(row) {
-        var grid = document.createElement('div');
-        grid.className = 'gl-fields-grid';
-        var allFields = Object.assign({
-            source: row.source,
-            gl2_remote_ip: row.gl2_remote_ip,
-            facility: row.facility,
-            level: row.level
-        }, row.fields || {});
-
-        Object.keys(allFields).forEach(function (k) {
-            var v = allFields[k];
-            if (v === null || v === undefined || v === '' || v === '-') return;
-            var valStr = (typeof v === 'object') ? JSON.stringify(v) : String(v);
-            var item = document.createElement('div');
-            item.className = 'gl-field-item';
-
-            var head = document.createElement('div');
-            head.className = 'gl-field-head';
-
-            var keyEl = document.createElement('span');
-            keyEl.className = 'gl-field-key';
-            keyEl.title = k;
-            keyEl.textContent = k;
-
-            var acts = document.createElement('span');
-            acts.className = 'gl-field-actions';
-
-            var plusBtn = document.createElement('button');
-            plusBtn.type = 'button';
-            plusBtn.className = 'gl-field-btn text-success';
-            plusBtn.textContent = '+Filter';
-            plusBtn.addEventListener('click', function (ev) {
-                ev.stopPropagation();
-                appendFieldFilter(k, valStr, false);
-            });
-
-            var minusBtn = document.createElement('button');
-            minusBtn.type = 'button';
-            minusBtn.className = 'gl-field-btn text-danger';
-            minusBtn.textContent = '-Exclude';
-            minusBtn.addEventListener('click', function (ev) {
-                ev.stopPropagation();
-                appendFieldFilter(k, valStr, true);
-            });
-
-            acts.appendChild(plusBtn);
-            acts.appendChild(minusBtn);
-            head.appendChild(keyEl);
-            head.appendChild(acts);
-
-            var valEl = document.createElement('div');
-            valEl.className = 'gl-field-val';
-            valEl.textContent = valStr;
-
-            item.appendChild(head);
-            item.appendChild(valEl);
-            grid.appendChild(item);
-        });
-        return grid;
-    }
-
-    function bindExpandableRow(tr, detailTr, key) {
-        var initiallyOpen = Boolean(key && state.openRowKeys[key]);
-        tr.setAttribute('tabindex', '0');
-        tr.setAttribute('role', 'button');
-        tr.setAttribute('aria-expanded', initiallyOpen ? 'true' : 'false');
-        detailTr.style.display = initiallyOpen ? '' : 'none';
-        function toggleDetail() {
-            var open = detailTr.style.display === 'none';
-            detailTr.style.display = open ? '' : 'none';
-            tr.setAttribute('aria-expanded', open ? 'true' : 'false');
-            if (key) {
-                if (open) state.openRowKeys[key] = true;
-                else delete state.openRowKeys[key];
-            }
-        }
-        tr.addEventListener('click', toggleDetail);
-        tr.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Enter' || ev.key === ' ') {
-                ev.preventDefault();
-                toggleDetail();
             }
         });
     }
 
-    function normalizePattern(msg) {
-        return String(msg || '')
-            .replace(/\[\d+\]/g, '[*]')
-            .replace(/msg_id\(-?\d+\)/g, 'msg_id(*)')
-            .replace(/repeated \d+ times/g, 'repeated * times')
-            .replace(/(\.cfg)[A-Za-z0-9]{6}\b/g, '$1*')
-            .replace(/\bport \d+\b/g, 'port *');
+    function showFiveMinAround(row) {
+        syncUnsavedQuery();
+        var d = new Date(row.timestamp || "");
+        if (isNaN(d.getTime())) return;
+        if (!state.prevWindow) {
+            state.prevWindow = { range: state.range, from: state.from, to: state.to };
+        }
+        state.from = new Date(d.getTime() - 150000).toISOString();
+        state.to = new Date(d.getTime() + 150000).toISOString();
+        state.page = 1;
+        if (rangeSelect) rangeSelect.value = "custom";
+        if (absBarEl) absBarEl.style.display = "flex";
+        updateTzUi();
+        loadLogs();
     }
+
+    function hidePatternTerm(hidePat) {
+        var escapedPat = String(hidePat).replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+        appendQueryTerm("NOT \"" + escapedPat + "\"");
+    }
+
+
+
 
     function renderGroupedRows(rows) {
         if (!rows || !rows.length) {
@@ -1232,7 +706,7 @@
             td.colSpan = 4;
             td.setAttribute('role', 'cell');
 
-            td.appendChild(buildRowActions(row));
+            td.appendChild(H.buildRowActions(row, { tzMode: state.tzMode, ports: devicePorts, deviceUrlBase: deviceUrlBase, onShowAround: showFiveMinAround, onHidePattern: hidePatternTerm }));
             if (cnt > 1) {
                 var heading = document.createElement('div');
                 heading.style.fontSize = '11px';
@@ -1249,9 +723,9 @@
                 });
                 td.appendChild(ul);
             }
-            td.appendChild(buildFieldsGrid(row));
+            td.appendChild(H.buildFieldsGrid(row, appendFieldFilter));
             detailTr.appendChild(td);
-            bindExpandableRow(tr, detailTr, g.key);
+            H.bindExpandableRow(tr, detailTr, g.key, state.openRowKeys);
             tbody.appendChild(tr);
             tbody.appendChild(detailTr);
         });
@@ -1295,10 +769,10 @@
             var td = document.createElement('td');
             td.colSpan = 4;
             td.setAttribute('role', 'cell');
-            td.appendChild(buildRowActions(row));
-            td.appendChild(buildFieldsGrid(row));
+            td.appendChild(H.buildRowActions(row, { tzMode: state.tzMode, ports: devicePorts, deviceUrlBase: deviceUrlBase, onShowAround: showFiveMinAround, onHidePattern: hidePatternTerm }));
+            td.appendChild(H.buildFieldsGrid(row, appendFieldFilter));
             detailTr.appendChild(td);
-            bindExpandableRow(tr, detailTr, rKey);
+            H.bindExpandableRow(tr, detailTr, rKey, state.openRowKeys);
             tbody.appendChild(tr);
             tbody.appendChild(detailTr);
         });
@@ -1482,10 +956,11 @@
         fetch(searchUrl + '?' + probe.toString(), { headers: { 'Accept': 'application/json' } })
             .then(parseJsonOrAuthError)
             .then(function (d) {
-                if (!d || !d.ok || !Array.isArray(d.rows) || !d.rows.length) return;
+                if (!d || !d.ok || !Array.isArray(d.rows)) return;
+                if (!d.rows.length) return;
                 var newestKey = rowStableKey(d.rows[0]);
-                var currentTopKey = state.lastRows.length ? rowStableKey(state.lastRows[0]) : '';
-                if (newestKey && newestKey !== currentTopKey && liveNewBtn) {
+                var knownTopKey = String(state.lastPage1TopKey || '');
+                if (knownTopKey !== '' && newestKey && newestKey !== knownTopKey && liveNewBtn) {
                     liveNewBtn.style.display = '';
                 }
             })
@@ -1496,7 +971,7 @@
         if (isAutoRefresh) {
             if ((typeof document !== 'undefined' && document.hidden) || inFlight) return;
             if (shouldDeferLiveUpdate({
-                hasOpenRow: Object.keys(state.openRowKeys || {}).length > 0,
+                hasOpenRow: countOpenRowsInCurrentList(state.openRowKeys, state.lastRows, state.viewMode) > 0,
                 page: state.page,
                 scrollY: (typeof window !== 'undefined' ? (window.scrollY || window.pageYOffset || 0) : 0)
             })) {
@@ -1520,6 +995,8 @@
         syncShareUrl();
         updateExportLinks();
         if (!isAutoRefresh) {
+            state.openRowKeys = {};
+            if (state.page === 1) state.lastPage1TopKey = '';
             if (errBox) errBox.style.display = 'none';
             if (ambigBox) ambigBox.style.display = 'none';
             if (tbody) {
@@ -1550,6 +1027,9 @@
                     return;
                 }
                 state.lastRows = data.rows || [];
+                if (state.page === 1) {
+                    state.lastPage1TopKey = state.lastRows.length ? rowStableKey(state.lastRows[0]) : '__empty__';
+                }
                 if (!isAutoRefresh) state.severityTotals = data.severity_totals || null;
 
                 var suppressed = Array.isArray(data.suppressed_aliases) ? data.suppressed_aliases : [];
