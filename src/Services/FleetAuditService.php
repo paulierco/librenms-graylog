@@ -63,11 +63,13 @@ final class FleetAuditService
             'inputs' => [],
             'events' => [],
             'auditStatus' => $user === null ? GraylogDataService::AUDIT_PERMISSION_DENIED : GraylogDataService::AUDIT_UNKNOWN,
+            'errorsAvailable' => true,
             'inventoryMeta' => [
                 'mode' => 'live',
                 'synced_at_iso' => null,
                 'age_seconds' => null,
                 'truncated' => false,
+                'complete' => true,
                 'sources_indexed' => 0,
             ],
             'totals' => [
@@ -130,6 +132,7 @@ final class FleetAuditService
         $inventoryTruncated = false;
         $sourceCollectionFailed = false;
         $incompleteAudit = false;
+        $errorsAvailable = true;
         $inventoryMode = 'live';
         $syncedAtIso = null;
         $ageSeconds = null;
@@ -147,6 +150,9 @@ final class FleetAuditService
             $inventoryTruncated = ! empty($cachedInventory['truncated']);
             if (array_key_exists('complete', $cachedInventory) && empty($cachedInventory['complete'])) {
                 $incompleteAudit = true;
+            }
+            if (array_key_exists('errors_available', $cachedInventory)) {
+                $errorsAvailable = (bool) $cachedInventory['errors_available'];
             }
             $inventoryMode = 'cached';
             $syncedAtIso = isset($cachedInventory['synced_at_iso']) ? (string) $cachedInventory['synced_at_iso'] : null;
@@ -175,6 +181,12 @@ final class FleetAuditService
                     $base['errors'][] = $apiErr;
                 }
             }
+            if (array_key_exists('errors_available', $batched) && ! $batched['errors_available']) {
+                $errorsAvailable = false;
+            }
+            foreach ($batched['error_api_errors'] ?? [] as $errApiErr) {
+                $base['errors'][] = $errApiErr;
+            }
         } else {
             $timerange = ['type' => 'relative', 'from' => $range];
             $sourcesAgg = $fetch(
@@ -191,6 +203,7 @@ final class FleetAuditService
                 $base['errors'][] = 'Sources: '.$sourcesAgg['error'];
             }
             if (! empty($errorsAgg['error'])) {
+                $errorsAvailable = false;
                 $base['errors'][] = 'Errors: '.$errorsAgg['error'];
             }
 
@@ -245,6 +258,12 @@ final class FleetAuditService
                     foreach ($supp['errors'] as $k => $cnt) {
                         $errorCounts[$k] = $cnt;
                     }
+                    if (array_key_exists('errors_available', $supp) && ! $supp['errors_available']) {
+                        $errorsAvailable = false;
+                    }
+                    foreach ($supp['error_api_errors'] ?? [] as $errApiErr) {
+                        $base['errors'][] = $errApiErr;
+                    }
                     if (! empty($supp['api_errors'])) {
                         $sourceCollectionFailed = true;
                         foreach ($supp['api_errors'] as $apiErr) {
@@ -266,6 +285,12 @@ final class FleetAuditService
                         if (! isset($errorCounts[$k])) {
                             $errorCounts[$k] = $cnt;
                         }
+                    }
+                    if (array_key_exists('errors_available', $suppIp) && ! $suppIp['errors_available']) {
+                        $errorsAvailable = false;
+                    }
+                    foreach ($suppIp['error_api_errors'] ?? [] as $errApiErr) {
+                        $base['errors'][] = $errApiErr;
                     }
                     if (! empty($suppIp['truncated'])) {
                         $inventoryTruncated = true;
@@ -500,11 +525,13 @@ final class FleetAuditService
             $incompleteAudit => GraylogDataService::AUDIT_INCOMPLETE_RESULTS,
             default => 'ok',
         };
+        $base['errorsAvailable'] = $errorsAvailable;
         $base['inventoryMeta'] = [
             'mode' => $inventoryMode,
             'synced_at_iso' => $syncedAtIso,
             'age_seconds' => $ageSeconds,
             'truncated' => $inventoryTruncated,
+            'complete' => ! $incompleteAudit,
             'sources_indexed' => count($sourceCounts),
         ];
         $base['topDevices'] = $topDevices;
@@ -603,6 +630,8 @@ final class FleetAuditService
      *     sources: array<string, array{source: string, count: int}>,
      *     errors: array<string, int>,
      *     api_errors: array<int, string>,
+     *     error_api_errors: array<int, string>,
+     *     errors_available: bool,
      *     truncated: bool
      * }
      */
@@ -618,6 +647,8 @@ final class FleetAuditService
         $sources = [];
         $errors = [];
         $apiErrors = [];
+        $errorApiErrors = [];
+        $errorsAvailable = true;
         $truncated = false;
         $timerange = ['type' => 'relative', 'from' => $range];
 
@@ -646,11 +677,12 @@ final class FleetAuditService
 
             $errAgg = $api->aggregate('('.$clause.') AND level:<=3', $timerange, [$sourceField], ['count'], $streamsFilter, $limit);
             if (! empty($errAgg['error'])) {
-                $apiErrors[] = 'Batched errors: '.$errAgg['error'];
+                $errorApiErrors[] = 'Batched errors: '.$errAgg['error'];
+                $errorsAvailable = false;
             } else {
                 $errRows = $errAgg['rows'] ?? [];
                 if (count($errRows) >= $limit) {
-                    $truncated = true;
+                    $errorsAvailable = false;
                 }
                 foreach ($errRows as $row) {
                     $src = trim((string) ($row[$sourceField] ?? ''));
@@ -681,8 +713,14 @@ final class FleetAuditService
                 if (! empty($ipRes['truncated'])) {
                     $truncated = true;
                 }
+                if (array_key_exists('errors_available', $ipRes) && ! $ipRes['errors_available']) {
+                    $errorsAvailable = false;
+                }
                 foreach ($ipRes['api_errors'] as $err) {
                     $apiErrors[] = $err;
+                }
+                foreach ($ipRes['error_api_errors'] as $err) {
+                    $errorApiErrors[] = $err;
                 }
             }
         }
@@ -691,6 +729,8 @@ final class FleetAuditService
             'sources' => $sources,
             'errors' => $errors,
             'api_errors' => array_values(array_unique($apiErrors)),
+            'error_api_errors' => array_values(array_unique($errorApiErrors)),
+            'errors_available' => $errorsAvailable,
             'truncated' => $truncated,
         ];
     }
@@ -789,7 +829,9 @@ final class FleetAuditService
             }
         }
 
-        $sourceQueryFailed = ! empty($globalErrors['error']);
+        $errorsAvailable = empty($globalErrors['error']);
+        $sourceQueryFailed = false;
+        $batchTruncated = false;
         $failedBatches = 0;
         if ($unmatchedCandidates !== []) {
             $batched = $this->aggregateCandidatesInBatches($unmatchedCandidates, $range, $sourceField, $streamsFilter, GraylogDataService::BATCH_CANDIDATE_CHUNK, $matchAny);
@@ -804,17 +846,23 @@ final class FleetAuditService
                 $sourceQueryFailed = true;
                 $failedBatches++;
             }
+            foreach ($batched['error_api_errors'] ?? [] as $err) {
+                $errors[] = $err;
+            }
+            $errorsAvailable = $errorsAvailable && ($batched['errors_available'] ?? true);
             if (! empty($batched['truncated'])) {
                 $truncated = true;
+                $batchTruncated = true;
                 $sourceQueryFailed = true;
                 $failedBatches++;
                 $errors[] = 'One or more batched source aggregations hit their bucket limit and may be incomplete.';
             }
         }
 
-        $complete = ! $sourceQueryFailed && ! $truncated;
+        $complete = ! $sourceQueryFailed && ! $batchTruncated;
         $invMeta = [
             'complete' => $complete,
+            'errors_available' => $errorsAvailable,
             'failed_batches' => $failedBatches,
             'url' => $api->baseUrl(),
             'default_streams' => $streamsFilter,

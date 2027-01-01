@@ -246,6 +246,14 @@
         }
     }
 
+    function setBaseQuery(q) {
+        var clean = String(q == null ? '' : q).trim();
+        state.extraTerms = [];
+        state.q = clean;
+        queryInput._baseQuery = clean;
+        queryInput.value = clean;
+    }
+
     function composeFlatQuery(baseQuery, extraTerms) {
         var parts = [];
         var base = String(baseQuery == null ? '' : baseQuery).trim();
@@ -261,6 +269,12 @@
         var clean = String(term == null ? '' : term).trim();
         if (!clean) return;
         if (!Array.isArray(state.extraTerms)) state.extraTerms = [];
+        var curVal = String(queryInput.value == null ? '' : queryInput.value).trim();
+        var composed = composeFlatQuery(queryInput._baseQuery != null ? queryInput._baseQuery : state.q, state.extraTerms);
+        if (curVal !== composed) {
+            state.extraTerms = [];
+            queryInput._baseQuery = curVal;
+        }
         if (state.extraTerms.indexOf(clean) === -1) {
             state.extraTerms.push(clean);
         }
@@ -591,8 +605,15 @@
             throw new Error('Please log in again (your session expired).');
         }
         var ct = String(r.headers.get('content-type') || '').toLowerCase();
-        if (r.redirected || !ct.includes('application/json')) {
-            throw new Error('Please log in again (unexpected non-JSON response).');
+        var respUrl = String(r.url || '');
+        if (r.redirected && /\/login\b/i.test(respUrl)) {
+            throw new Error('Please log in again (your session expired).');
+        }
+        if (!ct.includes('application/json')) {
+            if (/\/login\b/i.test(respUrl)) {
+                throw new Error('Please log in again (your session expired).');
+            }
+            throw new Error('The server returned an error (HTTP ' + r.status + ').');
         }
         return r.json();
     }
@@ -756,9 +777,7 @@
 
     document.getElementById('gl-search-form').addEventListener('submit', function (e) {
         e.preventDefault();
-        state.extraTerms = [];
-        queryInput._baseQuery = queryInput.value.trim();
-        state.q = queryInput._baseQuery;
+        setBaseQuery(queryInput.value);
         state.stream = streamSelect ? streamSelect.value : '';
         state.level = levelSelect ? levelSelect.value : '';
         state.limit = limitSelect ? (parseInt(limitSelect.value, 10) || 50) : 50;
@@ -767,14 +786,11 @@
     });
 
     document.getElementById('gl-clear-btn').addEventListener('click', function () {
-        state.q = '';
-        state.extraTerms = [];
-        queryInput._baseQuery = '';
+        setBaseQuery('');
         state.portId = '';
         state.level = '';
         state.stream = '';
         state.page = 1;
-        queryInput.value = '';
         if (portSelect) portSelect.value = '';
         if (levelSelect) levelSelect.value = '';
         if (streamSelect) streamSelect.value = '';
@@ -846,7 +862,7 @@
     }
     if (absFromEl && state.from) absFromEl.value = toDatetimeLocalUtc(state.from);
     if (absToEl && state.to) absToEl.value = toDatetimeLocalUtc(state.to);
-    queryInput._baseQuery = state.q;
+    setBaseQuery(state.q);
     if (absToggle && absBarEl) {
         absToggle.addEventListener('click', function () {
             absBarEl.style.display = absBarEl.style.display === 'none' ? 'flex' : 'none';
@@ -916,10 +932,9 @@
             go.className = 'gl-sub-chip-btn';
             go.textContent = bm.name;
             go.addEventListener('click', function () {
-                state.q = bm.q || '';
+                setBaseQuery(bm.q || '');
                 state.level = bm.level || '';
                 state.stream = bm.stream || '';
-                queryInput.value = state.q;
                 if (levelSelect) levelSelect.value = state.level;
                 if (streamSelect) streamSelect.value = state.stream;
                 state.page = 1;
@@ -969,11 +984,8 @@
         pill.addEventListener('click', function () {
             document.querySelectorAll('#gl-quick-pills .gl-pill').forEach(function (p) { p.classList.remove('active'); });
             pill.classList.add('active');
-            state.q = pill.getAttribute('data-qf-query') || '';
-            state.extraTerms = [];
-            queryInput._baseQuery = state.q;
+            setBaseQuery(pill.getAttribute('data-qf-query') || '');
             state.level = pill.getAttribute('data-qf-level') || '';
-            queryInput.value = state.q;
             if (levelSelect) levelSelect.value = state.level;
             state.page = 1;
             loadLogs();
@@ -1012,7 +1024,7 @@
         .then(parseJsonOrAuthError)
         .then(function (d) {
             if (aiModeBadge) aiModeBadge.textContent = d.mode === 'local_llm' ? 'Local LLM' : 'Deterministic';
-            if (aiConfBadge) aiConfBadge.textContent = 'Confidence: ' + (d.confidence || 'medium');
+            if (aiConfBadge) { aiConfBadge.textContent = d.confidence ? ('Confidence: ' + d.confidence) : ''; aiConfBadge.style.display = d.confidence ? '' : 'none'; }
             var parts = [];
             parts.push('<div style="margin-bottom:8px;"><strong>Likely cause:</strong> ' + esc(d.likely_cause || '') + '</div>');
             if (d.evidence && d.evidence.length) {

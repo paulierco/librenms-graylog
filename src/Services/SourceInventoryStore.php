@@ -130,6 +130,7 @@ final class SourceInventoryStore
             'source_field' => $sourceField,
             'truncated' => $truncated,
             'complete' => array_key_exists('complete', $meta) ? (bool) $meta['complete'] : ! $truncated,
+            'errors_available' => array_key_exists('errors_available', $meta) ? (bool) $meta['errors_available'] : true,
             'failed_batches' => max(0, (int) ($meta['failed_batches'] ?? 0)),
             'sources_count' => count($sourceCounts),
             'sources' => $sourceCounts,

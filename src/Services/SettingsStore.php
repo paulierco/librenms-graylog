@@ -218,6 +218,59 @@ final class SettingsStore
         }
     }
 
+    /**
+     * Atomically lock the plugin settings row, read the CURRENT `device_map`
+     * (falling back to `GRAYLOG_PLUGIN_DEVICE_MAP` if none is stored yet),
+     * invoke `$change($currentMap)`, and persist only if `$change` returns an array.
+     * Returning `null` or `false` aborts without writing and releases the lock.
+     *
+     * @param callable(array<int|string, string|array<int, string>>): (array<int|string, string|array<int, string>>|false|null) $change
+     */
+    public static function updateDeviceMap(callable $change): bool
+    {
+        if (! class_exists(Plugin::class)) {
+            return false;
+        }
+
+        try {
+            $fn = static function () use ($change): bool {
+                /** @var Plugin|null $plugin */
+                $plugin = Plugin::query()->where('plugin_name', self::PLUGIN_NAME)->lockForUpdate()->first();
+                if (! $plugin instanceof Plugin) {
+                    return false;
+                }
+
+                $existing = is_array($plugin->settings) ? $plugin->settings : [];
+                $rawMap = (isset($existing['device_map']) && is_string($existing['device_map']))
+                    ? $existing['device_map']
+                    : (string) self::cfg(self::CONFIG_KEY.'.device_map', '{}');
+                /** @var array<int|string, string|array<int, string>> $currentMap */
+                $currentMap = DeviceMatcher::parseDeviceMap($rawMap);
+
+                $nextMap = $change($currentMap);
+                if (! is_array($nextMap)) {
+                    return false;
+                }
+
+                $encoded = $nextMap === [] ? '{}' : (json_encode($nextMap, JSON_UNESCAPED_SLASHES) ?: '{}');
+                $existing['device_map'] = $encoded;
+                $plugin->settings = $existing;
+                $plugin->save();
+                self::$memo = null;
+
+                return true;
+            };
+
+            if (class_exists(\Illuminate\Support\Facades\DB::class)) {
+                return (bool) \Illuminate\Support\Facades\DB::transaction($fn);
+            }
+
+            return $fn();
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
     public static function clearMemo(): void
     {
         self::$memo = null;

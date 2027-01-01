@@ -82,10 +82,17 @@ final class AiEvidenceService
             $s
         ) ?? $s;
 
-        // Network config keys: "radius-server key 7 110A...", "tacacs key foo", "key-string 7 0822...", "pre-shared-key abc"
+        // Network config keys: "radius-server [host X] key 7 110A...", "tacacs[-server] [host X] key foo", "key-string 7 0822...", "pre-shared-key abc"
         $s = preg_replace(
-            '/\b(radius[-_]?server\s+key|tacacs(?:-server)?\s+key|key-string|pre[-_\s]?shared[-_\s]?key)\s+(?:[0-9]\s+)?(?:"[^"]*"|\'[^\']*\'|\S+)/i',
+            '/\b((?:radius|tacacs)(?:[-_]server)?(?:\s+host\s+\S+)?\s+key|key-string|pre[-_\s]?shared[-_\s]?key)\s+(?:[0-9]\s+)?(?:"[^"]*"|\'[^\']*\'|\S+)/i',
             '$1 [REDACTED]',
+            $s
+        ) ?? $s;
+
+        // Embedded JSON secret values: {"a":{"password":"two words"}} (hides full quoted string including spaces)
+        $s = preg_replace(
+            '/"(password|passwd|pwd|secret|shared[-_]?secret|psksecret|token|access[-_]?token|refresh[-_]?token|api[-_]?key|apikey|authorization|private[-_]?key|ssh[-_]?key|snmp[-_]?community|community|psk|pre[-_]?shared[-_]?key|passphrase)"\s*:\s*"(?:\\\\.|[^"\\\\])*"/i',
+            '"$1":"[REDACTED]"',
             $s
         ) ?? $s;
 
@@ -115,21 +122,31 @@ final class AiEvidenceService
     }
 
     /**
-     * Check whether a structured field key matches a sensitive secret name as a whole
-     * word/segment (so `compass`, `bypass_reason`, and `passive` are not redacted).
+     * Check whether a structured field key matches a sensitive secret name:
+     * splits camelCase into words, matches whole words, and matches keys ending
+     * with common secret suffixes (without catching `compass`, `bypass_reason`, `passive`).
      */
     private static function isSensitiveFieldKey(string $key): bool
     {
-        $kLower = strtolower(trim($key));
-        if ($kLower === '') {
+        $raw = trim($key);
+        if ($raw === '') {
             return false;
         }
+        $kLower = strtolower($raw);
+        $camelSplit = strtolower(preg_replace('/([a-z0-9])([A-Z])/', '$1 $2', $raw) ?? $raw);
+
+        foreach (['password', 'passwd', 'secret', 'token', 'community', 'apikey', 'privatekey', 'psk'] as $suffix) {
+            if (str_ends_with($kLower, $suffix)) {
+                return true;
+            }
+        }
+
         foreach (self::SENSITIVE_FIELD_KEYS as $bad) {
             if ($kLower === $bad) {
                 return true;
             }
             $pattern = '/(?:^|[^a-z0-9])'.preg_quote($bad, '/').'(?:$|[^a-z0-9])/';
-            if (preg_match($pattern, $kLower) === 1) {
+            if (preg_match($pattern, $camelSplit) === 1) {
                 return true;
             }
         }

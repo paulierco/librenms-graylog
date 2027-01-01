@@ -119,8 +119,13 @@ final class EventNormalizer
             return 'security.loop.detected';
         }
 
-        if (preg_match('/\b(bgp\b.*(down|reset|notification|hold\s+timer|peer\s+disconnected)|bgp\b.*\bstate\b.*\bidle\b|BGP-\d-ADJCHANGE.*\bDown\b)/i', $msg) === 1
-            && preg_match('/\bbgp\b.*\bestablished\b/i', $msg) !== 1) {
+        // BGP: decide by final state transition first so "from Established to Idle/down" matches,
+        // while "from Idle to Established" and "established after idle" return null.
+        if (preg_match('/\bbgp\b.*\bfrom\s+\S+\s+to\s+(?:idle|down|active|connect|opensent)\b/i', $msg) === 1) {
+            return 'routing.bgp.down';
+        }
+        if (preg_match('/\bbgp\b.*\b(?:from\s+\S+\s+to\s+established|\bestablished\b)/i', $msg) !== 1
+            && preg_match('/\b(bgp\b.*(down|reset|notification|hold\s+timer|peer\s+disconnected)|bgp\b.*\bstate\b.*\bidle\b|BGP-\d-ADJCHANGE.*\bDown\b)/i', $msg) === 1) {
             return 'routing.bgp.down';
         }
 
@@ -128,10 +133,19 @@ final class EventNormalizer
             return 'routing.ospf.down';
         }
 
-        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(down|failed|deleted|peer[-_\s]?dead|expired|error)\b/i', $msg) === 1
-            && preg_match('/\b(?:no\s+error|without\s+error|0\s+errors?)\b/i', $msg) !== 1
-            && preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:up|established)\b/i', $msg) !== 1) {
+        // VPN/IPsec/IKE/tunnel: decide by final state / explicit failure rather than rejecting any "up".
+        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\bfrom\s+\S+\s+to\s+down\b/i', $msg) === 1) {
             return 'vpn.tunnel.down';
+        }
+        if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\bfrom\s+\S+\s+to\s+up\b/i', $msg) !== 1) {
+            if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:is\s+down|went\s+down|negotiation\s+failed|failed\s+to|could\s+not\s+set\s+up|peer[-_\s]?dead|deleted|expired)\b/i', $msg) === 1) {
+                return 'vpn.tunnel.down';
+            }
+            if (preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(down|failed|deleted|peer[-_\s]?dead|expired|error)\b/i', $msg) === 1
+                && preg_match('/\b(?:no\s+error|without\s+error|0\s+errors?)\b/i', $msg) !== 1
+                && preg_match('/\b(vpn|ipsec|ike|tunnel)\b.*\b(?:up|established)\b/i', $msg) !== 1) {
+                return 'vpn.tunnel.down';
+            }
         }
 
         if (preg_match('/\b(power\s+supply|psu|fan\s+tray|fan\s+\d+|overtemp|thermal)\b.*\b(fail|failed|fault|down|removed|critical|alarm)\b/i', $msg) === 1) {

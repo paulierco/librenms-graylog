@@ -159,6 +159,24 @@
         fb.textContent = msg;
     }
 
+    function parseJsonOrAuthError(r) {
+        if (r.status === 401 || r.status === 419) {
+            throw new Error('Please log in again (your session expired).');
+        }
+        var ct = String(r.headers.get('content-type') || '').toLowerCase();
+        var respUrl = String(r.url || '');
+        if (r.redirected && /\/login\b/i.test(respUrl)) {
+            throw new Error('Please log in again (your session expired).');
+        }
+        if (!ct.includes('application/json')) {
+            if (/\/login\b/i.test(respUrl)) {
+                throw new Error('Please log in again (your session expired).');
+            }
+            throw new Error('The server returned an error (HTTP ' + r.status + ').');
+        }
+        return r.json();
+    }
+
     function saveMapping(id, val, confirmConflict, btn) {
         btn.disabled = true;
         var body = new URLSearchParams();
@@ -172,7 +190,7 @@
             headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
             body: body.toString()
         })
-        .then(function (r) { return r.json().then(function (d) { return { status: r.status, data: d }; }); })
+        .then(function (r) { return parseJsonOrAuthError(r).then(function (d) { return { status: r.status, data: d }; }); })
         .then(function (res) {
             if (res.status === 409 && res.data && res.data.conflict && !confirmConflict) {
                 if (window.confirm(res.data.error + '\n\nContinue and save anyway?')) {
@@ -213,7 +231,7 @@
                 headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: body.toString()
             })
-            .then(function (r) { return r.json(); })
+            .then(parseJsonOrAuthError)
             .then(function (d) {
                 var countText = (typeof d.count === 'number') ? Number(d.count).toLocaleString() : 'an unknown number of';
                 showFb(!!d.ok, d.ok ? ('Graylog matched ' + countText + ' message(s) in the last 1h for: ' + val) : (d.error || 'Test failed.'));
