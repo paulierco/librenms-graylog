@@ -241,6 +241,7 @@ $rulesFile = __DIR__.'/../docs/graylog-pipeline-rules.txt';
 $rulesText = is_file($rulesFile) ? (string) file_get_contents($rulesFile) : '';
 preg_match_all('/^rule\s+"([^"]+)".*?^end\s*$/ms', $rulesText, $ruleMatches, PREG_SET_ORDER);
 liveCheck(count($ruleMatches) >= 10, 'Found pipeline rules in docs/graylog-pipeline-rules.txt (count='.count($ruleMatches).')');
+$ruleParseFailures = [];
 foreach ($ruleMatches as $rm) {
     $ruleName = $rm[1];
     $ruleSource = $rm[0];
@@ -249,11 +250,14 @@ foreach ($ruleMatches as $rm) {
         'source' => $ruleSource,
     ]);
     $parseErrors = is_array($parseRes['json'] ?? null) ? ($parseRes['json']['errors'] ?? null) : null;
-    liveCheck(
-        $parseRes['status'] === 200 && empty($parseErrors),
-        "Pipeline rule \"{$ruleName}\" parses cleanly in Graylog",
-        'HTTP '.$parseRes['status'].' '.$parseRes['body']
-    );
+    if ($parseRes['status'] === 200 && empty($parseErrors)) {
+        $passed++;
+        echo "PASS: Pipeline rule \"{$ruleName}\" parses cleanly in Graylog\n";
+    } else {
+        $ruleParseFailures[] = "FAIL: Pipeline rule \"{$ruleName}\" — HTTP {$parseRes['status']} {$parseRes['body']}";
+        fwrite(STDERR, "FAIL: Pipeline rule \"{$ruleName}\" — HTTP {$parseRes['status']} {$parseRes['body']}\n");
+    }
 }
+liveCheck($ruleParseFailures === [], 'All pipeline rules parsed cleanly in Graylog', count($ruleParseFailures).' failed');
 
 echo "\nSUMMARY: {$passed} live Graylog 7 contract checks passed.\n";
