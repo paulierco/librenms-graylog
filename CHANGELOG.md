@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added one shared navigation menu across Overview, Log Explorer, Identity, Graylog server, and Settings, showing only pages the user may open.
+- Reorganized Fleet Overview to show problems first: one status sentence, one stacked bar and legend summing to the total, one filterable "Needs attention" table with syslog setup Copy and Identity links, last-log times from the silence monitor (or "Last log: unknown"), "Most messages" and "New or unusual messages", expandable sections at the bottom, and "Show all" pagination on every list.
+- Moved Streams, Inputs, and stream rules to the "Graylog server" page (keeping the same admin read-write checks and existing routes).
+- Replaced technical labels with plain language and improved light-mode text contrast (including warning text) to at least 4.5:1.
+
 ## 1.6.0 - 2027-01-01
 
 Clear the route cache after the update (`php artisan route:clear`). You can disable the new views with `GRAYLOG_PLUGIN_DEVICE_CARD=false` and `GRAYLOG_PLUGIN_PORT_TAB=false`.

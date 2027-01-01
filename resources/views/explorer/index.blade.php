@@ -5,14 +5,13 @@
 @section('content')
 @include('graylog_plugin::hooks.styles')
 <div class="container-fluid gl-wrap">
+    @include('graylog_plugin::partials.nav', ['active' => 'explorer'])
+
     <div class="gl-head">
         <h3>
             <i class="fa fa-search gl-head-icon" aria-hidden="true"></i> Log Explorer
         </h3>
         <div class="gl-head-actions">
-            <a href="{{ route('graylog_plugin.overview') }}" class="btn btn-default btn-sm">
-                <i class="fa fa-dashboard" aria-hidden="true"></i> Fleet Overview
-            </a>
             <a id="gl-exp-deeplink" href="{{ $publicUrl ?: '#' }}" target="_blank" rel="noopener noreferrer"
                class="btn btn-default btn-sm" style="{{ $publicUrl === '' ? 'display:none;' : '' }}">
                 Open in Graylog <i class="fa fa-external-link" aria-hidden="true"></i>

@@ -33,9 +33,13 @@
             .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
+    function pad2(n) { return (n < 10 ? '0' : '') + n; }
     function formatTs(iso) {
         if (!iso) return '';
-        return String(iso);
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
+            + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
     }
 
     function sevClass(level) {

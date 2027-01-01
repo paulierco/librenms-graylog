@@ -7,9 +7,9 @@
     --gl-border:#e3e8ef; --gl-card:#fff; --gl-muted:#667280; --gl-ink:#1f2d3d; --gl-stripe:#f7f9fb;
     --gl-hover:#eef4fb; --gl-rule:#edf0f4; --gl-chip-bg:#eef3f9; --gl-chip-ink:#2c4a6b;
     --gl-accent:#337ab7; --gl-accent-soft:rgba(51,122,183,.12);
-    --gl-ok:#3c873c; --gl-info:#2f7fc1; --gl-warn:#b86b00; --gl-err:#c9302c; --gl-idle:#9aa5b1;
-    --gl-ok-bg:#e9f5ea; --gl-ok-ink:#2f6f2f; --gl-info-bg:#e5f0fb; --gl-info-ink:#1f65a3;
-    --gl-warn-bg:#fdf1df; --gl-warn-ink:#8f5300; --gl-err-bg:#fbe9e8; --gl-err-ink:#a8231f;
+    --gl-ok:#3c873c; --gl-info:#276da8; --gl-warn:#8f5200; --gl-err:#b82522; --gl-idle:#5f6b77;
+    --gl-ok-bg:#e9f5ea; --gl-ok-ink:#245924; --gl-info-bg:#e5f0fb; --gl-info-ink:#195387;
+    --gl-warn-bg:#fdf1df; --gl-warn-ink:#7a4500; --gl-err-bg:#fbe9e8; --gl-err-ink:#941d19;
     --gl-code-bg:#f1f4f8; --gl-code-ink:#34495e;
     --gl-radius:8px; --gl-radius-sm:6px;
     margin-top:12px; color:var(--gl-ink);
@@ -144,4 +144,57 @@
 .gl-tl-danger { border-left-color:var(--gl-err); }
 .gl-tl-warning { border-left-color:var(--gl-warn); }
 .gl-tl-success { border-left-color:var(--gl-ok); }
+
+/* ---- Shared plugin navigation (D1) & Fleet Overview layout (D2) ------------- */
+.gl-nav { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; border-bottom:1px solid var(--gl-border); padding-bottom:10px; margin-bottom:16px; }
+.gl-nav-brand { font-size:15px; font-weight:700; color:var(--gl-ink); display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+.gl-nav-brand .fa { color:var(--gl-accent); }
+.gl-nav-links { display:flex; flex-wrap:wrap; align-items:center; gap:4px; flex:1 1 auto; min-width:0; }
+.gl-nav-link { display:inline-block; padding:4px 10px; border-radius:var(--gl-radius-sm); font-size:13px; font-weight:500; color:var(--gl-ink); text-decoration:none; border:1px solid transparent; }
+.gl-nav-link:hover { background:var(--gl-hover); color:var(--gl-ink); text-decoration:none; }
+.gl-nav-link.is-active { background:var(--gl-accent-soft); color:var(--gl-info-ink); border-color:var(--gl-accent); font-weight:600; }
+.gl-nav-link:focus-visible, .gl-more-panel > summary:focus-visible { outline:2px solid var(--gl-accent); outline-offset:2px; }
+.gl-nav-ext { font-size:12px; color:var(--gl-info-ink); white-space:nowrap; }
+.gl-status-hero { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px; }
+.gl-status-title { margin:0; font-size:22px; font-weight:700; line-height:1.25; color:var(--gl-ink); }
+.gl-status-sub { margin:3px 0 0; font-size:13px; color:var(--gl-muted); }
+.gl-range-bar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.gl-comp-bar { display:flex; height:12px; border-radius:999px; overflow:hidden; background:var(--gl-rule); gap:1px; margin-bottom:8px; }
+.gl-comp-seg { height:100%; min-width:4px; }
+.gl-comp-seg.is-log { background:var(--gl-ok); }
+.gl-comp-seg.is-silent { background:var(--gl-err); }
+.gl-comp-seg.is-name { background:var(--gl-warn); }
+.gl-comp-seg.is-down { background:var(--gl-idle); }
+.gl-comp-seg.is-unk { background:var(--gl-info); }
+.gl-comp-legend { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; font-size:13px; color:var(--gl-ink); margin-bottom:16px; }
+.gl-leg-item { display:inline-flex; align-items:center; gap:5px; }
+.gl-leg-swatch { width:10px; height:10px; border-radius:2px; display:inline-block; flex:0 0 auto; }
+.gl-leg-swatch.is-log { background:var(--gl-ok); }
+.gl-leg-swatch.is-silent { background:var(--gl-err); }
+.gl-leg-swatch.is-name { background:var(--gl-warn); border-radius:50%; }
+.gl-leg-swatch.is-down { background:var(--gl-idle); transform:rotate(45deg); width:8px; height:8px; }
+.gl-leg-swatch.is-unk { background:var(--gl-info); border-radius:50%; }
+.gl-setup-box { margin-top:6px; padding:8px 10px; border:1px solid var(--gl-border); border-radius:var(--gl-radius-sm); background:var(--gl-code-bg); display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:8px; }
+.gl-setup-box code { border:0; padding:0; background:transparent; white-space:pre-wrap; word-break:break-word; flex:1 1 200px; min-width:0; }
+.gl-pager { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; font-size:12px; color:var(--gl-muted); }
+.gl-more-links { display:flex; flex-direction:column; gap:10px; margin-top:6px; }
+.gl-more-panel { border:1px solid var(--gl-border); border-radius:var(--gl-radius); background:var(--gl-card); overflow:hidden; }
+.gl-more-panel > summary { cursor:pointer; padding:10px 14px; font-size:13px; font-weight:600; color:var(--gl-ink); list-style:none; display:flex; justify-content:space-between; align-items:center; }
+.gl-more-panel > summary::-webkit-details-marker { display:none; }
+.gl-more-panel > summary:hover { background:var(--gl-hover); }
+.gl-more-panel[open] > summary { border-bottom:1px solid var(--gl-rule); }
+@media (max-width:600px) {
+    .gl-status-title { font-size:19px; }
+    .gl-wrap { overflow-x:clip; }
+    .gl-wrap .btn-group { flex-wrap:wrap; }
+    .gl-stack-wrap { overflow-x:visible; border:0; }
+    .gl-stack-table, .gl-stack-table tbody, .gl-stack-table tr, .gl-stack-table td { display:block; width:100% !important; min-width:0 !important; box-sizing:border-box; }
+    .gl-stack-table thead { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); border:0; }
+    .gl-stack-table > tbody > tr { padding:10px 12px; border-bottom:1px solid var(--gl-rule); position:relative; }
+    .gl-stack-table > tbody > tr:last-child { border-bottom:0; }
+    .gl-stack-table > tbody > tr > td { border-bottom:0 !important; padding:3px 0 !important; text-align:left !important; white-space:normal !important; overflow-wrap:anywhere; word-break:break-word; box-shadow:none !important; }
+    .gl-stripes.gl-stack-table tbody tr:has(.label-danger) { box-shadow:inset 3px 0 0 var(--gl-err); }
+    .gl-stripes.gl-stack-table tbody tr:not(:has(.label-danger)):has(.label-warning) { box-shadow:inset 3px 0 0 var(--gl-warn); }
+    .gl-stripes.gl-stack-table tbody tr:not(:has(.label-danger, .label-warning)):has(.label-success) { box-shadow:inset 3px 0 0 var(--gl-ok); }
+}
 </style>
