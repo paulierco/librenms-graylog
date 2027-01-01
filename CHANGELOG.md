@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.5.2 - 2027-01-01
+
+After the update, run `graylog:sync-inventory` once. The device map field moved from Settings to the Identity page.
 
 - Fixed cache locks and `remember()` so a failing callback runs once and keeps its error instead of re-running without a lock.
 - Fixed Quick Diagnosis to report when Graylog cannot be reached instead of claiming 0 logs, to label filtered severity results accurately, and to hide the confidence badge when confidence is empty.
