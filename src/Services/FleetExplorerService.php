@@ -388,6 +388,7 @@ final class FleetExplorerService
                 } else {
                     $total = null;
                     $totalExact = false;
+                    $totalLabel = (count($res['rows']) >= $limit ? $limit : max(1, count($res['rows']))).' or more';
                 }
             }
 
