@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 - 2027-01-01
 
-- Added an async "Graylog, last 24 hours" summary card on the device Overview page (`GRAYLOG_PLUGIN_DEVICE_CARD`, on by default), showing errors, warnings, last log time, and the latest 3 errors with links to the Graylog tab.
-- Added an async Graylog logs panel on the port Plugins tab (`GRAYLOG_PLUGIN_PORT_TAB`, on by default), showing link-down, MAC-move, and error counts for the loaded rows plus the latest 25 messages and a link to the Graylog tab filtered to that port.
+Clear the route cache after the update (`php artisan route:clear`). You can disable the new views with `GRAYLOG_PLUGIN_DEVICE_CARD=false` and `GRAYLOG_PLUGIN_PORT_TAB=false`.
+
+- Added an async "Graylog, last 24 hours" summary card on the device Overview page (`GRAYLOG_PLUGIN_DEVICE_CARD`, on by default), showing errors, warnings, last log time, and the latest 3 errors with links to the Graylog tab (hidden when `GRAYLOG_PLUGIN_DEVICE_TAB=false`).
+- Added an async Graylog logs panel on the port Plugins tab (`GRAYLOG_PLUGIN_PORT_TAB`, on by default), showing link-down, MAC-move, and error counts for the loaded rows plus the latest 25 messages (expandable on click or Enter) and a link to the Graylog tab filtered to that port.
+- Improved safety and reliability: digits-only port names search `"port N"` / `"interface N"` instead of bare digits or `ifIndex`, ports without a usable name show `"This port has no name to search for"`, hook `authorize()` checks `Route::has()` and never throws, both endpoints use `CacheManager::withConcurrencyLimit('interactive', ...)` without caching busy replies, and `CacheManager` now properly resolves Laravel's `LockProvider` through `Repository::getStore()`.
 
 ## 1.5.2 - 2027-01-01
 
