@@ -5,15 +5,12 @@
 @section('content')
 @include('graylog_plugin::hooks.styles')
 <div class="container-fluid gl-wrap" style="max-width: 980px;">
+    @include('graylog_plugin::partials.nav', ['active' => 'settings'])
+
     <div class="gl-head">
         <h3>
             <i class="fa fa-cog gl-head-icon" aria-hidden="true"></i> Graylog Settings
         </h3>
-        <div class="gl-head-actions">
-            <a href="{{ route('graylog_plugin.overview') }}" class="btn btn-default btn-sm">
-                <i class="fa fa-arrow-left" aria-hidden="true"></i> Back to Overview
-            </a>
-        </div>
     </div>
 
     @if (session('status'))

@@ -13,10 +13,12 @@ use Illuminate\View\View;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\GraylogClient;
 use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
+use LibreNMS\Plugins\Graylog\Services\SettingsStore;
 
 /**
- * Graylog 7 Infrastructure Health Monitoring Dashboard & JSON Metrics endpoint.
- * Restricted to admin / global-read users.
+ * Graylog 7 "Graylog server" page: infrastructure health monitoring, streams,
+ * inputs, and exact-match stream rules. Restricted to admin / global-read users;
+ * mutating controls remain admin-only and read-write gated.
  */
 final class GraylogHealthController extends Controller
 {
@@ -26,13 +28,22 @@ final class GraylogHealthController extends Controller
         Gate::authorize('viewAny', Device::class);
         abort_unless(PluginAuthorizer::canViewHealth($request->user()), 403, 'Infrastructure health read privileges required.');
 
+        $configured = $client->isConfigured();
         $health = $client->clusterHealth();
-        $inputsRes = $client->isConfigured() ? $client->listInputs() : ['inputs' => [], 'error' => null];
+        $streamsRes = $configured ? $client->listStreams() : ['streams' => [], 'error' => null];
+        $inputsRes = $configured ? $client->listInputs() : ['inputs' => [], 'error' => null];
+        $settings = SettingsStore::all();
 
         return view(GraylogServiceProvider::CONFIG_KEY.'::health.index', [
-            'configured' => $client->isConfigured(),
+            'configured' => $configured,
             'health' => $health,
+            'streams' => $streamsRes['streams'] ?? [],
+            'streamsError' => $streamsRes['error'] ?? null,
             'inputs' => $inputsRes['inputs'] ?? [],
+            'inputsError' => $inputsRes['error'] ?? null,
+            'isReadWrite' => $client->isReadWrite(),
+            'isAdmin' => PluginAuthorizer::isAdmin($request->user()),
+            'sourceField' => (string) ($settings['source_field'] ?? 'source'),
         ]);
     }
 

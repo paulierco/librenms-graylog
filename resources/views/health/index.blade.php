@@ -1,13 +1,15 @@
 @extends('layouts.librenmsv1')
 
-@section('title', 'Graylog 7 — Infrastructure Health')
+@section('title', 'Graylog — Graylog server')
 
 @section('content')
 @include('graylog_plugin::hooks.styles')
 <div class="container-fluid gl-wrap">
+    @include('graylog_plugin::partials.nav', ['active' => 'health'])
+
     <div class="gl-head">
         <h3>
-            <i class="fa fa-heartbeat gl-head-icon" aria-hidden="true"></i> Graylog Health
+            <i class="fa fa-heartbeat gl-head-icon" aria-hidden="true"></i> Graylog server
             @php
                 $st = $health['status'] ?? 'unavailable';
                 $stClass = match ($st) {
@@ -20,9 +22,6 @@
             <span class="label {{ $stClass }}"><span class="gl-dot" aria-hidden="true"></span>{{ ucfirst($st) }}</span>
         </h3>
         <div class="gl-head-actions">
-            <a href="{{ route('graylog_plugin.overview') }}" class="btn btn-default btn-sm">
-                <i class="fa fa-dashboard" aria-hidden="true"></i> Fleet Overview
-            </a>
             <a href="{{ route('graylog_plugin.health.metrics') }}" target="_blank" class="btn btn-default btn-sm">
                 <i class="fa fa-code" aria-hidden="true"></i> JSON Metrics
             </a>
@@ -218,6 +217,252 @@
                 </table>
             </div>
         </div>
+
+        <div id="gl-server-feedback" class="alert" style="display: none;" role="alert"></div>
+
+        @php
+            $srvIsReadWrite = ! empty($isReadWrite);
+            $srvIsAdmin = ! empty($isAdmin);
+            $srvStreams = is_array($streams ?? null) ? $streams : [];
+            $srvInputs = is_array($inputs ?? null) ? $inputs : [];
+            $srvSourceField = (string) ($sourceField ?? 'source');
+        @endphp
+
+        <div class="row">
+            <div class="col-md-6" id="gl-streams-panel">
+                <div class="panel panel-default">
+                    <div class="panel-heading">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                            <strong>Graylog Streams</strong>
+                            @if ($srvIsReadWrite && $srvIsAdmin)
+                                <span class="label label-warning">Controls Enabled</span>
+                            @endif
+                        </div>
+                    </div>
+                    @if (! empty($streamsError))
+                        <div class="panel-body text-danger" style="font-size:12px;">{{ $streamsError }}</div>
+                    @endif
+                    <div class="table-responsive">
+                        <table class="table table-condensed table-hover gl-stripes">
+                            <thead>
+                                <tr>
+                                    <th>Stream</th>
+                                    <th>Status</th>
+                                    @if ($srvIsReadWrite && $srvIsAdmin)
+                                        <th class="text-right">Action</th>
+                                    @endif
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @forelse ($srvStreams as $st)
+                                    @php
+                                        $stDisabled = ! empty($st['disabled']);
+                                        $stDefault = ! empty($st['is_default']);
+                                        $stId = (string) ($st['id'] ?? '');
+                                    @endphp
+                                    <tr>
+                                        <td>
+                                            <strong>{{ $st['title'] ?? $stId }}</strong>
+                                            @if ($stDefault)
+                                                <span class="label label-default">Default</span>
+                                            @endif
+                                            @if (! empty($st['description']))
+                                                <div class="text-muted" style="font-size:11px;">{{ $st['description'] }}</div>
+                                            @endif
+                                        </td>
+                                        <td>
+                                            <span class="label {{ $stDisabled ? 'label-default' : 'label-success' }}">
+                                                <span class="gl-dot" aria-hidden="true"></span>{{ $stDisabled ? 'Paused' : 'Running' }}
+                                            </span>
+                                        </td>
+                                        @if ($srvIsReadWrite && $srvIsAdmin)
+                                            <td class="text-right">
+                                                @if (! $stDefault && $stId !== '')
+                                                    <button type="button"
+                                                            class="btn btn-xs {{ $stDisabled ? 'btn-success' : 'btn-warning' }} gl-stream-toggle"
+                                                            data-stream-id="{{ $stId }}"
+                                                            data-action="{{ $stDisabled ? 'resume' : 'pause' }}">
+                                                        {{ $stDisabled ? 'Resume' : 'Pause' }}
+                                                    </button>
+                                                @else
+                                                    <span class="text-muted">&mdash;</span>
+                                                @endif
+                                            </td>
+                                        @endif
+                                    </tr>
+                                @empty
+                                    <tr><td colspan="{{ ($srvIsReadWrite && $srvIsAdmin) ? 3 : 2 }}" class="text-muted text-center">No streams returned.</td></tr>
+                                @endforelse
+                            </tbody>
+                        </table>
+                    </div>
+                    @if ($srvIsReadWrite && $srvIsAdmin && ! empty($srvStreams))
+                        <div class="panel-footer">
+                            <div style="font-size:11px;font-weight:600;margin-bottom:6px;">
+                                <i class="fa fa-wrench" aria-hidden="true"></i> Add Exact-Match Stream Routing Rule
+                            </div>
+                            <form id="gl-server-rule-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                                <select id="gl-server-rule-stream" class="form-control input-sm" required aria-label="Stream">
+                                    @foreach ($srvStreams as $st)
+                                        @if (empty($st['is_default']))
+                                            <option value="{{ $st['id'] ?? '' }}">{{ $st['title'] ?? ($st['id'] ?? '') }}</option>
+                                        @endif
+                                    @endforeach
+                                </select>
+                                <input type="text" id="gl-server-rule-field" class="form-control input-sm" style="width:110px;"
+                                       value="{{ $srvSourceField }}" placeholder="Field" aria-label="Field" required>
+                                <input type="text" id="gl-server-rule-value" class="form-control input-sm" style="flex:1 1 140px;"
+                                       placeholder="Hostname or IP value" aria-label="Value" required>
+                                <button type="submit" class="btn btn-warning btn-sm">Add Rule</button>
+                            </form>
+                        </div>
+                    @endif
+                </div>
+            </div>
+
+            <div class="col-md-6" id="gl-inputs-panel">
+                <div class="panel panel-default">
+                    <div class="panel-heading"><strong>Graylog Inputs</strong></div>
+                    @if (! empty($inputsError))
+                        <div class="panel-body text-danger" style="font-size:12px;">{{ $inputsError }}</div>
+                    @endif
+                    <div class="table-responsive">
+                        <table class="table table-condensed table-hover gl-stripes">
+                            <thead>
+                                <tr>
+                                    <th>Title</th>
+                                    <th>Type</th>
+                                    @if ($srvIsReadWrite && $srvIsAdmin)
+                                        <th class="text-right">Action</th>
+                                    @endif
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @forelse ($srvInputs as $inp)
+                                    @php
+                                        $inpId = (string) ($inp['id'] ?? '');
+                                    @endphp
+                                    <tr>
+                                        <td>{{ $inp['title'] ?? $inpId }}</td>
+                                        <td><code style="font-size:11px;">{{ $inp['name'] ?? ($inp['type'] ?? '') }}</code></td>
+                                        @if ($srvIsReadWrite && $srvIsAdmin)
+                                            <td class="text-right" style="white-space:nowrap;">
+                                                @if ($inpId !== '')
+                                                    <button type="button" class="btn btn-xs btn-success gl-input-toggle" data-input-id="{{ $inpId }}" data-action="start">Start</button>
+                                                    <button type="button" class="btn btn-xs btn-danger gl-input-toggle" data-input-id="{{ $inpId }}" data-action="stop">Stop</button>
+                                                @endif
+                                            </td>
+                                        @endif
+                                    </tr>
+                                @empty
+                                    <tr><td colspan="{{ ($srvIsReadWrite && $srvIsAdmin) ? 3 : 2 }}" class="text-muted text-center">No inputs returned.</td></tr>
+                                @endforelse
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
     @endif
 </div>
+
+@if (! empty($isReadWrite) && ! empty($isAdmin))
+<script>
+(function () {
+    var fb = document.getElementById('gl-server-feedback');
+    function showFeedback(ok, msg) {
+        if (!fb) return;
+        fb.style.display = 'block';
+        fb.className = 'alert ' + (ok ? 'alert-success' : 'alert-danger');
+        fb.textContent = msg;
+    }
+
+    document.querySelectorAll('.gl-stream-toggle').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-stream-id');
+            var action = btn.getAttribute('data-action');
+            if (!confirm('Are you sure you want to ' + action + ' stream ' + id + '?')) return;
+            btn.disabled = true;
+
+            var body = new URLSearchParams();
+            body.append('_token', '{{ csrf_token() }}');
+            body.append('action', action);
+
+            fetch('{{ url('plugin/graylog/streams') }}/' + encodeURIComponent(id) + '/toggle', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: body.toString()
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d.ok) {
+                    showFeedback(true, 'Stream ' + action + 'd successfully. Reloading...');
+                    window.location.reload();
+                } else {
+                    showFeedback(false, d.error || 'Failed to update stream.');
+                    btn.disabled = false;
+                }
+            })
+            .catch(function (e) {
+                showFeedback(false, e.message);
+                btn.disabled = false;
+            });
+        });
+    });
+
+    document.querySelectorAll('.gl-input-toggle').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-input-id');
+            var action = btn.getAttribute('data-action');
+            if (!confirm('Are you sure you want to ' + action + ' input ' + id + '?')) return;
+            btn.disabled = true;
+
+            var body = new URLSearchParams();
+            body.append('_token', '{{ csrf_token() }}');
+            body.append('action', action);
+
+            fetch('{{ url('plugin/graylog/inputs') }}/' + encodeURIComponent(id) + '/toggle', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: body.toString()
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                showFeedback(!!d.ok, d.ok ? ('Input ' + action + ' requested.') : (d.error || 'Failed to update input.'));
+            })
+            .catch(function (e) { showFeedback(false, e.message); })
+            .finally(function () { btn.disabled = false; });
+        });
+    });
+
+    var ruleForm = document.getElementById('gl-server-rule-form');
+    if (ruleForm) {
+        ruleForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var body = new URLSearchParams();
+            body.append('_token', '{{ csrf_token() }}');
+            body.append('stream_id', document.getElementById('gl-server-rule-stream').value);
+            body.append('field', document.getElementById('gl-server-rule-field').value);
+            body.append('value', document.getElementById('gl-server-rule-value').value);
+
+            fetch('{{ route('graylog_plugin.streams.rule') }}', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: body.toString()
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d.ok) {
+                    showFeedback(true, 'Stream rule added (ID: ' + (d.rule_id || 'ok') + ').');
+                    document.getElementById('gl-server-rule-value').value = '';
+                } else {
+                    showFeedback(false, d.error || 'Failed to add stream rule.');
+                }
+            })
+            .catch(function (err) { showFeedback(false, err.message); });
+        });
+    }
+})();
+</script>
+@endif
 @endsection

@@ -337,6 +337,13 @@ final class FleetAuditService
             }
         }
 
+        $locNames = $this->resolveLocationNames($devices);
+        $silenceDevices = [];
+        if (class_exists(LogSilenceMonitor::class)) {
+            $silenceState = LogSilenceMonitor::loadState();
+            $silenceDevices = is_array($silenceState['devices'] ?? null) ? $silenceState['devices'] : [];
+        }
+
         // Global live (non-truncated) and cached (non-truncated) inventories show whether a suppressed alias has logs.
         // Restricted users in live mode only query authorized candidates, so suppressed aliases cannot be observed.
         $canObserveSuppressedSources = ! $inventoryTruncated && ! $incompleteAudit && ($inventoryMode === 'cached' || $canViewGlobal);
@@ -346,10 +353,12 @@ final class FleetAuditService
             $matchMeta = $bulkMatches[$id] ?? ['candidates' => [], 'suppressed_aliases' => [], 'method' => 'none', 'confidence' => 'none'];
             $candidates = $matchMeta['candidates'];
             $devLocId = (int) ($device->location_id ?? 0);
+            $devLocName = $devLocId > 0 ? ($locNames[$devLocId] ?? '') : '';
 
             if ($devLocId > 0 && isset($regionalLocationMap[$devLocId])) {
                 $unknownDevices[] = [
                     'device' => $device,
+                    'location_name' => $devLocName,
                     'candidates' => $candidates,
                     'match_method' => $matchMeta['method'],
                     'match_confidence' => $matchMeta['confidence'],
@@ -402,6 +411,7 @@ final class FleetAuditService
                 $totalErrors += $devErrors;
                 $topDevices[] = [
                     'device' => $device,
+                    'location_name' => $devLocName,
                     'messages' => $devMessages,
                     'errors' => $devErrors,
                     'matched_sources' => array_values(array_unique($matchedSources)),
@@ -412,11 +422,21 @@ final class FleetAuditService
                     'audit_label' => $classification['label'],
                 ];
             } elseif ($classification['state'] === GraylogDataService::AUDIT_SILENT) {
+                $silRec = is_array($silenceDevices[(string) $id] ?? null) ? $silenceDevices[(string) $id] : null;
+                $lastActiveTs = ($silRec !== null && is_numeric($silRec['last_active'] ?? null) && (int) $silRec['last_active'] > 0)
+                    ? (int) $silRec['last_active']
+                    : null;
+                $lastLogLabel = $lastActiveTs !== null
+                    ? 'Last log '.LogSilenceMonitor::formatHours(max(0, time() - $lastActiveTs)).' ago.'
+                    : 'Last log: unknown';
                 $silentDevices[] = [
                     'device' => $device,
+                    'location_name' => $devLocName,
                     'candidates' => $candidates,
                     'reachable' => ((int) ($device->status ?? 0)) === 1,
                     'remediation' => EventNormalizer::syslogRemediationHint($device->os ?? null),
+                    'last_active_ts' => $lastActiveTs,
+                    'last_log_label' => $lastLogLabel,
                     'match_method' => $matchMeta['method'],
                     'match_confidence' => $matchMeta['confidence'],
                     'suppressed_aliases' => $matchMeta['suppressed_aliases'],
@@ -426,6 +446,7 @@ final class FleetAuditService
             } else {
                 $unknownDevices[] = [
                     'device' => $device,
+                    'location_name' => $devLocName,
                     'candidates' => $candidates,
                     'match_method' => $matchMeta['method'],
                     'match_confidence' => $matchMeta['confidence'],
@@ -538,7 +559,7 @@ final class FleetAuditService
         $base['silentDevices'] = $silentDevices;
         $base['unknownDevices'] = $unknownDevices;
         $base['shadowSources'] = $shadowSources;
-        $base['locationCoverage'] = array_slice($locationCoverage, 0, 20);
+        $base['locationCoverage'] = $locationCoverage;
         $base['anomalies'] = $anomalies;
         $base['compliance'] = [
             'logging_normally' => count($topDevices),
@@ -1066,11 +1087,9 @@ final class FleetAuditService
 
     /**
      * @param array<int, Device> $devices
-     * @param array<int, array<string, mixed>> $topDevices
-     * @param array<int, array<string, mixed>> $silentDevices
-     * @return array<int, array{location: string, total: int, logging: int, reachable_silent: int, coverage_pct: int}>
+     * @return array<int, string>
      */
-    private function buildLocationCoverage(array $devices, array $topDevices, array $silentDevices, bool $sourceCollectionFailed, bool $incompleteAudit): array
+    private function resolveLocationNames(array $devices): array
     {
         $locNames = [];
         $locIds = array_values(array_unique(array_filter(array_map(
@@ -1086,6 +1105,19 @@ final class FleetAuditService
                 // Ignore if locations table unavailable
             }
         }
+
+        return $locNames;
+    }
+
+    /**
+     * @param array<int, Device> $devices
+     * @param array<int, array<string, mixed>> $topDevices
+     * @param array<int, array<string, mixed>> $silentDevices
+     * @return array<int, array{location: string, total: int, logging: int, reachable_silent: int, coverage_pct: int}>
+     */
+    private function buildLocationCoverage(array $devices, array $topDevices, array $silentDevices, bool $sourceCollectionFailed, bool $incompleteAudit): array
+    {
+        $locNames = $this->resolveLocationNames($devices);
         $activeDeviceIds = [];
         foreach ($topDevices as $td) {
             $activeDeviceIds[(int) $td['device']->device_id] = true;

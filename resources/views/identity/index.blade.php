@@ -5,14 +5,13 @@
 @section('content')
 @include('graylog_plugin::hooks.styles')
 <div class="container-fluid gl-wrap">
+    @include('graylog_plugin::partials.nav', ['active' => 'identity'])
+
     <div class="gl-head">
         <h3>
             <i class="fa fa-id-card-o gl-head-icon" aria-hidden="true"></i> Device Identity
         </h3>
         <div class="gl-head-actions">
-            <a href="{{ route('graylog_plugin.overview') }}" class="btn btn-default btn-sm">
-                <i class="fa fa-dashboard" aria-hidden="true"></i> Fleet Overview
-            </a>
             <a href="{{ route('graylog_plugin.identity.export') }}" class="btn btn-default btn-sm">
                 <i class="fa fa-download" aria-hidden="true"></i> Export CSV
             </a>

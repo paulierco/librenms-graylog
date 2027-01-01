@@ -9,8 +9,9 @@ See your Graylog logs inside LibreNMS, matched to the right device.
 - **Device logs:** search, filter and export a device's logs from its own **Graylog** tab.
 - **Timeline:** see logs, LibreNMS alerts and device events in one list.
 - **Log Explorer:** search across devices by location, OS or device group.
-- **Fleet Overview:** find devices that have stopped sending logs.
-- **Graylog health:** check nodes, journal, buffers and indexing errors.
+- **Fleet Overview:** see which devices need attention first, with one status bar, syslog setup commands, and expandable lists for sources not in LibreNMS, location coverage, and recent alerts.
+- **Graylog server:** check nodes, journal, buffers, indexing errors, streams, inputs, and stream rules.
+- **Device Overview card & Port tab:** lightweight async summaries on LibreNMS device and port pages.
 
 Users only see logs for devices they can already view in LibreNMS.
 
