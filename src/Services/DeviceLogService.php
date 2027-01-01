@@ -78,7 +78,7 @@ final class DeviceLogService
         }
 
         $defaultRange = (int) $request->query('range', (int) ($settings['default_range'] ?? 3600));
-        $defaultLimit = (int) ($settings['default_limit'] ?? 50);
+        $defaultLimit = (int) $request->query('limit', (int) ($settings['default_limit'] ?? 50));
 
         $selectedPortId = (int) $request->query('port_id', 0);
         $devicePorts = [];
@@ -159,6 +159,7 @@ final class DeviceLogService
                 (array) ($settings['custom_filters'] ?? []),
                 (bool) ($settings['show_builtin_filters'] ?? true)
             ),
+            'eventCatalog' => EventNormalizer::catalog(),
             'publicUrl' => $profile !== null
                 ? GraylogClient::normalizeBaseUrl((string) ($profile['public_url'] ?? $profile['url'] ?? ''))
                 : HistogramBuilder::publicBaseUrl(),
@@ -279,12 +280,16 @@ final class DeviceLogService
             $streams = $defaultStreams;
         }
 
+        $deferFacets = $request->query('defer_facets') === '1';
+        $facetsOnly = $request->query('facets_only') === '1';
+        $effectiveIncludeHistogram = $includeHistogram && ! $deferFacets;
+
         $slot = class_exists(CacheManager::class)
-            ? CacheManager::withConcurrencyLimit('interactive', static function () use ($api, $composedQuery, $timerange, $limit, $offset, $streams, $includeHistogram): array {
-                $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
+            ? CacheManager::withConcurrencyLimit('interactive', static function () use ($api, $composedQuery, $timerange, $limit, $offset, $streams, $effectiveIncludeHistogram, $facetsOnly): array {
+                $result = $facetsOnly ? null : $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
                 $tsAgg = null;
                 $lvlAgg = null;
-                if ($includeHistogram && $result['error'] === null) {
+                if (($facetsOnly || ($effectiveIncludeHistogram && $result !== null && $result['error'] === null))) {
                     $tsAgg = $api->aggregate($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000);
                     if ($tsAgg['error'] !== null) {
                         $lvlAgg = $api->aggregate($composedQuery, $timerange, ['level'], ['count'], $streams, 20);
@@ -307,18 +312,58 @@ final class DeviceLogService
             $tsAgg = $slot['result']['tsAgg'];
             $lvlAgg = $slot['result']['lvlAgg'];
         } else {
-            $result = $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
+            $result = $facetsOnly ? null : $api->searchMessages($composedQuery, $timerange, $limit, $offset, $streams);
             $tsAgg = null;
             $lvlAgg = null;
+        }
+
+        if ($facetsOnly) {
+            if ($tsAgg === null) {
+                $tsAgg = $api->aggregate($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000);
+            }
+            if ($tsAgg['error'] === null) {
+                $effRange = ! empty($tsAgg['effective_timerange']) ? $tsAgg['effective_timerange'] : $timerange;
+                $built = HistogramBuilder::buildFromAggregate($tsAgg['rows'], $effRange, $range);
+
+                return [
+                    'ok' => true,
+                    'error' => null,
+                    'facets_only' => true,
+                    'histogram' => $built['buckets'],
+                    'histogram_source' => 'server',
+                    'severity_totals' => $built['severity_totals'],
+                    'total' => $built['severity_totals']['total'] ?? null,
+                    'effective_timerange' => $effRange,
+                    'query' => $composedQuery,
+                ];
+            }
+            if ($lvlAgg === null) {
+                $lvlAgg = $api->aggregate($composedQuery, $timerange, ['level'], ['count'], $streams, 20);
+            }
+            $sevTotals = ($lvlAgg['error'] === null && ! empty($lvlAgg['rows']))
+                ? HistogramBuilder::summarizeSeverityAggregate($lvlAgg['rows'])
+                : null;
+
+            return [
+                'ok' => $sevTotals !== null,
+                'error' => $sevTotals !== null ? null : (string) ($tsAgg['error'] ?? $lvlAgg['error'] ?? 'Aggregation unavailable.'),
+                'facets_only' => true,
+                'histogram' => [],
+                'histogram_source' => 'unavailable',
+                'severity_totals' => $sevTotals,
+                'total' => $sevTotals['total'] ?? null,
+                'effective_timerange' => $timerange,
+                'query' => $composedQuery,
+            ];
         }
 
         $subsystems = HistogramBuilder::summarizeSubsystems($result['rows']);
 
         $histogram = [];
         $severityTotals = null;
-        $histogramSource = $includeHistogram ? 'server' : 'skipped';
+        $histogramSource = $effectiveIncludeHistogram ? 'server' : ($deferFacets ? 'deferred' : 'skipped');
 
-        if ($includeHistogram && $result['error'] === null) {
+        if ($effectiveIncludeHistogram && $result['error'] === null) {
             if ($tsAgg === null) {
                 $tsAgg = $api->aggregate($composedQuery, $timerange, ['timestamp', 'level'], ['count'], $streams, 2000);
             }
@@ -349,6 +394,7 @@ final class DeviceLogService
             'total' => $severityTotals['total'] ?? $result['total'],
             'page' => $page,
             'limit' => $limit,
+            'facets_deferred' => $deferFacets,
             'effective_timerange' => $result['effective_timerange'],
             'histogram' => $histogram,
             'histogram_source' => $histogramSource,

@@ -5,6 +5,7 @@
 @include('graylog_plugin::hooks.styles')
 
 <div class="gl-wrap" id="gl-device-app"
+     data-device-id="{{ (int) $device->device_id }}"
      data-search-url="{{ route('graylog_plugin.device.search', ['device' => $device->device_id]) }}"
      data-timeline-url="{{ route('graylog_plugin.device.timeline', ['device' => $device->device_id]) }}"
      data-investigate-url="{{ route('graylog_plugin.device.investigate', ['device' => $device->device_id]) }}"
@@ -19,6 +20,10 @@
      data-initial-stream="{{ $initialStream ?? '' }}"
      data-initial-view="{{ $initialView ?? 'raw' }}"
      data-initial-port="{{ (int) ($selectedPortId ?? 0) }}"
+     data-ports-json='@json($devicePorts ?? [])'
+     data-quick-filters-json='@json($quickFilters ?? [])'
+     data-event-catalog-json='@json($eventCatalog ?? [])'
+     data-public-url="{{ $publicUrl ?? '' }}"
      data-csrf="{{ csrf_token() }}">
 
     @if (! $configured)
