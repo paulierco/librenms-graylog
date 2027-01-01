@@ -231,7 +231,7 @@ try {
         ];
     }
     LogSilenceMonitor::saveState([
-        'version' => 1,
+        'version' => LogSilenceMonitor::STATE_VERSION,
         'config_fingerprint' => $fp,
         'last_sync_at' => $t0 + 74 * 3600,
         'flood_active' => false,
@@ -321,7 +321,7 @@ try {
     }
     $floodPath = $tmpDir.'/flood-real.json';
     LogSilenceMonitor::saveState([
-        'version' => 1,
+        'version' => LogSilenceMonitor::STATE_VERSION,
         'config_fingerprint' => $fp,
         'last_sync_at' => $t0 + 74 * 3600,
         'flood_active' => false,

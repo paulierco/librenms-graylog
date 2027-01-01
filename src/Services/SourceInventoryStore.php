@@ -15,6 +15,7 @@ use Throwable;
  */
 final class SourceInventoryStore
 {
+    public const INVENTORY_VERSION = 2;
     public const DEFAULT_MAX_AGE_SECONDS = 900;
 
     public static function defaultPath(): string
@@ -53,6 +54,10 @@ final class SourceInventoryStore
             return null;
         }
 
+        if ((int) ($decoded['version'] ?? 0) !== self::INVENTORY_VERSION) {
+            return null;
+        }
+
         $age = time() - (int) $decoded['synced_at'];
         if ($age < 0 || $age > $maxAgeSeconds) {
             return null;
@@ -88,7 +93,7 @@ final class SourceInventoryStore
         }
 
         $payload = [
-            'version' => 1,
+            'version' => self::INVENTORY_VERSION,
             'synced_at' => time(),
             'synced_at_iso' => gmdate('Y-m-d\TH:i:s\Z'),
             'range' => $rangeSeconds,

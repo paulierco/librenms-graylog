@@ -117,25 +117,178 @@ final class EventIngestionService
     }
 
     /**
+     * Map Graylog EventDefinition priority (0..4+) to LibreNMS Severity and display label.
+     * Verified against Graylog `EventDefinitionPriorityEnum.ts`:
+     * 0=Info, 1=Low, 2=Medium, 3=High, 4=Critical.
+     *
+     * @return array{severity: Severity|int, label: string}
+     */
+    public static function mapPriority(int $priority): array
+    {
+        return match (true) {
+            $priority === 4 => ['severity' => class_exists(Severity::class) ? Severity::Error : 5, 'label' => 'Critical'],
+            $priority === 3 => ['severity' => class_exists(Severity::class) ? Severity::Error : 5, 'label' => 'High'],
+            $priority > 4 => ['severity' => class_exists(Severity::class) ? Severity::Error : 5, 'label' => 'Priority '.$priority],
+            $priority === 2 => ['severity' => class_exists(Severity::class) ? Severity::Warning : 4, 'label' => 'Medium'],
+            $priority === 1 => ['severity' => class_exists(Severity::class) ? Severity::Notice : 3, 'label' => 'Low'],
+            default => ['severity' => class_exists(Severity::class) ? Severity::Info : 2, 'label' => 'Info'],
+        };
+    }
+
+    /**
+     * Extract device-matching hints from a Graylog event/alert or webhook payload.
+     *
+     * NEVER uses `event.source` (which in Graylog's `EventProcessorEventFactory` is
+     * the hostname of the Graylog server node, never the network device).
+     *
+     * Priority order:
+     * 1. `librenms_device_id` in `fields` or `group_by_fields`
+     * 2. Configured source field (default `source`) in `group_by_fields`, then `fields`
+     * 3. `source` in `group_by_fields`, then `fields`
+     * 4. Webhook `backlog[]` sources, only if every backlog message has the same source
+     * 5. Otherwise: no device hint (`device_id => null, source => ''`)
+     *
+     * @param array<string, mixed> $payload
+     * @return array{device_id: int|null, source: string, source_origin: string}
+     */
+    public static function extractEventDeviceHints(array $payload, string $configuredSourceField = 'source'): array
+    {
+        $ev = is_array($payload['event'] ?? null) ? $payload['event'] : $payload;
+        $fields = is_array($ev['fields'] ?? null) ? $ev['fields'] : [];
+        $groupBy = is_array($ev['group_by_fields'] ?? null) ? $ev['group_by_fields'] : [];
+
+        $rawDevId = $fields['librenms_device_id'] ?? $groupBy['librenms_device_id'] ?? $ev['librenms_device_id'] ?? null;
+        $deviceId = is_numeric($rawDevId) && (int) $rawDevId > 0 ? (int) $rawDevId : null;
+
+        $srcField = trim($configuredSourceField) !== '' ? trim($configuredSourceField) : 'source';
+        $source = '';
+        $origin = 'none';
+
+        if ($srcField !== 'source') {
+            $cand = self::scalarString($groupBy[$srcField] ?? null);
+            if ($cand !== '') {
+                $source = $cand;
+                $origin = 'group_by_fields.'.$srcField;
+            } else {
+                $cand = self::scalarString($fields[$srcField] ?? null);
+                if ($cand !== '') {
+                    $source = $cand;
+                    $origin = 'fields.'.$srcField;
+                }
+            }
+        }
+
+        if ($source === '') {
+            $cand = self::scalarString($groupBy['source'] ?? null);
+            if ($cand !== '') {
+                $source = $cand;
+                $origin = 'group_by_fields.source';
+            } else {
+                $cand = self::scalarString($fields['source'] ?? null);
+                if ($cand !== '') {
+                    $source = $cand;
+                    $origin = 'fields.source';
+                }
+            }
+        }
+
+        if ($source === '' && is_array($payload['backlog'] ?? null) && $payload['backlog'] !== []) {
+            $backlogSources = [];
+            $allHaveSource = true;
+            foreach ($payload['backlog'] as $item) {
+                if (! is_array($item)) {
+                    $allHaveSource = false;
+                    break;
+                }
+                $bSrc = self::scalarString($item['source'] ?? ($item['message']['source'] ?? null));
+                if ($bSrc === '') {
+                    $allHaveSource = false;
+                    break;
+                }
+                $lk = strtolower($bSrc);
+                if (! isset($backlogSources[$lk])) {
+                    $backlogSources[$lk] = $bSrc;
+                }
+            }
+            if ($allHaveSource && count($backlogSources) === 1) {
+                $source = (string) reset($backlogSources);
+                $origin = 'backlog';
+            }
+        }
+
+        return [
+            'device_id' => $deviceId,
+            'source' => $source,
+            'source_origin' => $origin,
+        ];
+    }
+
+    /**
+     * Resolve a Graylog event/alert payload to an unambiguous LibreNMS Device.
+     *
+     * Shared by both EventIngestionService and FleetAuditService (restricted overview).
+     * Shared/ambiguous names are never present in the lookup map and therefore return null.
+     *
+     * @param array<string, mixed> $payload
+     * @param array<string, Device> $sourceLookup Lowercase unambiguous candidate => Device
+     * @param array<int, Device>|null $devicesById Optional allowlist of device_id => Device
+     */
+    public static function resolveEventDeviceFromMap(
+        array $payload,
+        array $sourceLookup,
+        ?string $configuredSourceField = null,
+        ?array $devicesById = null
+    ): ?Device {
+        $srcField = $configuredSourceField ?? (class_exists(SettingsStore::class) ? (string) SettingsStore::get('source_field', 'source') : 'source');
+        $hints = self::extractEventDeviceHints($payload, $srcField);
+
+        if ($hints['device_id'] !== null && $hints['device_id'] > 0) {
+            if ($devicesById !== null) {
+                return $devicesById[$hints['device_id']] ?? null;
+            }
+            if (class_exists(Device::class)) {
+                return Device::query()->where('device_id', $hints['device_id'])->first();
+            }
+
+            return null;
+        }
+
+        $key = strtolower(trim($hints['source']));
+        if ($key === '') {
+            return null;
+        }
+
+        return $sourceLookup[$key] ?? null;
+    }
+
+    private static function scalarString(mixed $val): string
+    {
+        if (is_string($val) || is_int($val) || is_float($val)) {
+            return trim((string) $val);
+        }
+
+        return '';
+    }
+
+    /**
      * Extract normalized fields from either a Graylog HTTP Notification webhook payload
      * or a `/api/events/search` event record.
      *
      * @param array<string, mixed> $payload
-     * @return array{event_id: string, source: string, message: string, title: string, priority: int, device_id: int|null}
+     * @return array{event_id: string, source: string, source_origin: string, message: string, title: string, priority: int, priority_label: string, device_id: int|null}
      */
-    public static function normalizeWebhookEvent(array $payload): array
+    public static function normalizeWebhookEvent(array $payload, ?string $configuredSourceField = null): array
     {
         $ev = is_array($payload['event'] ?? null) ? $payload['event'] : $payload;
-        $fields = is_array($ev['fields'] ?? null) ? $ev['fields'] : [];
+        $srcField = $configuredSourceField ?? (class_exists(SettingsStore::class) ? (string) SettingsStore::get('source_field', 'source') : 'source');
+        $hints = self::extractEventDeviceHints($payload, $srcField);
 
         $eventId = trim((string) ($ev['id'] ?? $payload['event_id'] ?? ''));
-        $source = trim((string) ($ev['source'] ?? $fields['source'] ?? ''));
+        $source = $hints['source'];
         $title = trim((string) ($payload['event_definition_title'] ?? $ev['event_definition_title'] ?? 'Graylog Event'));
         $message = trim((string) ($ev['message'] ?? $payload['message'] ?? $title));
         $priority = (int) ($ev['priority'] ?? 2);
-
-        $rawDevId = $fields['librenms_device_id'] ?? $ev['librenms_device_id'] ?? null;
-        $deviceId = is_numeric($rawDevId) && (int) $rawDevId > 0 ? (int) $rawDevId : null;
+        $prioMeta = self::mapPriority($priority);
 
         if ($eventId === '' && ($source !== '' || $message !== '')) {
             $eventId = 'hash_'.substr(sha1($source.'|'.$message.'|'.(string) ($ev['timestamp'] ?? '')), 0, 16);
@@ -144,10 +297,12 @@ final class EventIngestionService
         return [
             'event_id' => $eventId,
             'source' => $source,
+            'source_origin' => $hints['source_origin'],
             'message' => $message,
             'title' => $title,
             'priority' => $priority,
-            'device_id' => $deviceId,
+            'priority_label' => $prioMeta['label'],
+            'device_id' => $hints['device_id'],
         ];
     }
 
@@ -195,18 +350,16 @@ final class EventIngestionService
 
             if (class_exists(Eventlog::class)) {
                 try {
-                    $sev = match ($norm['priority']) {
-                        3 => Severity::Error,
-                        2 => Severity::Warning,
-                        default => Severity::Notice,
-                    };
+                    $prioMeta = self::mapPriority($norm['priority']);
+                    $displaySource = $device !== null ? (string) $device->hostname : 'Graylog';
                     $logMsg = sprintf(
-                        '[Graylog %s] %s (%s)',
+                        '[Graylog %s] [%s] %s (%s)',
                         $norm['event_id'],
+                        $prioMeta['label'],
                         $norm['message'],
-                        $norm['source'] !== '' ? $norm['source'] : 'cluster'
+                        $displaySource
                     );
-                    Eventlog::log($logMsg, $device ?? $deviceId, 'graylog', $sev);
+                    Eventlog::log($logMsg, $device ?? $deviceId, 'graylog', $prioMeta['severity']);
                 } catch (Throwable $e) {
                     self::logWriteError($norm['event_id'], $e);
 
@@ -379,6 +532,34 @@ final class EventIngestionService
     }
 
     /**
+     * Build a lowercase unambiguous candidate => Device lookup map across devices.
+     * Relies on `DeviceMatcher::matchDevicesBulk()` so shared/ambiguous names and IPs
+     * are excluded for all colliding devices.
+     *
+     * @param array<int, Device> $devices
+     * @param array<string, mixed> $deviceMap
+     * @return array<string, Device>
+     */
+    public static function buildSourceLookupForDevices(array $devices, array $deviceMap, bool $matchAny): array
+    {
+        if ($devices === []) {
+            return [];
+        }
+        $matches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny);
+        $lookup = [];
+        foreach ($devices as $dev) {
+            foreach ($matches[(int) $dev->device_id]['candidates'] ?? [] as $cand) {
+                $k = strtolower($cand);
+                if (! isset($lookup[$k])) {
+                    $lookup[$k] = $dev;
+                }
+            }
+        }
+
+        return $lookup;
+    }
+
+    /**
      * @return array<string, Device>
      */
     private function buildSourceLookup(): array
@@ -397,18 +578,7 @@ final class EventIngestionService
             ->get()
             ->all();
 
-        $matches = DeviceMatcher::matchDevicesBulk($devices, $deviceMap, $matchAny);
-        $lookup = [];
-        foreach ($devices as $dev) {
-            foreach ($matches[(int) $dev->device_id]['candidates'] ?? [] as $cand) {
-                $k = strtolower($cand);
-                if (! isset($lookup[$k])) {
-                    $lookup[$k] = $dev;
-                }
-            }
-        }
-
-        return $lookup;
+        return self::buildSourceLookupForDevices($devices, $deviceMap, $matchAny);
     }
 
     /**

@@ -188,7 +188,7 @@ final class GraylogMcpController extends Controller
             'read_only' => true,
             'device_id' => (int) $device->device_id,
             'hostname' => (string) $device->hostname,
-            'total_in_window' => (int) ($res['total'] ?? 0),
+            'total_in_window' => is_int($res['total'] ?? null) ? $res['total'] : null,
             'last_seen_timestamp' => is_array($first) ? (string) ($first['timestamp'] ?? '') : null,
             'last_source' => is_array($first) ? (string) ($first['source'] ?? '') : null,
         ]);

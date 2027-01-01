@@ -1,0 +1,111 @@
+name: Graylog 7 Live Contract
+
+on:
+  pull_request:
+    paths:
+      - 'src/Services/GraylogClient.php'
+      - 'tests/graylog-live-contract.php'
+      - '.github/workflows/graylog-live.yml'
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-graylog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        graylog-version: ['7.0', '7.2']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: curl, json, mbstring, sockets
+      - name: Raise vm.max_map_count for OpenSearch
+        run: sudo sysctl -w vm.max_map_count=262144
+      - name: Generate ephemeral Graylog secret and password hash
+        id: creds
+        run: |
+          SECRET=$(openssl rand -hex 32)
+          PASS=$(openssl rand -hex 16)
+          HASH=$(printf '%s' "$PASS" | sha256sum | awk '{print $1}')
+          echo "::add-mask::$SECRET"
+          echo "::add-mask::$PASS"
+          echo "secret=$SECRET" >> "$GITHUB_OUTPUT"
+          echo "pass=$PASS" >> "$GITHUB_OUTPUT"
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+      - name: Start MongoDB, OpenSearch, and Graylog ${{ matrix.graylog-version }}
+        env:
+          GL_VERSION: ${{ matrix.graylog-version }}
+          GL_SECRET: ${{ steps.creds.outputs.secret }}
+          GL_HASH: ${{ steps.creds.outputs.hash }}
+        run: |
+          cat > /tmp/graylog-compose.yml <<'EOF'
+          services:
+            mongodb:
+              image: mongo:7.0
+              restart: "no"
+            opensearch:
+              image: opensearchproject/opensearch:2.19.6
+              environment:
+                - OPENSEARCH_JAVA_OPTS=-Xms768m -Xmx768m
+                - bootstrap.memory_lock=true
+                - discovery.type=single-node
+                - action.auto_create_index=false
+                - DISABLE_SECURITY_PLUGIN=true
+                - DISABLE_INSTALL_DEMO_CONFIG=true
+              ulimits:
+                memlock:
+                  soft: -1
+                  hard: -1
+                nofile:
+                  soft: 65536
+                  hard: 65536
+            graylog:
+              image: graylog/graylog:${GL_VERSION}
+              depends_on:
+                - mongodb
+                - opensearch
+              environment:
+                - GRAYLOG_NODE_ID_FILE=/usr/share/graylog/data/data/node-id
+                - GRAYLOG_PASSWORD_SECRET=${GL_SECRET}
+                - GRAYLOG_ROOT_PASSWORD_SHA2=${GL_HASH}
+                - GRAYLOG_HTTP_BIND_ADDRESS=0.0.0.0:9000
+                - GRAYLOG_HTTP_EXTERNAL_URI=http://127.0.0.1:9000/
+                - GRAYLOG_ELASTICSEARCH_HOSTS=http://opensearch:9200
+                - GRAYLOG_MONGODB_URI=mongodb://mongodb:27017/graylog
+              ports:
+                - "9000:9000/tcp"
+                - "12201:12201/udp"
+          EOF
+          docker compose -f /tmp/graylog-compose.yml up -d
+          echo "Waiting for Graylog ${{ matrix.graylog-version }} API..."
+          for i in $(seq 1 90); do
+            if curl -sf "http://127.0.0.1:9000/api/system/lbstatus" | grep -qi "ALIVE"; then
+              echo "Graylog is ALIVE on attempt $i"
+              exit 0
+            fi
+            sleep 3
+          done
+          docker compose -f /tmp/graylog-compose.yml logs --tail=120
+          exit 1
+      - name: Run live Graylog 7 contract checks (40 GELF sources)
+        env:
+          GRAYLOG_LIVE_URL: http://127.0.0.1:9000
+          GRAYLOG_LIVE_USER: admin
+          GRAYLOG_LIVE_PASSWORD: ${{ steps.creds.outputs.pass }}
+          GRAYLOG_LIVE_GELF_HOST: 127.0.0.1
+          GRAYLOG_LIVE_GELF_PORT: '12201'
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/graylog-live-contract.php
+      - name: Tear down Graylog stack
+        if: always()
+        run: |
+          if [ -f /tmp/graylog-compose.yml ]; then
+            docker compose -f /tmp/graylog-compose.yml down -v || true
+          fi

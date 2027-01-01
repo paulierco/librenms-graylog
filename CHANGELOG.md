@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Fixed source aggregations to use `POST /api/search/aggregate` with explicit bucket limits so Graylog 7 returns all devices instead of stopping at 15; bumped cache and silence-monitor state versions to discard old incomplete data.
+- Fixed Graylog alert device matching and priority mapping: alerts now read `librenms_device_id`, `group_by_fields`, `fields`, or a single consistent webhook backlog source instead of `event.source`, and Critical (`4`) alerts now map to Error with the priority name in the text.
+- Fixed input start/stop to use cluster-wide `PUT`/`DELETE /api/cluster/inputstates/{id}` and report failed nodes when any node returns `null`.
+- Fixed the Health page to send `since` (last 24 hours) for indexing failures, read buffer utilization from `POST /api/cluster/metrics/multiple`, read per-node journals, show non-responding nodes, and display "Not available" instead of `0` when a call fails.
+- Fixed Log Explorer, Identity Test, and JSON exports to get exact counts via count aggregation (showing `"50 or more"` when unavailable), and made Identity Test honor default streams and regional server profiles.
+- Added a strict fake Graylog 7 contract test server, a scheduled/manual real Graylog 7 live CI workflow, and explicit `permissions: contents: read` on workflows.
+
 ## 1.5.0 - 2026-12-30
 
 - Fixed Graylog event ingestion losing events when writing to the LibreNMS event log fails; failed writes are now logged, retried later, counted by `graylog:ingest-events`, and returned as HTTP 503 by the webhook.

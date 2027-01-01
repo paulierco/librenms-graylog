@@ -200,10 +200,15 @@ final class GraylogClient
     /**
      * Search messages via Graylog 7 Search Scripting API (`POST /api/search/messages`).
      *
+     * Note: Graylog 7's scripting API `Metadata` contains only `effective_timerange`
+     * and does NOT return a `total_results` count. `total` is therefore `null` unless
+     * the server explicitly includes `total_results`; call {@see self::countMessages()}
+     * when an exact count is required.
+     *
      * @param array<string, mixed> $timerange e.g. ['type' => 'relative', 'from' => 3600] or ['type' => 'absolute', 'from' => ..., 'to' => ...]
      * @param array<int, string> $streams
      * @param array<int, string> $fields
-     * @return array{rows: array<int, array<string, mixed>>, total: int, effective_timerange: array<string, mixed>, error: string|null}
+     * @return array{rows: array<int, array<string, mixed>>, total: int|null, effective_timerange: array<string, mixed>, error: string|null}
      */
     public function searchMessages(
         string $query,
@@ -215,7 +220,7 @@ final class GraylogClient
         string $sortOrder = 'Descending'
     ): array {
         if (! $this->isConfigured()) {
-            return ['rows' => [], 'total' => 0, 'effective_timerange' => [], 'error' => 'Graylog is not configured.'];
+            return ['rows' => [], 'total' => null, 'effective_timerange' => [], 'error' => 'Graylog is not configured.'];
         }
 
         $payload = [
@@ -240,7 +245,7 @@ final class GraylogClient
             if (! $res->successful()) {
                 return [
                     'rows' => [],
-                    'total' => 0,
+                    'total' => null,
                     'effective_timerange' => [],
                     'error' => 'Graylog search failed (HTTP '.$res->status().'): '.self::extractErrorMessage($res->json(), $res->body()),
                 ];
@@ -250,7 +255,7 @@ final class GraylogClient
             if (! is_array($json)) {
                 return [
                     'rows' => [],
-                    'total' => 0,
+                    'total' => null,
                     'effective_timerange' => [],
                     'error' => 'Graylog search returned a malformed non-JSON response.',
                 ];
@@ -260,7 +265,7 @@ final class GraylogClient
         } catch (Throwable $e) {
             return [
                 'rows' => [],
-                'total' => 0,
+                'total' => null,
                 'effective_timerange' => [],
                 'error' => $e->getMessage(),
             ];
@@ -268,82 +273,11 @@ final class GraylogClient
     }
 
     /**
-     * Run a Graylog 7 aggregation (`GET /api/search/aggregate`).
+     * Run a Graylog 7 aggregation via `POST /api/search/aggregate`.
      *
-     * @param array<int, string> $groups
-     * @param array<int, string> $metrics
-     * @param array<int, string> $streams
-     * @return array{columns: array<int, string>, rows: array<int, array<string, mixed>>, effective_timerange: array<string, mixed>, error: string|null}
-     */
-    public function aggregate(
-        string $query,
-        int $relativeSeconds,
-        array $groups,
-        array $metrics = ['count'],
-        array $streams = [],
-        int $limit = 50
-    ): array {
-        if (! $this->isConfigured()) {
-            return ['columns' => [], 'rows' => [], 'effective_timerange' => [], 'error' => 'Graylog is not configured.'];
-        }
-
-        $qsParts = [
-            'query='.rawurlencode(trim($query) !== '' ? trim($query) : '*'),
-            'timerange='.max(60, $relativeSeconds),
-            'limit='.max(1, min(10000, $limit)),
-        ];
-
-        foreach ($groups as $g) {
-            if (trim($g) !== '') {
-                $qsParts[] = 'groups='.rawurlencode(trim($g));
-            }
-        }
-        foreach ($metrics as $m) {
-            if (trim($m) !== '') {
-                $qsParts[] = 'metrics='.rawurlencode(trim($m));
-            }
-        }
-        foreach ($streams as $s) {
-            if (trim($s) !== '') {
-                $qsParts[] = 'streams='.rawurlencode(trim($s));
-            }
-        }
-
-        try {
-            $res = $this->readRequest()->get('/api/search/aggregate?'.implode('&', $qsParts));
-            if (! $res->successful()) {
-                return [
-                    'columns' => [],
-                    'rows' => [],
-                    'effective_timerange' => [],
-                    'error' => 'Graylog aggregate failed (HTTP '.$res->status().'): '.self::extractErrorMessage($res->json(), $res->body()),
-                ];
-            }
-
-            $json = $res->json();
-            if (! is_array($json)) {
-                return [
-                    'columns' => [],
-                    'rows' => [],
-                    'effective_timerange' => [],
-                    'error' => 'Graylog aggregate returned a malformed non-JSON response.',
-                ];
-            }
-
-            return self::parseAggregateResponse($json);
-        } catch (Throwable $e) {
-            return [
-                'columns' => [],
-                'rows' => [],
-                'effective_timerange' => [],
-                'error' => $e->getMessage(),
-            ];
-        }
-    }
-
-    /**
-     * Run a Graylog 7 aggregation via `POST /api/search/aggregate`, supporting both
-     * relative and absolute timeranges.
+     * Supports both relative (`['type' => 'relative', 'from' => 3600]`) and absolute
+     * timeranges. Per Graylog's `Grouping` spec, `limit` is omitted for `timestamp`
+     * groupings because only one of `limit`, `timeunit`, `scaling`, or `ranges` is allowed.
      *
      * @param array<string, mixed> $timerange
      * @param array<int, string> $groups
@@ -351,13 +285,13 @@ final class GraylogClient
      * @param array<int, string> $streams
      * @return array{columns: array<int, string>, rows: array<int, array<string, mixed>>, effective_timerange: array<string, mixed>, error: string|null}
      */
-    public function aggregatePost(
+    public function aggregate(
         string $query,
         array $timerange,
         array $groups,
         array $metrics = ['count'],
         array $streams = [],
-        int $limit = 2000
+        int $limit = 50
     ): array {
         if (! $this->isConfigured()) {
             return ['columns' => [], 'rows' => [], 'effective_timerange' => [], 'error' => 'Graylog is not configured.'];
@@ -375,6 +309,10 @@ final class GraylogClient
                 $entry['limit'] = $cappedLimit;
             }
             $groupBy[] = $entry;
+        }
+
+        if ($groupBy === []) {
+            return ['columns' => [], 'rows' => [], 'effective_timerange' => [], 'error' => 'Graylog aggregate requires at least one group_by field.'];
         }
 
         $metricDefs = [];
@@ -433,8 +371,47 @@ final class GraylogClient
     }
 
     /**
+     * Count messages matching a query/timerange/streams via `POST /api/search/aggregate`.
+     *
+     * Graylog's `AggregationRequestSpec` marks `group_by` as `@NotEmpty`, so we group
+     * by `timestamp` (present on every Graylog message) with automatic interval and sum
+     * the `count` column across all returned buckets.
+     *
+     * @param array<string, mixed> $timerange
+     * @param array<int, string> $streams
+     * @return array{count: int|null, error: string|null}
+     */
+    public function countMessages(
+        string $query,
+        array $timerange,
+        array $streams = []
+    ): array {
+        $agg = $this->aggregate($query, $timerange, ['timestamp'], ['count'], $streams);
+        if ($agg['error'] !== null) {
+            return ['count' => null, 'error' => $agg['error']];
+        }
+
+        $total = 0;
+        foreach ($agg['rows'] as $row) {
+            if (! isset($row['count']) || ! is_numeric($row['count'])) {
+                return ['count' => null, 'error' => 'Graylog count aggregation returned unexpected row format.'];
+            }
+            $total += (int) $row['count'];
+        }
+
+        return ['count' => $total, 'error' => null];
+    }
+
+    public const NO_PERMISSION_MESSAGE = 'Not available: this Graylog user has no permission';
+
+    /**
      * Collect Graylog 7 infrastructure health metrics (nodes, throughput, journal,
-     * buffers, OpenSearch/Elasticsearch cluster health, and indexing failures).
+     * buffers via metrics API, OpenSearch/Elasticsearch cluster health, and indexing
+     * failures over the last 24 hours).
+     *
+     * Never masks failed calls or non-responding nodes as `0` or healthy.
+     * HTTP 403 on optional values (throughput, journal, buffers, indexing failures)
+     * shows `NO_PERMISSION_MESSAGE` without changing the overall status.
      *
      * @return array<string, mixed>
      */
@@ -448,119 +425,404 @@ final class GraylogClient
             try {
                 $res = $this->readRequest()->get($path);
                 if (! $res->successful()) {
-                    return ['ok' => false, 'data' => [], 'error' => 'HTTP '.$res->status()];
+                    $status = $res->status();
+                    if ($status === 403) {
+                        return ['ok' => false, 'status' => 403, 'data' => [], 'error' => self::NO_PERMISSION_MESSAGE];
+                    }
+                    $detail = self::extractErrorMessage($res->json(), $res->body());
+
+                    return ['ok' => false, 'status' => $status, 'data' => [], 'error' => 'HTTP '.$status.($detail !== '' ? ': '.$detail : '')];
                 }
                 $json = $res->json();
 
                 return is_array($json)
-                    ? ['ok' => true, 'data' => $json, 'error' => null]
-                    : ['ok' => false, 'data' => [], 'error' => 'Invalid JSON'];
+                    ? ['ok' => true, 'status' => $res->status(), 'data' => $json, 'error' => null]
+                    : ['ok' => false, 'status' => $res->status(), 'data' => [], 'error' => 'Invalid JSON'];
             } catch (Throwable $e) {
-                return ['ok' => false, 'data' => [], 'error' => $e->getMessage()];
+                return ['ok' => false, 'status' => 0, 'data' => [], 'error' => $e->getMessage()];
             }
         };
+
+        $safePost = function (string $path, array $body): array {
+            try {
+                $res = $this->readRequest()->post($path, $body);
+                if (! $res->successful()) {
+                    $status = $res->status();
+                    if ($status === 403) {
+                        return ['ok' => false, 'status' => 403, 'data' => [], 'error' => self::NO_PERMISSION_MESSAGE];
+                    }
+                    $detail = self::extractErrorMessage($res->json(), $res->body());
+
+                    return ['ok' => false, 'status' => $status, 'data' => [], 'error' => 'HTTP '.$status.($detail !== '' ? ': '.$detail : '')];
+                }
+                $json = $res->json();
+
+                return is_array($json)
+                    ? ['ok' => true, 'status' => $res->status(), 'data' => $json, 'error' => null]
+                    : ['ok' => false, 'status' => $res->status(), 'data' => [], 'error' => 'Invalid JSON'];
+            } catch (Throwable $e) {
+                return ['ok' => false, 'status' => 0, 'data' => [], 'error' => $e->getMessage()];
+            }
+        };
+
+        $bufferMetrics = [
+            'org.graylog2.buffers.input.usage',
+            'org.graylog2.buffers.input.size',
+            'org.graylog2.buffers.process.usage',
+            'org.graylog2.buffers.process.size',
+            'org.graylog2.buffers.output.usage',
+            'org.graylog2.buffers.output.size',
+        ];
+
+        $sinceIso = gmdate('Y-m-d\TH:i:s.000\Z', time() - 86400);
 
         $clusterRes = $safeGet('/api/cluster');
         $throughputRes = $safeGet('/api/system/throughput');
-        $journalRes = $safeGet('/api/system/journal');
-        $buffersRes = $safeGet('/api/system/buffers');
         $indexerRes = $safeGet('/api/system/indexer/cluster/health');
-        $failuresRes = $safeGet('/api/system/indexer/failures/count');
+        $failuresRes = $safeGet('/api/system/indexer/failures/count?since='.rawurlencode($sinceIso));
+        $clusterMetricsRes = $safePost('/api/cluster/metrics/multiple', ['metrics' => $bufferMetrics]);
 
-        if (! $clusterRes['ok'] && ! $throughputRes['ok'] && ! $journalRes['ok']) {
+        $degradedReasons = [];
+        $unavailableReasons = [];
+        $noPermissionReasons = [];
+        $sectionErrors = [];
+
+        $recordOptionalFailure = static function (
+            string $label,
+            string $sectionKey,
+            array $res
+        ) use (&$sectionErrors, &$noPermissionReasons, &$unavailableReasons): void {
+            $err = (string) ($res['error'] ?? 'Unavailable');
+            $sectionErrors[$sectionKey] = $err;
+            if ((int) ($res['status'] ?? 0) === 403) {
+                $noPermissionReasons[] = "{$label}: ".self::NO_PERMISSION_MESSAGE;
+            } else {
+                $unavailableReasons[] = "{$label} unavailable: {$err}";
+            }
+        };
+
+        $nodes = [];
+        $respondingNodeIds = [];
+        if ($clusterRes['ok']) {
+            foreach ($clusterRes['data'] as $nodeId => $nodeInfo) {
+                $idStr = (string) $nodeId;
+                if (! is_array($nodeInfo)) {
+                    $nodes[] = [
+                        'id' => $idStr,
+                        'hostname' => $idStr,
+                        'version' => '',
+                        'is_processing' => false,
+                        'lifecycle' => 'Not responding',
+                        'lb_status' => 'unknown',
+                        'responding' => false,
+                    ];
+                    $degradedReasons[] = "Node {$idStr} is not responding";
+                    continue;
+                }
+                $respondingNodeIds[] = $idStr;
+                $isProc = (bool) ($nodeInfo['is_processing'] ?? false);
+                $lifecycle = (string) ($nodeInfo['lifecycle'] ?? 'unknown');
+                $hostname = (string) ($nodeInfo['hostname'] ?? $idStr);
+                $nodes[] = [
+                    'id' => $idStr,
+                    'hostname' => $hostname,
+                    'version' => (string) ($nodeInfo['version'] ?? ''),
+                    'is_processing' => $isProc,
+                    'lifecycle' => $lifecycle,
+                    'lb_status' => (string) ($nodeInfo['lb_status'] ?? 'unknown'),
+                    'responding' => true,
+                ];
+                if (! $isProc || strtolower($lifecycle) !== 'running') {
+                    $degradedReasons[] = "Node {$hostname} lifecycle={$lifecycle}";
+                }
+            }
+        } else {
+            $sectionErrors['cluster'] = $clusterRes['error'];
+            $unavailableReasons[] = 'Cluster nodes unavailable: '.$clusterRes['error'];
+        }
+
+        // Read journal per responding node via ClusterJournalResource; fall back to responding node if /api/cluster failed.
+        $nodeJournals = [];
+        $journalScope = 'cluster';
+        $journalAnyOk = false;
+        $journalError = null;
+        if ($respondingNodeIds !== []) {
+            foreach ($respondingNodeIds as $nid) {
+                $nName = $nid;
+                foreach ($nodes as $nRow) {
+                    if ($nRow['id'] === $nid) {
+                        $nName = $nRow['hostname'];
+                        break;
+                    }
+                }
+                $jRes = $safeGet('/api/cluster/'.rawurlencode($nid).'/journal');
+                if ($jRes['ok']) {
+                    $journalAnyOk = true;
+                    $nodeJournals[] = self::normalizeJournalPayload($nid, $nName, $jRes['data']);
+                } else {
+                    $nodeJournals[] = [
+                        'node_id' => $nid,
+                        'hostname' => $nName,
+                        'available' => false,
+                        'enabled' => null,
+                        'uncommitted_entries' => null,
+                        'utilization_pct' => null,
+                        'size_bytes' => null,
+                        'max_bytes' => null,
+                        'error' => $jRes['error'],
+                    ];
+                    $journalError = $jRes['error'];
+                    if ((int) ($jRes['status'] ?? 0) === 403) {
+                        $noPermissionReasons[] = "Journal for {$nName}: ".self::NO_PERMISSION_MESSAGE;
+                    } else {
+                        $unavailableReasons[] = "Journal for {$nName} unavailable: {$jRes['error']}";
+                    }
+                }
+            }
+        } else {
+            $journalScope = 'single_node';
+            $jRes = $safeGet('/api/system/journal');
+            if ($jRes['ok']) {
+                $journalAnyOk = true;
+                $nodeJournals[] = self::normalizeJournalPayload('', 'Responding node', $jRes['data']);
+            } else {
+                $journalError = $jRes['error'];
+                $recordOptionalFailure('Journal', 'journal', $jRes);
+            }
+        }
+
+        if (! $clusterRes['ok'] && ! $throughputRes['ok'] && ! $journalAnyOk) {
             return [
                 'ok' => false,
                 'status' => 'unavailable',
-                'error' => $clusterRes['error'] ?? $throughputRes['error'] ?? 'Graylog unreachable',
+                'error' => $clusterRes['error'] ?? $throughputRes['error'] ?? ($journalError !== '' ? $journalError : 'Graylog unreachable'),
                 'nodes' => [],
+                'errors' => $sectionErrors,
             ];
         }
 
-        $nodes = [];
-        foreach ($clusterRes['data'] as $nodeId => $nodeInfo) {
-            if (! is_array($nodeInfo)) {
-                continue;
-            }
-            $nodes[] = [
-                'id' => (string) $nodeId,
-                'hostname' => (string) ($nodeInfo['hostname'] ?? $nodeId),
-                'version' => (string) ($nodeInfo['version'] ?? ''),
-                'is_processing' => (bool) ($nodeInfo['is_processing'] ?? false),
-                'lifecycle' => (string) ($nodeInfo['lifecycle'] ?? 'unknown'),
-                'lb_status' => (string) ($nodeInfo['lb_status'] ?? 'unknown'),
-            ];
+        $throughput = null;
+        if ($throughputRes['ok'] && isset($throughputRes['data']['throughput']) && is_numeric($throughputRes['data']['throughput'])) {
+            $throughput = (int) $throughputRes['data']['throughput'];
+        } else {
+            $tErr = $throughputRes['error'] ?? 'Missing throughput field';
+            $recordOptionalFailure('Throughput', 'throughput', array_merge($throughputRes, ['error' => $tErr]));
         }
 
-        $throughput = (int) ($throughputRes['data']['throughput'] ?? 0);
-
-        $j = $journalRes['data'];
-        $jMaxSize = max(1, (int) ($j['journal_config']['max_size'] ?? 0));
-        $jCurSize = (int) ($j['journal_size'] ?? 0);
-        $jUncommitted = (int) ($j['uncommitted_journal_entries'] ?? 0);
-        $jUtilPct = $jMaxSize > 1 ? min(100, (int) round(($jCurSize / $jMaxSize) * 100)) : 0;
-
-        $b = $buffersRes['data']['buffers'] ?? $buffersRes['data'];
-        $bufPct = static function (array $bufs, string $key): int {
-            $raw = $bufs[$key]['utilization_percentage'] ?? null;
-            if (is_numeric($raw)) {
-                return min(100, max(0, (int) round((float) $raw)));
+        // Summarize journal (worst utilization across responding nodes, or null if none readable).
+        $journalSummary = [
+            'available' => false,
+            'scope' => $journalScope,
+            'enabled' => null,
+            'uncommitted_entries' => null,
+            'utilization_pct' => null,
+            'size_bytes' => null,
+            'max_bytes' => null,
+            'error' => $journalError,
+            'nodes' => $nodeJournals,
+        ];
+        $readableJournals = array_values(array_filter($nodeJournals, static fn (array $nj): bool => ! empty($nj['available'])));
+        if ($readableJournals !== []) {
+            $worst = $readableJournals[0];
+            $totalUncommitted = 0;
+            foreach ($readableJournals as $nj) {
+                $totalUncommitted += (int) ($nj['uncommitted_entries'] ?? 0);
+                if (($nj['utilization_pct'] ?? -1) > ($worst['utilization_pct'] ?? -1)) {
+                    $worst = $nj;
+                }
             }
-            $size = (int) ($bufs[$key]['size'] ?? 0);
-            $util = (int) ($bufs[$key]['utilization'] ?? 0);
+            $jUtilPct = $worst['utilization_pct'];
+            $journalSummary = [
+                'available' => true,
+                'scope' => $journalScope,
+                'enabled' => $worst['enabled'],
+                'uncommitted_entries' => $totalUncommitted,
+                'utilization_pct' => $jUtilPct,
+                'size_bytes' => $worst['size_bytes'],
+                'max_bytes' => $worst['max_bytes'],
+                'error' => $journalError,
+                'nodes' => $nodeJournals,
+            ];
+            if ($jUtilPct !== null && $jUtilPct >= 70) {
+                $degradedReasons[] = "Journal utilization high ({$jUtilPct}%)";
+            }
+        } elseif ($journalError !== null && ! isset($sectionErrors['journal'])) {
+            $sectionErrors['journal'] = $journalError;
+        }
 
-            return $size > 0 ? min(100, (int) round(($util / $size) * 100)) : 0;
+        // Parse buffer utilization from POST /api/cluster/metrics/multiple (worst-case across nodes).
+        $buffers = [
+            'available' => false,
+            'scope' => 'cluster',
+            'input_pct' => null,
+            'process_pct' => null,
+            'output_pct' => null,
+            'error' => null,
+            'nodes' => [],
+        ];
+        if (! $clusterMetricsRes['ok']) {
+            $buffers['error'] = $clusterMetricsRes['error'];
+            $recordOptionalFailure('Buffer metrics', 'buffers', $clusterMetricsRes);
+        } else {
+            $maxInput = null;
+            $maxProcess = null;
+            $maxOutput = null;
+            $missingMetrics = false;
+            foreach ($clusterMetricsRes['data'] as $nid => $nodePayload) {
+                $nidStr = (string) $nid;
+                if (! is_array($nodePayload) || ! is_array($nodePayload['metrics'] ?? null)) {
+                    $buffers['nodes'][$nidStr] = [
+                        'available' => false,
+                        'input_pct' => null,
+                        'process_pct' => null,
+                        'output_pct' => null,
+                        'error' => 'Node did not return metrics',
+                    ];
+                    $unavailableReasons[] = "Buffer metrics for node {$nidStr} unavailable";
+                    continue;
+                }
+                $vals = [];
+                foreach ($nodePayload['metrics'] as $mEntry) {
+                    if (! is_array($mEntry)) {
+                        continue;
+                    }
+                    $fullName = (string) ($mEntry['full_name'] ?? '');
+                    $rawVal = $mEntry['metric']['value'] ?? null;
+                    if ($fullName !== '' && is_numeric($rawVal)) {
+                        $vals[$fullName] = (float) $rawVal;
+                    }
+                }
+                $calcPct = static function (array $map, string $kind): ?int {
+                    $usage = $map["org.graylog2.buffers.{$kind}.usage"] ?? null;
+                    $size = $map["org.graylog2.buffers.{$kind}.size"] ?? null;
+                    if ($usage === null || $size === null || $size <= 0.0) {
+                        return null;
+                    }
+
+                    return min(100, max(0, (int) round(($usage / $size) * 100)));
+                };
+                $inP = $calcPct($vals, 'input');
+                $prP = $calcPct($vals, 'process');
+                $ouP = $calcPct($vals, 'output');
+                if ($inP === null || $prP === null || $ouP === null) {
+                    $missingMetrics = true;
+                }
+                $buffers['nodes'][$nidStr] = [
+                    'available' => ($inP !== null && $prP !== null && $ouP !== null),
+                    'input_pct' => $inP,
+                    'process_pct' => $prP,
+                    'output_pct' => $ouP,
+                    'error' => ($inP === null || $prP === null || $ouP === null) ? 'Metric not returned (check metrics:read permission)' : null,
+                ];
+                if ($inP !== null) {
+                    $maxInput = $maxInput === null ? $inP : max($maxInput, $inP);
+                }
+                if ($prP !== null) {
+                    $maxProcess = $maxProcess === null ? $prP : max($maxProcess, $prP);
+                }
+                if ($ouP !== null) {
+                    $maxOutput = $maxOutput === null ? $ouP : max($maxOutput, $ouP);
+                }
+            }
+            $buffers['input_pct'] = $maxInput;
+            $buffers['process_pct'] = $maxProcess;
+            $buffers['output_pct'] = $maxOutput;
+            $buffers['available'] = ($maxInput !== null || $maxProcess !== null || $maxOutput !== null);
+            if ($missingMetrics || ! $buffers['available']) {
+                $bErr = 'Buffer metrics incomplete or missing (check metrics:read permission)';
+                $buffers['error'] = $bErr;
+                $sectionErrors['buffers'] = $bErr;
+                $unavailableReasons[] = $bErr;
+            }
+            if (($maxProcess !== null && $maxProcess >= 80) || ($maxOutput !== null && $maxOutput >= 80)) {
+                $degradedReasons[] = 'Buffer utilization high';
+            }
+        }
+
+        $indexerStatus = null;
+        $indexerError = null;
+        if ($indexerRes['ok'] && isset($indexerRes['data']['status']) && trim((string) $indexerRes['data']['status']) !== '') {
+            $indexerStatus = strtolower(trim((string) $indexerRes['data']['status']));
+            if ($indexerStatus === 'red' || $indexerStatus === 'yellow') {
+                $degradedReasons[] = "Indexer cluster status is {$indexerStatus}";
+            }
+        } else {
+            $indexerError = $indexerRes['error'] ?? 'Missing indexer status';
+            $sectionErrors['indexer'] = $indexerError;
+            $unavailableReasons[] = 'Indexer health unavailable: '.$indexerError;
+        }
+
+        $indexFailures = null;
+        $failuresError = null;
+        if ($failuresRes['ok'] && isset($failuresRes['data']['count']) && is_numeric($failuresRes['data']['count'])) {
+            $indexFailures = (int) $failuresRes['data']['count'];
+            if ($indexFailures > 0) {
+                $degradedReasons[] = "{$indexFailures} indexing failure(s) in the last 24 hours";
+            }
+        } else {
+            $failuresError = $failuresRes['error'] ?? 'Missing count field';
+            $recordOptionalFailure('Indexing failures', 'indexer_failures', array_merge($failuresRes, ['error' => $failuresError]));
+        }
+
+        $nodesTotal = $clusterRes['ok'] ? count($nodes) : null;
+        $nodesRunning = $clusterRes['ok']
+            ? count(array_filter($nodes, static fn (array $n): bool => ! empty($n['responding']) && $n['is_processing'] && strtolower($n['lifecycle']) === 'running'))
+            : null;
+
+        $overallStatus = match (true) {
+            $degradedReasons !== [] => 'degraded',
+            $unavailableReasons !== [] => 'unknown',
+            default => 'healthy',
         };
-
-        $inputBufPct = is_array($b) ? $bufPct($b, 'input') : 0;
-        $processBufPct = is_array($b) ? $bufPct($b, 'process') : 0;
-        $outputBufPct = is_array($b) ? $bufPct($b, 'output') : 0;
-
-        $indexerStatus = strtolower((string) ($indexerRes['data']['status'] ?? 'unknown'));
-        $indexFailures = (int) ($failuresRes['data']['count'] ?? 0);
-
-        $degradedReasons = [];
-        if ($indexerStatus === 'red' || $indexerStatus === 'yellow') {
-            $degradedReasons[] = "Indexer cluster status is {$indexerStatus}";
-        }
-        if ($jUtilPct >= 70) {
-            $degradedReasons[] = "Journal utilization high ({$jUtilPct}%)";
-        }
-        if ($processBufPct >= 80 || $outputBufPct >= 80) {
-            $degradedReasons[] = 'Buffer utilization high';
-        }
-        if ($indexFailures > 0) {
-            $degradedReasons[] = "{$indexFailures} indexing failure(s)";
-        }
-        foreach ($nodes as $n) {
-            if (! $n['is_processing'] || strtolower($n['lifecycle']) !== 'running') {
-                $degradedReasons[] = "Node {$n['hostname']} lifecycle={$n['lifecycle']}";
-            }
-        }
 
         return [
             'ok' => true,
-            'status' => $degradedReasons === [] ? 'healthy' : 'degraded',
+            'status' => $overallStatus,
             'degraded_reasons' => $degradedReasons,
+            'unavailable_reasons' => $unavailableReasons,
+            'no_permission_reasons' => $noPermissionReasons,
+            'errors' => $sectionErrors,
             'throughput_per_sec' => $throughput,
-            'nodes_total' => count($nodes),
-            'nodes_running' => count(array_filter($nodes, static fn (array $n): bool => $n['is_processing'] && strtolower($n['lifecycle']) === 'running')),
+            'nodes_total' => $nodesTotal,
+            'nodes_running' => $nodesRunning,
             'nodes' => $nodes,
-            'journal' => [
-                'enabled' => (bool) ($j['enabled'] ?? false),
-                'uncommitted_entries' => $jUncommitted,
-                'utilization_pct' => $jUtilPct,
-                'size_bytes' => $jCurSize,
-                'max_bytes' => $jMaxSize,
-            ],
-            'buffers' => [
-                'input_pct' => $inputBufPct,
-                'process_pct' => $processBufPct,
-                'output_pct' => $outputBufPct,
-            ],
+            'journal' => $journalSummary,
+            'buffers' => $buffers,
             'indexer' => [
                 'status' => $indexerStatus,
+                'error' => $indexerError,
                 'failures' => $indexFailures,
+                'failures_error' => $failuresError,
+                'failures_since' => $sinceIso,
+                'failures_window' => 'last 24 hours',
             ],
+            'error' => null,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $j
+     * @return array<string, mixed>
+     */
+    private static function normalizeJournalPayload(string $nodeId, string $hostname, array $j): array
+    {
+        $enabled = (bool) ($j['enabled'] ?? false);
+        $jMaxSize = (int) ($j['journal_size_limit'] ?? $j['journal_config']['max_size'] ?? 0);
+        $jCurSize = (int) ($j['journal_size'] ?? 0);
+        $jUncommitted = (int) ($j['uncommitted_journal_entries'] ?? 0);
+        $jUtilPct = ($enabled && $jMaxSize > 0)
+            ? min(100, max(0, (int) round(($jCurSize / $jMaxSize) * 100)))
+            : ($enabled ? null : 0);
+
+        return [
+            'node_id' => $nodeId,
+            'hostname' => $hostname,
+            'available' => true,
+            'enabled' => $enabled,
+            'uncommitted_entries' => $jUncommitted,
+            'utilization_pct' => $jUtilPct,
+            'size_bytes' => $jCurSize,
+            'max_bytes' => $jMaxSize,
             'error' => null,
         ];
     }
@@ -707,9 +969,10 @@ final class GraylogClient
     }
 
     /**
-     * Start a Graylog input (`POST /api/system/inputstates/{inputId}`). Requires read_write mode.
+     * Start a Graylog input on all cluster nodes (`PUT /api/cluster/inputstates/{inputId}`).
+     * Requires read_write mode. Succeeds only if every node returned a non-null result.
      *
-     * @return array{ok: bool, error: string|null}
+     * @return array{ok: bool, error: string|null, nodes?: array<string, mixed>}
      */
     public function startInput(string $inputId): array
     {
@@ -717,21 +980,19 @@ final class GraylogClient
         $id = self::sanitizeId($inputId);
 
         try {
-            $res = $this->writeRequest()->post('/api/system/inputstates/'.rawurlencode($id));
-            if (! $res->successful()) {
-                return ['ok' => false, 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
-            }
+            $res = $this->writeRequest()->put('/api/cluster/inputstates/'.rawurlencode($id));
 
-            return ['ok' => true, 'error' => null];
+            return self::parseClusterInputStateResponse($res, 'start');
         } catch (Throwable $e) {
             return ['ok' => false, 'error' => $e->getMessage()];
         }
     }
 
     /**
-     * Stop a Graylog input (`DELETE /api/system/inputstates/{inputId}`). Requires read_write mode.
+     * Stop a Graylog input on all cluster nodes (`DELETE /api/cluster/inputstates/{inputId}`).
+     * Requires read_write mode. Succeeds only if every node returned a non-null result.
      *
-     * @return array{ok: bool, error: string|null}
+     * @return array{ok: bool, error: string|null, nodes?: array<string, mixed>}
      */
     public function stopInput(string $inputId): array
     {
@@ -739,15 +1000,45 @@ final class GraylogClient
         $id = self::sanitizeId($inputId);
 
         try {
-            $res = $this->writeRequest()->delete('/api/system/inputstates/'.rawurlencode($id));
-            if (! $res->successful()) {
-                return ['ok' => false, 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
-            }
+            $res = $this->writeRequest()->delete('/api/cluster/inputstates/'.rawurlencode($id));
 
-            return ['ok' => true, 'error' => null];
+            return self::parseClusterInputStateResponse($res, 'stop');
         } catch (Throwable $e) {
             return ['ok' => false, 'error' => $e->getMessage()];
         }
+    }
+
+    /**
+     * @param \Illuminate\Http\Client\Response $res
+     * @return array{ok: bool, error: string|null, nodes?: array<string, mixed>}
+     */
+    private static function parseClusterInputStateResponse($res, string $action): array
+    {
+        if (! $res->successful()) {
+            return ['ok' => false, 'error' => 'HTTP '.$res->status().': '.self::extractErrorMessage($res->json(), $res->body())];
+        }
+
+        $json = $res->json();
+        if (! is_array($json) || $json === []) {
+            return ['ok' => false, 'error' => "Graylog returned no node results when trying to {$action} input."];
+        }
+
+        $failedNodes = [];
+        foreach ($json as $nodeId => $result) {
+            if ($result === null || ! is_array($result)) {
+                $failedNodes[] = (string) $nodeId;
+            }
+        }
+
+        if ($failedNodes !== []) {
+            return [
+                'ok' => false,
+                'nodes' => $json,
+                'error' => sprintf('Failed to %s input on node(s): %s', $action, implode(', ', $failedNodes)),
+            ];
+        }
+
+        return ['ok' => true, 'error' => null, 'nodes' => $json];
     }
 
     /**
@@ -790,7 +1081,7 @@ final class GraylogClient
      * into normalized structured message objects.
      *
      * @param array<string, mixed> $json
-     * @return array{rows: array<int, array<string, mixed>>, total: int, effective_timerange: array<string, mixed>, error: string|null}
+     * @return array{rows: array<int, array<string, mixed>>, total: int|null, effective_timerange: array<string, mixed>, error: string|null}
      */
     public static function parseSearchMessagesResponse(array $json): array
     {
@@ -803,7 +1094,7 @@ final class GraylogClient
         if (! $hasTabular && ! $hasMessages) {
             return [
                 'rows' => [],
-                'total' => 0,
+                'total' => null,
                 'effective_timerange' => $effectiveTimerange,
                 'error' => 'Unexpected Graylog search response schema (missing schema/datarows).',
             ];
@@ -844,7 +1135,8 @@ final class GraylogClient
             }
         }
 
-        $total = (int) ($metadata['total_results'] ?? $json['total_results'] ?? count($rows));
+        $rawTotal = $metadata['total_results'] ?? $json['total_results'] ?? null;
+        $total = is_numeric($rawTotal) ? (int) $rawTotal : null;
 
         return [
             'rows' => $rows,

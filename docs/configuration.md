@@ -17,6 +17,21 @@ Add options to `/opt/librenms/.env`, then run `php artisan config:clear`. Values
 
 If you keep the token in `.env`, keep the URL there too. The plugin won't send a saved token to a different server.
 
+### Health page permissions
+
+These Graylog permissions are checked by the Health page (verified against Graylog `7.2.3` source):
+
+| Health value | Graylog endpoint | Required permission | Required for overall status? | In built-in `Reader` role? |
+|---|---|---|---|---|
+| Cluster nodes | `GET /api/cluster` | `system:read:<nodeId>` | Yes (`unknown` if missing) | Yes |
+| Indexer cluster health | `GET /api/system/indexer/cluster/health` | `indexercluster:read` | Yes (`unknown` if missing) | Yes |
+| Throughput (msg/s) | `GET /api/system/throughput` | `throughput:read` | No (403 keeps status) | Yes |
+| Message journal | `GET /api/cluster/{nodeId}/journal` (fallback `GET /api/system/journal`) | `journal:read` | No (403 keeps status) | Yes |
+| Buffer utilization | `POST /api/cluster/metrics/multiple` | `metrics:read:<metricName>` | No (403 keeps status) | Yes |
+| Indexing failures (last 24h) | `GET /api/system/indexer/failures/count?since=...` | `indices:failures` | No (403 keeps status) | **No** |
+
+When a read-only token receives HTTP `403` on an optional value (such as indexing failures with the default `Reader` role), the page shows `Not available: this Graylog user has no permission` and does not degrade the overall status. Non-403 failures (timeout, HTTP `500`, invalid response) still mark the status `unknown`.
+
 ## Write access
 
 | Option | Default | Purpose |
@@ -71,6 +86,8 @@ https://<your-librenms>/plugin/graylog/webhook/events
 ```
 
 Send the secret in the `X-Graylog-Webhook-Secret` header. The webhook is off until a secret is set.
+
+**Linking Graylog alerts to LibreNMS devices:** in Graylog, `event.source` is always the Graylog server hostname, not the network device. To let LibreNMS link alerts to the right device (and show them to restricted users), configure each Graylog event definition to **group by `source`** (or your configured source field), or add a custom field named `source` (or `librenms_device_id`). For HTTP webhooks, if no field is present and every backlog message comes from the same `source`, that source is used. Otherwise the alert is logged under `Graylog` with no device attached.
 
 ## Alerts when a device stops sending logs
 

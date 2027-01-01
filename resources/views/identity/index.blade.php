@@ -172,6 +172,7 @@
             btn.disabled = true;
             var body = new URLSearchParams();
             body.append('_token', csrf);
+            body.append('device_id', id);
             body.append('sources', val);
 
             fetch(testUrl, {
@@ -181,7 +182,8 @@
             })
             .then(function (r) { return r.json(); })
             .then(function (d) {
-                showFb(!!d.ok, d.ok ? ('Graylog matched ' + Number(d.count || 0).toLocaleString() + ' message(s) in the last 1h for: ' + val) : (d.error || 'Test failed.'));
+                var countText = (typeof d.count === 'number') ? Number(d.count).toLocaleString() : 'an unknown number of';
+                showFb(!!d.ok, d.ok ? ('Graylog matched ' + countText + ' message(s) in the last 1h for: ' + val) : (d.error || 'Test failed.'));
             })
             .catch(function (e) { showFb(false, e.message); })
             .finally(function () { btn.disabled = false; });

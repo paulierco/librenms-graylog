@@ -10,7 +10,12 @@
             <i class="fa fa-heartbeat gl-head-icon" aria-hidden="true"></i> Graylog Health
             @php
                 $st = $health['status'] ?? 'unavailable';
-                $stClass = $st === 'healthy' ? 'label-success' : ($st === 'degraded' ? 'label-warning' : 'label-danger');
+                $stClass = match ($st) {
+                    'healthy' => 'label-success',
+                    'degraded' => 'label-warning',
+                    'unknown' => 'label-default',
+                    default => 'label-danger',
+                };
             @endphp
             <span class="label {{ $stClass }}"><span class="gl-dot" aria-hidden="true"></span>{{ ucfirst($st) }}</span>
         </h3>
@@ -42,55 +47,132 @@
                 <strong>Degraded indicators:</strong> {{ implode(' · ', $health['degraded_reasons']) }}
             </div>
         @endif
+        @if (! empty($health['unavailable_reasons']))
+            <div class="alert alert-info">
+                <strong>Some health metrics are not available:</strong> {{ implode(' · ', $health['unavailable_reasons']) }}
+            </div>
+        @endif
+        @if (! empty($health['no_permission_reasons']))
+            <div class="alert alert-info">
+                <strong>Limited Graylog token permissions:</strong> {{ implode(' · ', $health['no_permission_reasons']) }}
+            </div>
+        @endif
 
         @php
-            $nRun = (int) ($health['nodes_running'] ?? 0);
-            $nTot = (int) ($health['nodes_total'] ?? 0);
-            $idxSt = strtolower((string) ($health['indexer']['status'] ?? 'unknown'));
-            $idxFail = (int) ($health['indexer']['failures'] ?? 0);
+            $tp = $health['throughput_per_sec'] ?? null;
+            $nRun = $health['nodes_running'] ?? null;
+            $nTot = $health['nodes_total'] ?? null;
+            $idxSt = $health['indexer']['status'] ?? null;
+            $idxStLow = is_string($idxSt) ? strtolower($idxSt) : null;
+            $idxFail = $health['indexer']['failures'] ?? null;
+            $idxWin = (string) ($health['indexer']['failures_window'] ?? 'last 24 hours');
+            $jInfo = is_array($health['journal'] ?? null) ? $health['journal'] : [];
+            $bInfo = is_array($health['buffers'] ?? null) ? $health['buffers'] : [];
         @endphp
         <div class="gl-kpis">
-            <div class="gl-kpi">
+            <div class="gl-kpi {{ $tp === null ? 'is-warn' : '' }}">
                 <div class="gl-kpi-label">Incoming</div>
-                <div class="gl-kpi-value">{{ number_format((int) ($health['throughput_per_sec'] ?? 0)) }} <span class="gl-kpi-unit">msg/s</span></div>
+                @if ($tp !== null)
+                    <div class="gl-kpi-value">{{ number_format((int) $tp) }} <span class="gl-kpi-unit">msg/s</span></div>
+                @else
+                    @php $tpErr = (string) ($health['errors']['throughput'] ?? 'Unavailable'); @endphp
+                    <div class="gl-kpi-value" style="font-size: 14px;">{{ str_starts_with($tpErr, 'Not available') ? $tpErr : 'Not available' }}</div>
+                    @if (! str_starts_with($tpErr, 'Not available'))
+                        <div class="text-muted" style="font-size: 11px;">{{ $tpErr }}</div>
+                    @endif
+                @endif
             </div>
-            <div class="gl-kpi {{ $nRun < $nTot ? 'is-warn' : 'is-ok' }}">
+            <div class="gl-kpi {{ ($nRun === null || $nTot === null) ? 'is-warn' : ((int) $nRun < (int) $nTot ? 'is-warn' : 'is-ok') }}">
                 <div class="gl-kpi-label">Nodes running</div>
-                <div class="gl-kpi-value">{{ $nRun }} <span class="gl-kpi-unit">of {{ $nTot }}</span></div>
+                @if ($nRun !== null && $nTot !== null)
+                    <div class="gl-kpi-value">{{ (int) $nRun }} <span class="gl-kpi-unit">of {{ (int) $nTot }}</span></div>
+                @else
+                    <div class="gl-kpi-value" style="font-size: 15px;">Not available</div>
+                    <div class="text-muted" style="font-size: 11px;">{{ $health['errors']['cluster'] ?? 'Unavailable' }}</div>
+                @endif
             </div>
-            <div class="gl-kpi {{ $idxSt === 'green' ? 'is-ok' : ($idxSt === 'yellow' ? 'is-warn' : 'is-err') }}">
+            <div class="gl-kpi {{ $idxStLow === 'green' ? 'is-ok' : ($idxStLow === 'yellow' ? 'is-warn' : ($idxStLow === 'red' ? 'is-err' : 'is-warn')) }}">
                 <div class="gl-kpi-label">Indexer</div>
-                <div class="gl-kpi-value">{{ ucfirst($idxSt) }}</div>
+                @if ($idxStLow !== null)
+                    <div class="gl-kpi-value">{{ ucfirst($idxStLow) }}</div>
+                @else
+                    <div class="gl-kpi-value" style="font-size: 15px;">Not available</div>
+                    <div class="text-muted" style="font-size: 11px;">{{ $health['indexer']['error'] ?? 'Unavailable' }}</div>
+                @endif
             </div>
-            <div class="gl-kpi {{ $idxFail > 0 ? 'is-err' : '' }}">
-                <div class="gl-kpi-label">Indexing failures</div>
-                <div class="gl-kpi-value">{{ number_format($idxFail) }}</div>
+            <div class="gl-kpi {{ $idxFail === null ? 'is-warn' : ((int) $idxFail > 0 ? 'is-err' : '') }}">
+                <div class="gl-kpi-label">Indexing failures ({{ $idxWin }})</div>
+                @if ($idxFail !== null)
+                    <div class="gl-kpi-value">{{ number_format((int) $idxFail) }}</div>
+                @else
+                    @php $failErr = (string) ($health['indexer']['failures_error'] ?? 'Unavailable'); @endphp
+                    <div class="gl-kpi-value" style="font-size: 14px;">{{ str_starts_with($failErr, 'Not available') ? $failErr : 'Not available' }}</div>
+                    @if (! str_starts_with($failErr, 'Not available'))
+                        <div class="text-muted" style="font-size: 11px;">{{ $failErr }}</div>
+                    @endif
+                @endif
             </div>
         </div>
 
         <div class="panel panel-default">
-            <div class="panel-heading"><strong>Journal &amp; Buffer Utilization</strong></div>
+            <div class="panel-heading">
+                <strong>Journal &amp; Buffer Utilization</strong>
+                <span class="text-muted pull-right" style="font-size: 11px;">
+                    Journal scope: {{ ($jInfo['scope'] ?? 'cluster') === 'cluster' ? 'worst across responding nodes' : 'responding node only' }}
+                    · Buffers: {{ ($bInfo['scope'] ?? 'cluster') === 'cluster' ? 'worst across responding nodes' : 'responding node only' }}
+                </span>
+            </div>
             <div class="panel-body">
                 @php
+                    $jPct = $jInfo['utilization_pct'] ?? null;
+                    $jUnc = $jInfo['uncommitted_entries'] ?? null;
                     $bars = [
-                        ['label' => 'Message journal utilization (uncommitted: '.number_format((int) ($health['journal']['uncommitted_entries'] ?? 0)).')', 'pct' => (int) ($health['journal']['utilization_pct'] ?? 0)],
-                        ['label' => 'Input buffer', 'pct' => (int) ($health['buffers']['input_pct'] ?? 0)],
-                        ['label' => 'Processing buffer', 'pct' => (int) ($health['buffers']['process_pct'] ?? 0)],
-                        ['label' => 'Output buffer', 'pct' => (int) ($health['buffers']['output_pct'] ?? 0)],
+                        [
+                            'label' => 'Message journal utilization'.($jUnc !== null ? ' (uncommitted: '.number_format((int) $jUnc).')' : ''),
+                            'pct' => $jPct,
+                            'error' => $jInfo['error'] ?? null,
+                        ],
+                        [
+                            'label' => 'Input buffer',
+                            'pct' => $bInfo['input_pct'] ?? null,
+                            'error' => $bInfo['error'] ?? null,
+                        ],
+                        [
+                            'label' => 'Processing buffer',
+                            'pct' => $bInfo['process_pct'] ?? null,
+                            'error' => $bInfo['error'] ?? null,
+                        ],
+                        [
+                            'label' => 'Output buffer',
+                            'pct' => $bInfo['output_pct'] ?? null,
+                            'error' => $bInfo['error'] ?? null,
+                        ],
                     ];
                 @endphp
                 @foreach ($bars as $bar)
-                    @php
-                        $bCls = $bar['pct'] >= 80 ? 'progress-bar-danger' : ($bar['pct'] >= 60 ? 'progress-bar-warning' : 'progress-bar-success');
-                    @endphp
                     <div style="margin-bottom: 10px;">
                         <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px;">
                             <span>{{ $bar['label'] }}</span>
-                            <strong>{{ $bar['pct'] }}%</strong>
+                            @if ($bar['pct'] !== null)
+                                <strong>{{ (int) $bar['pct'] }}%</strong>
+                            @else
+                                @php $barErr = (string) ($bar['error'] ?? ''); @endphp
+                                <span class="text-muted">{{ str_starts_with($barErr, 'Not available') ? $barErr : 'Not available'.($barErr !== '' ? ' — '.$barErr : '') }}</span>
+                            @endif
                         </div>
-                        <div class="progress" style="height: 10px; margin-bottom: 0;">
-                            <div class="progress-bar {{ $bCls }}" style="width: {{ max(1, $bar['pct']) }}%;"></div>
-                        </div>
+                        @if ($bar['pct'] !== null)
+                            @php
+                                $pctInt = (int) $bar['pct'];
+                                $bCls = $pctInt >= 80 ? 'progress-bar-danger' : ($pctInt >= 60 ? 'progress-bar-warning' : 'progress-bar-success');
+                            @endphp
+                            <div class="progress" style="height: 10px; margin-bottom: 0;">
+                                <div class="progress-bar {{ $bCls }}" style="width: {{ max(1, $pctInt) }}%;"></div>
+                            </div>
+                        @else
+                            <div class="progress" style="height: 10px; margin-bottom: 0; opacity: 0.4;">
+                                <div class="progress-bar" style="width: 0%;"></div>
+                            </div>
+                        @endif
                     </div>
                 @endforeach
             </div>
@@ -111,11 +193,22 @@
                     </thead>
                     <tbody>
                         @forelse (($health['nodes'] ?? []) as $node)
+                            @php
+                                $nodeResp = $node['responding'] ?? true;
+                                $lifeLow = strtolower((string) ($node['lifecycle'] ?? 'unknown'));
+                                $lifeCls = ! $nodeResp ? 'label-danger' : ($lifeLow === 'running' ? 'label-success' : 'label-warning');
+                            @endphp
                             <tr>
                                 <td><strong>{{ $node['hostname'] }}</strong></td>
-                                <td><code>{{ $node['version'] }}</code></td>
-                                <td><span class="label {{ strtolower($node['lifecycle']) === 'running' ? 'label-success' : 'label-warning' }}">{{ $node['lifecycle'] }}</span></td>
-                                <td><span class="label {{ $node['is_processing'] ? 'label-success' : 'label-danger' }}">{{ $node['is_processing'] ? 'Active' : 'Paused' }}</span></td>
+                                <td>@if (! empty($node['version']))<code>{{ $node['version'] }}</code>@else<span class="text-muted">—</span>@endif</td>
+                                <td><span class="label {{ $lifeCls }}">{{ $node['lifecycle'] }}</span></td>
+                                <td>
+                                    @if (! $nodeResp)
+                                        <span class="label label-danger">Not responding</span>
+                                    @else
+                                        <span class="label {{ $node['is_processing'] ? 'label-success' : 'label-danger' }}">{{ $node['is_processing'] ? 'Active' : 'Paused' }}</span>
+                                    @endif
+                                </td>
                                 <td>{{ $node['lb_status'] }}</td>
                             </tr>
                         @empty

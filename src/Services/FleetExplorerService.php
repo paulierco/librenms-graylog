@@ -282,6 +282,24 @@ final class FleetExplorerService
         }
 
         $res = $api->searchMessages($query, $timerange, $limit, $offset, $streams);
+        $total = $res['total'];
+        $totalExact = is_int($total);
+        $totalLabel = null;
+        if ($res['error'] === null && ! $totalExact) {
+            $countRes = $api->countMessages($query, $timerange, $streams);
+            if ($countRes['error'] === null && $countRes['count'] !== null) {
+                $total = $countRes['count'];
+                $totalExact = true;
+            } elseif (count($res['rows']) === 0 && $page === 1) {
+                $total = 0;
+                $totalExact = true;
+            } else {
+                $total = null;
+                $totalExact = false;
+                $totalLabel = (count($res['rows']) >= $limit ? $limit : max(1, count($res['rows']))).' or more';
+            }
+        }
+
         $enrichedRows = [];
         foreach ($res['rows'] as $row) {
             $srcKey = strtolower(trim((string) ($row['source'] ?? '')));
@@ -298,7 +316,9 @@ final class FleetExplorerService
             'ok' => $res['error'] === null,
             'error' => $res['error'],
             'rows' => $enrichedRows,
-            'total' => $res['total'],
+            'total' => $total,
+            'total_exact' => $totalExact,
+            'total_label' => $totalLabel,
             'matched_devices_count' => count($filteredDevices),
             'truncated_scope' => $truncatedScope,
             'scoped_candidates' => min(150, count($allCandidates)),

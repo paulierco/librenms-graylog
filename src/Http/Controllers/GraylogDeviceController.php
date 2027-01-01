@@ -15,6 +15,7 @@ use LibreNMS\Enum\Severity;
 use LibreNMS\Plugins\Graylog\GraylogServiceProvider;
 use LibreNMS\Plugins\Graylog\Services\AiEvidenceService;
 use LibreNMS\Plugins\Graylog\Services\GraylogDataService;
+use LibreNMS\Plugins\Graylog\Services\HistogramBuilder;
 use LibreNMS\Plugins\Graylog\Services\PluginAuthorizer;
 use LibreNMS\Plugins\Graylog\Services\ServerRegistry;
 use LibreNMS\Plugins\Graylog\Services\SettingsStore;
@@ -110,12 +111,46 @@ final class GraylogDeviceController extends Controller
                 return $row;
             }, $rows);
 
-            return response()->json([
+            $exportTotal = $payload['total'] ?? null;
+            $exportTotalExact = is_int($exportTotal);
+            $exportTotalLabel = null;
+            if (! $exportTotalExact && ($payload['query'] ?? '') !== '') {
+                $profile = class_exists(ServerRegistry::class) ? ServerRegistry::profileForDevice($device) : null;
+                $defaultStreams = $profile !== null
+                    ? HistogramBuilder::parseStreamList((string) ($profile['default_streams'] ?? ''))
+                    : HistogramBuilder::parseStreamList((string) SettingsStore::get('default_streams', ''));
+                $streamParam = trim((string) ($baseQuery['stream'] ?? ''));
+                $streams = $streamParam !== '' ? [$streamParam] : $defaultStreams;
+                $exportTimerange = ! empty($payload['effective_timerange']) && is_array($payload['effective_timerange'])
+                    ? array_merge(['type' => 'absolute'], $payload['effective_timerange'])
+                    : ['type' => 'absolute', 'from' => (string) ($baseQuery['from'] ?? ''), 'to' => (string) ($baseQuery['to'] ?? '')];
+                $countClient = class_exists(ServerRegistry::class) ? ServerRegistry::clientForDevice($device) : new \LibreNMS\Plugins\Graylog\Services\GraylogClient();
+                $countRes = $countClient->countMessages((string) $payload['query'], $exportTimerange, $streams);
+                if ($countRes['error'] === null && $countRes['count'] !== null) {
+                    $exportTotal = $countRes['count'];
+                    $exportTotalExact = true;
+                } elseif (count($safeRows) === 0) {
+                    $exportTotal = 0;
+                    $exportTotalExact = true;
+                } else {
+                    $exportTotal = null;
+                    $exportTotalExact = false;
+                    $exportTotalLabel = count($safeRows).' or more';
+                }
+            }
+
+            $jsonBody = [
                 'device' => $device->hostname,
                 'query' => $payload['query'] ?? '',
-                'total' => $payload['total'] ?? 0,
+                'total' => $exportTotal,
+                'total_exact' => $exportTotalExact,
                 'messages' => $safeRows,
-            ], 200, [
+            ];
+            if ($exportTotalLabel !== null) {
+                $jsonBody['total_label'] = $exportTotalLabel;
+            }
+
+            return response()->json($jsonBody, 200, [
                 'Content-Disposition' => 'attachment; filename="graylog-'.preg_replace('/[^A-Za-z0-9_.-]/', '_', (string) $device->hostname).'.json"',
             ]);
         }
