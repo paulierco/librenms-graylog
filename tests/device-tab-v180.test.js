@@ -56,6 +56,7 @@ vm.createContext(sandbox);
   'buildHidePatternFromRow',
   'setBaseQuery',
   'composeFlatQuery',
+  'syncUnsavedQuery',
   'appendQueryTerm',
 ].forEach((fn) => {
   if (fn === 'pad2') {
@@ -145,8 +146,8 @@ check(sandbox.findMatchingPortId({ message: 'port 1 is down' }, samplePorts) ===
 check(sandbox.findMatchingPortId({ message: 'user 1 logged in' }, samplePorts) === null, 'Digit-only port 1 ignores "user 1 logged in"');
 check(sandbox.findMatchingPortId({ message: 'port 10 is down' }, samplePorts) === null, 'Digit-only port 1 ignores "port 10 is down"');
 check(sandbox.findMatchingPortId({ message: 'Port 1/1/48 link down' }, samplePorts) === 10, 'Matches slot/port 1/1/48');
-check(sandbox.buildHidePatternFromRow({ subsystem: 'ipni/dos', message: 'drop from 192.0.2.1' }) === 'ipni', 'Hide pattern uses subsystem prefix');
-check(sandbox.buildHidePatternFromRow({ subsystem: '', message: 'NTP poll timeout 192.0.2.5 port 123' }) === 'NTP poll timeout port', 'Hide pattern strips IPs and numbers');
+check(sandbox.buildHidePatternFromRow({ subsystem: 'ipni/dos', message: 'drop from 192.0.2.1' }) === 'drop from', 'Hide pattern prefers real message phrase over subsystem not in message');
+check(sandbox.buildHidePatternFromRow({ subsystem: '', message: 'NTP poll timeout 192.0.2.5 port 123' }) === 'NTP poll timeout', 'Hide pattern returns longest consecutive phrase in message');
 
 // 5. Template & contract checks (no More menu, preserved bookmarks, local TZ default, deferred facets, live-mode preservation)
 check(!toolbarSrc.includes('gl-more-menu') && !toolbarSrc.includes('gl-more-btn'), 'More menu removed from toolbar');

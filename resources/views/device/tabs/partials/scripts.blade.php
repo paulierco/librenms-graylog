@@ -115,18 +115,122 @@
 
     function buildHidePatternFromRow(row) {
         if (!row) return '';
-        if (row.subsystem) {
-            var tok = String(row.subsystem).split('/')[0].trim();
-            if (tok.length >= 3) return tok;
+        var origMsg = String(row.message || '');
+        // Split message at variable parts: digits, slashes, IPs, MACs, IDs, times, and punctuation boundaries.
+        var rawTokens = origMsg.split(/[\s,;:()\[\]{}=<>|]+/);
+        var runs = [];
+        var curRun = [];
+        for (var i = 0; i < rawTokens.length; i++) {
+            var tok = rawTokens[i];
+            if (!tok) {
+                if (curRun.length) { runs.push(curRun); curRun = []; }
+                continue;
+            }
+            var isVariable = /[\d\/\\@#%$*+~`"'^!?]/.test(tok) || !/^[A-Za-z][A-Za-z_-]*$/.test(tok);
+            if (isVariable) {
+                if (curRun.length) { runs.push(curRun); curRun = []; }
+            } else {
+                curRun.push(tok);
+            }
         }
-        var msg = String(row.message || '')
-            .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, ' ')
-            .replace(/\b[0-9a-fA-F:]{7,}\b/g, ' ')
-            .replace(/\b\d+\b/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-        var words = msg.split(' ').filter(function (w) { return w.length >= 3; }).slice(0, 4);
-        return words.join(' ');
+        if (curRun.length) runs.push(curRun);
+
+        function phraseExistsInMessage(phrase, message) {
+            var pWords = String(phrase || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+            var mWords = String(message || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+            if (!pWords.length || pWords.length > mWords.length) return false;
+            for (var a = 0; a <= mWords.length - pWords.length; a++) {
+                var ok = true;
+                for (var b = 0; b < pWords.length; b++) {
+                    if (mWords[a + b] !== pWords[b]) { ok = false; break; }
+                }
+                if (ok) return true;
+            }
+            return false;
+        }
+
+        // Longest run of >= 2 consecutive fixed words
+        var bestRun = [];
+        for (var r = 0; r < runs.length; r++) {
+            if (runs[r].length >= 2 && runs[r].length > bestRun.length) {
+                bestRun = runs[r];
+            }
+        }
+        if (bestRun.length >= 2) {
+            var bestPhrase = bestRun.join(' ');
+            if (phraseExistsInMessage(bestPhrase, origMsg)) return bestPhrase;
+        }
+
+        // Fallback: single fixed word with >= 5 letters
+        var bestWord = '';
+        for (var r2 = 0; r2 < runs.length; r2++) {
+            for (var w = 0; w < runs[r2].length; w++) {
+                var cand = runs[r2][w];
+                if (cand.length >= 5 && cand.length > bestWord.length && phraseExistsInMessage(cand, origMsg)) {
+                    bestWord = cand;
+                }
+            }
+        }
+        if (bestWord !== '') return bestWord;
+
+        // Fallback: subsystem name ONLY if it actually appears in the message
+        if (row.subsystem) {
+            var subTok = String(row.subsystem).split('/')[0].trim();
+            if (subTok.length >= 5 && !/[\d\/]/.test(subTok) && phraseExistsInMessage(subTok, origMsg)) {
+                return subTok;
+            }
+        }
+        return '';
+    }
+
+    function humanRangeLabel(sec) {
+        var n = parseInt(sec, 10) || 3600;
+        if (n % 86400 === 0) {
+            var d = n / 86400;
+            return d === 1 ? 'Last day' : 'Last ' + d + ' days';
+        }
+        if (n % 3600 === 0) {
+            var h = n / 3600;
+            return h === 1 ? 'Last hour' : 'Last ' + h + ' hours';
+        }
+        var m = Math.max(1, Math.round(n / 60));
+        return m === 1 ? 'Last 1 minute' : 'Last ' + m + ' minutes';
+    }
+
+    function formatTermChipLabel(term, catalog) {
+        var raw = String(term == null ? '' : term).trim();
+        var isExc = /^NOT\s+/i.test(raw);
+        var body = raw.replace(/^NOT\s+/i, '').trim();
+        var unwrapped = (body.length >= 2 && body.charAt(0) === '(' && body.charAt(body.length - 1) === ')')
+            ? body.slice(1, -1).trim()
+            : body;
+        var cat = catalog || {};
+        var keys = Object.keys(cat);
+        for (var i = 0; i < keys.length; i++) {
+            var entry = cat[keys[i]];
+            if (!entry || !entry.lucene) continue;
+            var luc = String(entry.lucene).trim();
+            if (body === luc || unwrapped === luc || ('(' + luc + ')') === body) {
+                return { label: String(entry.label || keys[i]), title: raw, isExc: isExc, isEvent: true };
+            }
+        }
+        var clean = body.replace(/^"(.*)"$/, '$1');
+        return { label: (isExc ? 'Hide ' : '') + clean, title: raw, isExc: isExc, isEvent: false };
+    }
+
+    function computeSeverityCounts(st) {
+        var s = st || {};
+        var err = Number(s.error || 0);
+        var warn = Number(s.warning || 0);
+        var info = Number(s.info || 0);
+        var unk = Number(s.unknown || 0);
+        var all = typeof s.total === 'number' ? Number(s.total) : (err + warn + info + unk);
+        return { err: err, warnOrWorse: err + warn, all: all, unknown: unk };
+    }
+
+    function shouldDeferLiveUpdate(ctx) {
+        var c = ctx || {};
+        return Boolean(c.hasOpenRow) || Number(c.page || 1) > 1 || Number(c.scrollY || 0) > 120;
     }
 
     if (typeof window !== 'undefined') {
@@ -151,6 +255,7 @@
     if (!root) return;
 
     var deviceId = root.getAttribute('data-device-id') || '';
+    var deviceUrlBase = String(root.getAttribute('data-device-url-base') || ('/device/' + encodeURIComponent(deviceId))).replace(/\/+$/, '');
     var searchUrl = root.getAttribute('data-search-url');
     var timelineUrl = root.getAttribute('data-timeline-url');
     var investigateUrl = root.getAttribute('data-investigate-url');
@@ -181,6 +286,7 @@
         from: root.getAttribute('data-initial-from') || '',
         to: root.getAttribute('data-initial-to') || '',
         limit: parseInt(root.getAttribute('data-default-limit') || '50', 10),
+        settingsLimit: parseInt(root.getAttribute('data-settings-limit') || root.getAttribute('data-default-limit') || '50', 10),
         page: 1,
         q: root.getAttribute('data-initial-q') || '',
         extraTerms: [],
@@ -236,6 +342,10 @@
     var absFromEl = document.getElementById('gl-abs-from');
     var absToEl = document.getElementById('gl-abs-to');
     var absTzLabel = document.getElementById('gl-abs-tz-label');
+    var liveNewBtn = document.getElementById('gl-live-new-btn');
+    var narrowToggle = document.getElementById('gl-narrow-toggle');
+    var narrowAside = document.getElementById('gl-narrow-aside');
+    var narrowBadge = document.getElementById('gl-narrow-badge');
 
     function copyTextWithFallback(text, onDone) {
         function fallback() {
@@ -290,7 +400,7 @@
 
     function rowStableKey(row) {
         if (!row) return '';
-        if (row.gl2_message_id) return 'id:' + String(row.gl2_message_id);
+        if (row.id) return 'id:' + String(row.id);
         return 'tm:' + String(row.timestamp || '') + '|' + String(row.message || '').slice(0, 80);
     }
 
@@ -355,22 +465,55 @@
     }
 
     function highlightMsg(text, query) {
-        var escaped = esc(text);
-        if (!query || !query.trim()) return escaped;
+        var plain = String(text == null ? '' : text);
+        if (!query || !query.trim()) return esc(plain);
+        // Strip NOT clauses (NOT field:"...", NOT "...", NOT word) so hidden words are never highlighted
+        var cleanedQ = String(query)
+            .replace(/\bNOT\s+[A-Za-z0-9_.-]+:"(?:\\.|[^"\\])*"/gi, ' ')
+            .replace(/\bNOT\s+"(?:\\.|[^"\\])*"/gi, ' ')
+            .replace(/\bNOT\s+\S+/gi, ' ');
         var tokens = [];
         var re = /"([^"]{2,40})"|\b([A-Za-z0-9._\/-]{3,32})\b/g;
         var m;
-        while ((m = re.exec(query)) !== null && tokens.length < 6) {
+        while ((m = re.exec(cleanedQ)) !== null && tokens.length < 8) {
             var tok = (m[1] || m[2] || '').trim();
             if (!tok || /^(AND|OR|NOT|level|source|action|gl2_remote_ip)$/i.test(tok)) continue;
             tokens.push(tok);
         }
-        if (!tokens.length) return escaped;
+        if (!tokens.length) return esc(plain);
+
+        // Find all match spans in the PLAIN text first, merge overlaps, then escape each segment separately
+        var ranges = [];
         tokens.forEach(function (tok) {
-            var safeTok = esc(tok).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            escaped = escaped.replace(new RegExp('(' + safeTok + ')', 'gi'), '<mark style="padding:0 2px;background:#fff3cd;color:#000;">$1</mark>');
+            var reTok = new RegExp(tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+            var tm;
+            while ((tm = reTok.exec(plain)) !== null) {
+                if (tm[0].length > 0) {
+                    ranges.push([tm.index, tm.index + tm[0].length]);
+                }
+                if (reTok.lastIndex === tm.index) reTok.lastIndex++;
+            }
         });
-        return escaped;
+        if (!ranges.length) return esc(plain);
+        ranges.sort(function (a, b) { return a[0] - b[0] || b[1] - a[1]; });
+        var merged = [ranges[0]];
+        for (var i = 1; i < ranges.length; i++) {
+            var prev = merged[merged.length - 1];
+            if (ranges[i][0] <= prev[1]) {
+                if (ranges[i][1] > prev[1]) prev[1] = ranges[i][1];
+            } else {
+                merged.push(ranges[i]);
+            }
+        }
+        var out = '';
+        var cursor = 0;
+        merged.forEach(function (r) {
+            if (r[0] > cursor) out += esc(plain.slice(cursor, r[0]));
+            out += '<mark style="padding:0 2px;background:#fff3cd;color:#000;">' + esc(plain.slice(r[0], r[1])) + '</mark>';
+            cursor = r[1];
+        });
+        if (cursor < plain.length) out += esc(plain.slice(cursor));
+        return out;
     }
 
     function buildParams() {
@@ -394,7 +537,7 @@
         if (!window.history || !window.history.replaceState) return;
         var p = buildParams();
         if (state.page === 1) p.delete('page');
-        if (state.limit === 50) p.delete('limit');
+        if (state.limit === state.settingsLimit) p.delete('limit');
         if (state.viewMode !== 'raw') p.set('view', state.viewMode);
         var qs = p.toString();
         window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
@@ -432,16 +575,22 @@
         return parts.join(' AND ');
     }
 
-    function appendQueryTerm(term) {
-        var clean = String(term == null ? '' : term).trim();
-        if (!clean) return;
+    function syncUnsavedQuery() {
+        if (!queryInput) return;
         if (!Array.isArray(state.extraTerms)) state.extraTerms = [];
         var curVal = String(queryInput.value == null ? '' : queryInput.value).trim();
         var composed = composeFlatQuery(queryInput._baseQuery != null ? queryInput._baseQuery : state.q, state.extraTerms);
         if (curVal !== composed) {
             state.extraTerms = [];
             queryInput._baseQuery = curVal;
+            state.q = curVal;
         }
+    }
+
+    function appendQueryTerm(term) {
+        var clean = String(term == null ? '' : term).trim();
+        if (!clean) return;
+        syncUnsavedQuery();
         if (state.extraTerms.indexOf(clean) === -1) {
             state.extraTerms.push(clean);
         }
@@ -462,10 +611,11 @@
         activeChipsEl.innerHTML = '';
         var count = 0;
 
-        function addChip(label, isExc, ariaLabel, onRemove) {
+        function addChip(label, isExc, ariaLabel, onRemove, titleText) {
             count++;
             var span = document.createElement('span');
             span.className = 'gl-dt-chip' + (isExc ? ' is-exc' : '');
+            if (titleText) span.title = titleText;
             span.appendChild(document.createTextNode(label + ' '));
             var btn = document.createElement('button');
             btn.type = 'button';
@@ -510,12 +660,15 @@
         }
         if (state.from && state.to) {
             addChip(formatTs(state.from) + ' → ' + formatTs(state.to), false, 'Remove custom date range', function () {
-                resetToRelativeRange();
+                syncUnsavedQuery();
+                resetToLastHour();
             });
         }
         var baseQ = String(queryInput._baseQuery != null ? queryInput._baseQuery : '').trim();
         if (baseQ !== '') {
-            addChip('Search: ' + (baseQ.length > 42 ? baseQ.slice(0, 42) + '…' : baseQ), false, 'Remove search text', function () {
+            var baseChip = formatTermChipLabel(baseQ, eventCatalog);
+            var baseLbl = baseChip.isEvent ? baseChip.label : ('Search: ' + (baseQ.length > 42 ? baseQ.slice(0, 42) + '…' : baseQ));
+            addChip(baseLbl, baseChip.isExc, 'Remove search filter', function () {
                 var kept = state.extraTerms.slice();
                 state.extraTerms = kept;
                 queryInput._baseQuery = '';
@@ -523,39 +676,71 @@
                 queryInput.value = state.q;
                 state.page = 1;
                 loadLogs();
-            });
+            }, baseChip.title);
         }
         (state.extraTerms || []).forEach(function (term, idx) {
-            var isExc = /^NOT\s+/i.test(term);
-            var cleanLbl = term.replace(/^NOT\s+/i, '').replace(/^"(.*)"$/, '$1');
-            addChip((isExc ? 'Hide ' : '') + cleanLbl, isExc, (isExc ? 'Stop hiding ' : 'Remove ') + cleanLbl, function () {
+            var info = formatTermChipLabel(term, eventCatalog);
+            addChip(info.label, info.isExc, (info.isExc ? 'Stop hiding ' : 'Remove ') + info.label, function () {
                 state.extraTerms.splice(idx, 1);
                 state.q = composeFlatQuery(queryInput._baseQuery || '', state.extraTerms);
                 queryInput.value = state.q;
                 state.page = 1;
                 loadLogs();
-            });
+            }, info.title);
         });
 
         if (clearBtn) clearBtn.style.display = count > 0 ? '' : 'none';
-        if (zoomOutBtn) zoomOutBtn.style.display = (state.from && state.to) ? '' : 'none';
+        if (zoomOutBtn) zoomOutBtn.style.display = Boolean(state.prevWindow) ? '' : 'none';
+        if (narrowBadge) narrowBadge.textContent = String(count);
     }
 
-    function resetToRelativeRange() {
-        var target = (state.prevWindow && state.prevWindow.range) ? state.prevWindow.range : 3600;
+    function ensureRangeOption(sec) {
+        if (!rangeSelect) return;
+        var val = String(sec);
+        var found = false;
+        for (var i = 0; i < rangeSelect.options.length; i++) {
+            if (rangeSelect.options[i].value === val) { found = true; break; }
+        }
+        if (!found) {
+            var opt = document.createElement('option');
+            opt.value = val;
+            opt.text = humanRangeLabel(sec);
+            var customOpt = rangeSelect.querySelector('option[value="custom"]');
+            if (customOpt) rangeSelect.insertBefore(opt, customOpt);
+            else rangeSelect.appendChild(opt);
+        }
+        rangeSelect.value = val;
+    }
+
+    function restoreZoomWindow() {
+        var prev = state.prevWindow;
+        state.prevWindow = null;
+        state.page = 1;
+        if (prev && prev.from && prev.to) {
+            state.from = prev.from;
+            state.to = prev.to;
+            if (rangeSelect) rangeSelect.value = 'custom';
+            if (absBarEl) absBarEl.style.display = 'flex';
+            updateTzUi();
+        } else {
+            var targetRange = (prev && prev.range) ? prev.range : 3600;
+            state.from = '';
+            state.to = '';
+            state.range = targetRange;
+            if (absBarEl) absBarEl.style.display = 'none';
+            ensureRangeOption(targetRange);
+        }
+        loadLogs();
+    }
+
+    function resetToLastHour() {
         state.from = '';
         state.to = '';
-        state.range = target;
+        state.range = 3600;
         state.prevWindow = null;
         state.page = 1;
         if (absBarEl) absBarEl.style.display = 'none';
-        if (rangeSelect) {
-            var matched = false;
-            Array.prototype.forEach.call(rangeSelect.options, function (o) {
-                if (o.value === String(target)) matched = true;
-            });
-            rangeSelect.value = matched ? String(target) : '3600';
-        }
+        ensureRangeOption(3600);
         loadLogs();
     }
 
@@ -570,18 +755,16 @@
             if (winTotalsEl) winTotalsEl.textContent = 'Numbers not available';
             return;
         }
+        var sc = computeSeverityCounts(st);
         var items = [
-            { label: 'Error', lvl: '3', count: Number(st.error || 0), color: 'var(--gl-err)' },
-            { label: 'Warning', lvl: '4', count: Number(st.warning || 0), color: 'var(--gl-warn)' },
-            { label: 'Info / Debug', lvl: '7', count: Number(st.info || 0), color: 'var(--gl-info)' }
+            { label: 'Error or worse', lvl: '3', count: sc.err, color: 'var(--gl-err)' },
+            { label: 'Warning or worse', lvl: '4', count: sc.warnOrWorse, color: 'var(--gl-warn)' },
+            { label: 'All', lvl: '', count: sc.all, color: 'var(--gl-info)' }
         ];
-        if (Number(st.unknown || 0) > 0) {
-            items.push({ label: 'Unknown', lvl: '', count: Number(st.unknown || 0), color: 'var(--gl-idle)' });
-        }
         items.forEach(function (it) {
             var btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = 'gl-facet-btn' + (it.lvl !== '' && state.level === it.lvl ? ' is-active' : '');
+            btn.className = 'gl-facet-btn' + (state.level === it.lvl ? ' is-active' : '');
             var l = document.createElement('span');
             l.className = 'gl-facet-label';
             l.style.color = it.color;
@@ -593,13 +776,19 @@
             btn.appendChild(l);
             btn.appendChild(c);
             btn.addEventListener('click', function () {
-                if (it.lvl === '') return;
-                state.level = state.level === it.lvl ? '' : it.lvl;
+                syncUnsavedQuery();
+                state.level = it.lvl === '' ? '' : (state.level === it.lvl ? '' : it.lvl);
                 state.page = 1;
                 loadLogs();
             });
             facetSevEl.appendChild(btn);
         });
+        if (sc.unknown > 0) {
+            var unkNote = document.createElement('div');
+            unkNote.className = 'gl-facet-na';
+            unkNote.textContent = 'Without severity: ' + sc.unknown.toLocaleString();
+            facetSevEl.appendChild(unkNote);
+        }
         if (winTotalsEl) {
             winTotalsEl.innerHTML =
                 '<span class="gl-key-err">&#9632; ' + Number(st.error || 0).toLocaleString() + ' err</span> &nbsp;' +
@@ -673,6 +862,7 @@
                 btn.appendChild(l);
                 btn.appendChild(c);
                 btn.addEventListener('click', function () {
+                    syncUnsavedQuery();
                     state.portId = state.portId === String(pid) ? '' : String(pid);
                     if (portSelect) portSelect.value = state.portId;
                     state.page = 1;
@@ -793,6 +983,7 @@
 
             barBtn.addEventListener('click', function () {
                 if (!b.start_iso || !b.end_iso) return;
+                syncUnsavedQuery();
                 if (!state.prevWindow) {
                     state.prevWindow = { range: state.range, from: state.from, to: state.to };
                 }
@@ -834,6 +1025,7 @@
         aroundBtn.textContent = 'Show 5 min around it';
         aroundBtn.addEventListener('click', function (ev) {
             ev.stopPropagation();
+            syncUnsavedQuery();
             var d = new Date(row.timestamp || '');
             if (isNaN(d.getTime())) return;
             if (!state.prevWindow) {
@@ -850,25 +1042,30 @@
         bar.appendChild(aroundBtn);
 
         // 2. Hide messages like this
+        var hidePat = buildHidePatternFromRow(row);
         var hideBtn = document.createElement('button');
         hideBtn.type = 'button';
         hideBtn.className = 'btn btn-default btn-xs';
         hideBtn.textContent = 'Hide messages like this';
-        hideBtn.addEventListener('click', function (ev) {
-            ev.stopPropagation();
-            var pat = buildHidePatternFromRow(row);
-            if (!pat) return;
-            var escapedPat = pat.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-            appendQueryTerm('NOT "' + escapedPat + '"');
-        });
+        if (!hidePat) {
+            hideBtn.disabled = true;
+            hideBtn.title = 'No fixed text to hide';
+        } else {
+            hideBtn.title = 'Hide messages containing "' + hidePat + '"';
+            hideBtn.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                var escapedPat = hidePat.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                appendQueryTerm('NOT "' + escapedPat + '"');
+            });
+        }
         bar.appendChild(hideBtn);
 
-        // 3. Open port (only if port is known on this device)
+        // 3. Open port (only if port is known on this device; uses LibreNMS url() base)
         var matchedPortId = findMatchingPortId(row, devicePorts);
         if (matchedPortId !== null && deviceId) {
             var portLink = document.createElement('a');
             portLink.className = 'btn btn-default btn-xs';
-            portLink.href = '/device/' + encodeURIComponent(deviceId) + '/tab=port/port=' + encodeURIComponent(String(matchedPortId)) + '/';
+            portLink.href = deviceUrlBase + '/tab=port/port=' + encodeURIComponent(String(matchedPortId)) + '/';
             portLink.textContent = 'Open port';
             portLink.addEventListener('click', function (ev) { ev.stopPropagation(); });
             bar.appendChild(portLink);
@@ -1232,7 +1429,7 @@
         if (nextBtn) nextBtn.disabled = atEnd || atHardLimit;
     }
 
-    function loadFacets(seq, params) {
+    function loadFacets(seq, params, isAutoRefresh) {
         if (activeFacetController && typeof activeFacetController.abort === 'function') {
             activeFacetController.abort();
         }
@@ -1242,7 +1439,7 @@
         var opts = { headers: { 'Accept': 'application/json' } };
         if (activeFacetController) opts.signal = activeFacetController.signal;
 
-        if (facetSevEl && !state.severityTotals) {
+        if (!isAutoRefresh && facetSevEl && !state.severityTotals) {
             facetSevEl.innerHTML = '<div class="gl-facet-na">Loading counts&hellip;</div>';
         }
 
@@ -1251,6 +1448,7 @@
             .then(function (fd) {
                 if (seq !== state.reqSeq) return;
                 if (!fd || !fd.ok || !fd.severity_totals) {
+                    if (isAutoRefresh) return;
                     state.severityTotals = null;
                     state.facetsError = true;
                     renderSeverityFacet(null, true);
@@ -1266,7 +1464,7 @@
             })
             .catch(function (err) {
                 if (err && err.name === 'AbortError') return;
-                if (seq !== state.reqSeq) return;
+                if (seq !== state.reqSeq || isAutoRefresh) return;
                 state.severityTotals = null;
                 state.facetsError = true;
                 renderSeverityFacet(null, true);
@@ -1275,8 +1473,37 @@
             });
     }
 
+    function checkNewestForLiveBanner() {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        var probe = new URLSearchParams(buildParams().toString());
+        probe.set('limit', '1');
+        probe.set('page', '1');
+        probe.set('defer_facets', '1');
+        fetch(searchUrl + '?' + probe.toString(), { headers: { 'Accept': 'application/json' } })
+            .then(parseJsonOrAuthError)
+            .then(function (d) {
+                if (!d || !d.ok || !Array.isArray(d.rows) || !d.rows.length) return;
+                var newestKey = rowStableKey(d.rows[0]);
+                var currentTopKey = state.lastRows.length ? rowStableKey(state.lastRows[0]) : '';
+                if (newestKey && newestKey !== currentTopKey && liveNewBtn) {
+                    liveNewBtn.style.display = '';
+                }
+            })
+            .catch(function () {});
+    }
+
     function loadLogs(isAutoRefresh) {
-        if (isAutoRefresh && inFlight) return;
+        if (isAutoRefresh) {
+            if ((typeof document !== 'undefined' && document.hidden) || inFlight) return;
+            if (shouldDeferLiveUpdate({
+                hasOpenRow: Object.keys(state.openRowKeys || {}).length > 0,
+                page: state.page,
+                scrollY: (typeof window !== 'undefined' ? (window.scrollY || window.pageYOffset || 0) : 0)
+            })) {
+                checkNewestForLiveBanner();
+                return;
+            }
+        }
         if (activeController && typeof activeController.abort === 'function') {
             activeController.abort();
         }
@@ -1286,14 +1513,18 @@
         activeController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         inFlight = true;
         var mySeq = ++state.reqSeq;
+        var prevScrollY = isAutoRefresh && typeof window !== 'undefined' ? (window.scrollY || 0) : null;
+        if (!isAutoRefresh && liveNewBtn) liveNewBtn.style.display = 'none';
 
         renderActiveChips();
         syncShareUrl();
         updateExportLinks();
-        if (errBox) errBox.style.display = 'none';
-        if (ambigBox) ambigBox.style.display = 'none';
-        if (!isAutoRefresh && tbody) {
-            tbody.innerHTML = '<tr role="row"><td colspan="4" role="cell" class="text-center text-muted" style="padding:18px;">Loading messages&hellip;</td></tr>';
+        if (!isAutoRefresh) {
+            if (errBox) errBox.style.display = 'none';
+            if (ambigBox) ambigBox.style.display = 'none';
+            if (tbody) {
+                tbody.innerHTML = '<tr role="row"><td colspan="4" role="cell" class="text-center text-muted" style="padding:18px;">Loading messages&hellip;</td></tr>';
+            }
         }
 
         var params = buildParams();
@@ -1309,9 +1540,17 @@
                 if (!data.ok && data.error && errBox) {
                     errBox.style.display = 'block';
                     errBox.textContent = data.error;
+                    if (!isAutoRefresh) {
+                        state.lastRows = [];
+                        if (summaryEl) summaryEl.textContent = '';
+                        if (pageInfoEl) pageInfoEl.textContent = '';
+                        if (prevBtn) prevBtn.disabled = true;
+                        if (nextBtn) nextBtn.disabled = true;
+                    }
+                    return;
                 }
                 state.lastRows = data.rows || [];
-                state.severityTotals = data.severity_totals || null;
+                if (!isAutoRefresh) state.severityTotals = data.severity_totals || null;
 
                 var suppressed = Array.isArray(data.suppressed_aliases) ? data.suppressed_aliases : [];
                 if (ambigBox) {
@@ -1324,8 +1563,13 @@
                 }
 
                 renderRowScopedFacets(state.lastRows, data.subsystems || []);
-                renderTable();
+                if (!(isAutoRefresh && state.viewMode === 'timeline')) {
+                    renderTable();
+                }
                 updatePagingUi(data);
+                if (prevScrollY !== null && typeof window !== 'undefined' && window.scrollTo) {
+                    window.scrollTo(window.scrollX || 0, prevScrollY);
+                }
 
                 if (data.deep_link && deepLink) {
                     deepLink.href = data.deep_link;
@@ -1335,12 +1579,12 @@
                 // Load full-window severity facets & histogram AFTER messages render
                 if (data.ok) {
                     if (data.facets_deferred) {
-                        loadFacets(mySeq, params);
+                        loadFacets(mySeq, params, isAutoRefresh);
                     } else {
                         renderSeverityFacet(data.severity_totals, !data.severity_totals);
                         renderHistogram(data.histogram || [], false);
                     }
-                } else {
+                } else if (!isAutoRefresh) {
                     renderSeverityFacet(null, true);
                     renderHistogram([], true);
                 }
@@ -1352,9 +1596,16 @@
                     errBox.style.display = 'block';
                     errBox.textContent = 'Request failed: ' + err.message;
                 }
-                if (tbody) tbody.innerHTML = '';
-                renderSeverityFacet(null, true);
-                renderHistogram([], true);
+                if (!isAutoRefresh) {
+                    state.lastRows = [];
+                    if (tbody) tbody.innerHTML = '';
+                    if (summaryEl) summaryEl.textContent = '';
+                    if (pageInfoEl) pageInfoEl.textContent = '';
+                    if (prevBtn) prevBtn.disabled = true;
+                    if (nextBtn) nextBtn.disabled = true;
+                    renderSeverityFacet(null, true);
+                    renderHistogram([], true);
+                }
             })
             .finally(function () {
                 inFlight = false;
@@ -1379,7 +1630,7 @@
             if (portSelect) portSelect.value = '';
             if (streamSelect) streamSelect.value = '';
             if (state.from && state.to) {
-                resetToRelativeRange();
+                resetToLastHour();
                 return;
             }
             loadLogs();
@@ -1388,13 +1639,15 @@
 
     if (zoomOutBtn) {
         zoomOutBtn.addEventListener('click', function () {
-            resetToRelativeRange();
+            syncUnsavedQuery();
+            restoreZoomWindow();
         });
     }
 
     // Range select
     if (rangeSelect) {
         rangeSelect.addEventListener('change', function () {
+            syncUnsavedQuery();
             var val = rangeSelect.value;
             if (val === 'custom') {
                 if (absBarEl) absBarEl.style.display = 'flex';
@@ -1421,10 +1674,11 @@
     var absApply = document.getElementById('gl-abs-apply');
     if (absApply && absFromEl && absToEl) {
         absApply.addEventListener('click', function () {
+            syncUnsavedQuery();
             var fIso = datetimeLocalInputToUtcIso(absFromEl.value, state.tzMode);
             var tIso = datetimeLocalInputToUtcIso(absToEl.value, state.tzMode);
             if (!fIso || !tIso) return;
-            state.prevWindow = { range: state.range, from: '', to: '' };
+            state.prevWindow = null;
             state.from = fIso;
             state.to = tIso;
             state.page = 1;
@@ -1434,7 +1688,8 @@
     var absReset = document.getElementById('gl-abs-reset');
     if (absReset) {
         absReset.addEventListener('click', function () {
-            resetToRelativeRange();
+            syncUnsavedQuery();
+            resetToLastHour();
         });
     }
 
@@ -1463,6 +1718,7 @@
     [portSelect, streamSelect, limitSelect].forEach(function (el) {
         if (!el) return;
         el.addEventListener('change', function () {
+            syncUnsavedQuery();
             state.portId = portSelect ? portSelect.value : '';
             state.stream = streamSelect ? streamSelect.value : '';
             state.limit = limitSelect ? (parseInt(limitSelect.value, 10) || 50) : 50;
@@ -1470,6 +1726,34 @@
             loadLogs();
         });
     });
+
+    if (narrowToggle && narrowAside) {
+        narrowToggle.addEventListener('click', function () {
+            var open = narrowAside.classList.toggle('is-open');
+            narrowToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+    }
+
+    if (liveNewBtn) {
+        liveNewBtn.addEventListener('click', function () {
+            liveNewBtn.style.display = 'none';
+            state.openRowKeys = {};
+            state.page = 1;
+            loadLogs(false);
+        });
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden && state.timer) {
+                clearInterval(state.timer);
+                state.timer = null;
+            } else if (!document.hidden && state.liveIntervalSec > 0 && !state.timer) {
+                state.timer = setInterval(function () { loadLogs(true); }, state.liveIntervalSec * 1000);
+                loadLogs(true);
+            }
+        });
+    }
 
     // Timezone switch (remembered in localStorage)
     if (tzBtn) {

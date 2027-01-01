@@ -1,6 +1,23 @@
 @php
     $knownRanges = [900, 3600, 21600, 86400, 604800];
-    $selRangeVal = ! empty($initialFrom) ? 'custom' : (in_array((int) $defaultRange, $knownRanges, true) ? (string) $defaultRange : '3600');
+    $rangeInt = (int) $defaultRange;
+    $hasCustomPreset = ! in_array($rangeInt, $knownRanges, true);
+    $humanRange = static function (int $sec): string {
+        if ($sec % 86400 === 0) {
+            $d = intdiv($sec, 86400);
+
+            return $d === 1 ? 'Last day' : "Last {$d} days";
+        }
+        if ($sec % 3600 === 0) {
+            $h = intdiv($sec, 3600);
+
+            return $h === 1 ? 'Last hour' : "Last {$h} hours";
+        }
+        $m = max(1, (int) round($sec / 60));
+
+        return $m === 1 ? 'Last 1 minute' : "Last {$m} minutes";
+    };
+    $selRangeVal = ! empty($initialFrom) ? 'custom' : (string) $rangeInt;
 @endphp
 
 {{-- Row 1: Single Search Row (no "More" menu) --}}
@@ -18,6 +35,9 @@
         <option value="21600" {{ $selRangeVal === '21600' ? 'selected' : '' }}>Last 6 hours</option>
         <option value="86400" {{ $selRangeVal === '86400' ? 'selected' : '' }}>Last 24 hours</option>
         <option value="604800" {{ $selRangeVal === '604800' ? 'selected' : '' }}>Last 7 days</option>
+        @if ($hasCustomPreset)
+            <option value="{{ $rangeInt }}" {{ $selRangeVal === (string) $rangeInt ? 'selected' : '' }}>{{ $humanRange($rangeInt) }}</option>
+        @endif
         <option value="custom" {{ $selRangeVal === 'custom' ? 'selected' : '' }}>Choose dates</option>
     </select>
 

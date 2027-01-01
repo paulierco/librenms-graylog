@@ -6,6 +6,7 @@
 
 <div class="gl-wrap" id="gl-device-app"
      data-device-id="{{ (int) $device->device_id }}"
+     data-device-url-base="{{ url('/device/'.(int) $device->device_id) }}"
      data-search-url="{{ route('graylog_plugin.device.search', ['device' => $device->device_id]) }}"
      data-timeline-url="{{ route('graylog_plugin.device.timeline', ['device' => $device->device_id]) }}"
      data-investigate-url="{{ route('graylog_plugin.device.investigate', ['device' => $device->device_id]) }}"
@@ -13,6 +14,7 @@
      data-identity-url="{{ ! empty($isAdmin) ? route('graylog_plugin.identity') : '' }}"
      data-default-range="{{ $defaultRange }}"
      data-default-limit="{{ $defaultLimit }}"
+     data-settings-limit="{{ $settingsDefaultLimit ?? $defaultLimit }}"
      data-initial-q="{{ $initialQuery ?? '' }}"
      data-initial-from="{{ $initialFrom ?? '' }}"
      data-initial-to="{{ $initialTo ?? '' }}"

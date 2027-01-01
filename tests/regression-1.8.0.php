@@ -240,6 +240,28 @@ try {
         'v1.8.0: rendered toolbar and panels match PR D part 2 layout with no More menu'
     );
 
+    // 6. PR #11 Fix 6: PHP clamps limit to 10-250 and renders non-preset range/limit options
+    $reqLow = Request::create('/device/graylog7', 'GET', ['limit' => '5', 'range' => '1800']);
+    $reqLow->setUserResolver(static fn () => $admin);
+    $payLow = $svc->deviceTabPayload($dev, $reqLow);
+    $reqHigh = Request::create('/device/graylog7', 'GET', ['limit' => '999', 'range' => '2592000']);
+    $reqHigh->setUserResolver(static fn () => $admin);
+    $payHigh = $svc->deviceTabPayload($dev, $reqHigh);
+    $reqCustLim = Request::create('/device/graylog7', 'GET', ['limit' => '30', 'range' => '1800']);
+    $reqCustLim->setUserResolver(static fn () => $admin);
+    $payCust = $svc->deviceTabPayload($dev, $reqCustLim);
+    $tbCust = $viewFactory->make('graylog_plugin::device.tabs.partials.toolbar', $payCust)->render();
+    $pnCust = $viewFactory->make('graylog_plugin::device.tabs.partials.panels', $payCust)->render();
+    check180(
+        ($payLow['defaultLimit'] ?? 0) === 10
+            && ($payHigh['defaultLimit'] ?? 0) === 250
+            && array_key_exists('settingsDefaultLimit', $payCust)
+            && str_contains($tbCust, 'Last 30 minutes')
+            && str_contains($pnCust, '30 rows'),
+        'PR #11 Fix 6: PHP clamps limit to 10-250, exposes settingsDefaultLimit, renders custom range and limit options',
+        sprintf('low=%s high=%s hasSettingsLim=%s has30m=%s has30r=%s', var_export($payLow['defaultLimit'] ?? null, true), var_export($payHigh['defaultLimit'] ?? null, true), array_key_exists('settingsDefaultLimit', $payCust) ? 'y' : 'n', str_contains($tbCust, 'Last 30 minutes') ? 'y' : 'n', str_contains($pnCust, '30 rows') ? 'y' : 'n')
+    );
+
     echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";
 } catch (Throwable $e) {
     fwrite(STDERR, $e->getMessage()."\n".$e->getTraceAsString()."\n");

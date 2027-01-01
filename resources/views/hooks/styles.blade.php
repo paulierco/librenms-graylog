@@ -258,8 +258,11 @@
 .gl-dt-live-btn[aria-pressed="true"] { background:var(--gl-ok-bg); color:var(--gl-ok-ink); border-color:var(--gl-ok); font-weight:600; }
 .gl-dt-tz-btn { border:0; background:transparent; color:var(--gl-info-ink); font-size:12px; font-weight:600; padding:0 2px; cursor:pointer; }
 .gl-dt-tz-btn:hover { text-decoration:underline; }
+.gl-narrow-toggle { display:none; }
 @media (max-width:767px) {
-    .gl-dt-aside { max-width:none; flex:1 1 100%; }
+    .gl-narrow-toggle { display:inline-flex; align-items:center; justify-content:center; gap:6px; width:100%; }
+    .gl-dt-aside { display:none; max-width:none; flex:1 1 100%; }
+    .gl-dt-aside.is-open { display:flex; }
     .gl-dt-main { flex:1 1 100%; }
     .gl-dt-tools-right { margin-left:0; }
 }

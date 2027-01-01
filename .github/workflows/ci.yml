@@ -168,6 +168,11 @@ jobs:
         env:
           TZ: Europe/Bucharest
         run: node tests/device-tab-v180.test.js
+      - name: Run PR #11 review fixes Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/device-tab-v180-pr11-fixes.test.js
       - name: Run Task 5 cleanup-safety test against LibreNMS
         working-directory: plugin
         env:

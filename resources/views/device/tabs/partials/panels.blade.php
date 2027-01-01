@@ -36,8 +36,13 @@
 </div>
 
 <div class="gl-dt-grid">
+    {{-- Mobile toggle button (visible below 768 px; sidebar starts closed) --}}
+    <button type="button" id="gl-narrow-toggle" class="btn btn-default btn-sm gl-narrow-toggle" aria-expanded="false" aria-controls="gl-narrow-aside">
+        <i class="fa fa-filter" aria-hidden="true"></i> Narrow down <span class="badge" id="gl-narrow-badge" style="margin-left:4px;">0</span>
+    </button>
+
     {{-- Left sidebar: Narrow down --}}
-    <aside class="gl-dt-aside" aria-label="Narrow down">
+    <aside class="gl-dt-aside" id="gl-narrow-aside" aria-label="Narrow down">
         <div>
             <h2 class="gl-facet-head">Severity</h2>
             <div id="gl-facet-severity">
@@ -121,7 +126,8 @@
                     <button type="button" class="btn {{ ($initialView ?? 'raw') === 'grouped' ? 'btn-primary' : 'btn-default' }} gl-view-btn" data-view="grouped" aria-pressed="{{ ($initialView ?? 'raw') === 'grouped' ? 'true' : 'false' }}">Group repeats</button>
                     <button type="button" class="btn {{ ($initialView ?? 'raw') === 'timeline' ? 'btn-primary' : 'btn-default' }} gl-view-btn" data-view="timeline" aria-pressed="{{ ($initialView ?? 'raw') === 'timeline' ? 'true' : 'false' }}">With alerts and changes</button>
                 </div>
-                <span id="gl-live-status" class="text-muted" style="font-size:11px;display:inline-flex;align-items:center;gap:6px;">
+                <span id="gl-live-status" class="text-muted" style="font-size:11px;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <button type="button" id="gl-live-new-btn" class="btn btn-info btn-xs" style="display:none;">New messages - show</button>
                     <label for="gl-autorefresh" style="margin:0;font-weight:400;">Refresh:</label>
                     <select id="gl-autorefresh" class="form-control input-sm" style="height:26px;padding:2px 6px;font-size:11px;width:auto;">
                         <option value="0">Off</option>
@@ -166,9 +172,17 @@
                 <div class="panel-footer gl-dt-footer">
                     <span id="gl-page-info" class="text-muted" style="font-size:12px;">Page 1</span>
                     <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        @php
+                            $knownLimits = [25, 50, 100, 250];
+                            $limOptions = $knownLimits;
+                            if (! in_array((int) $defaultLimit, $limOptions, true)) {
+                                $limOptions[] = (int) $defaultLimit;
+                                sort($limOptions);
+                            }
+                        @endphp
                         <select id="gl-limit" class="form-control input-sm" style="height:26px;padding:2px 6px;font-size:11px;width:auto;" aria-label="Rows per page">
-                            @foreach ([25, 50, 100, 250] as $lim)
-                                <option value="{{ $lim }}" {{ $defaultLimit === $lim ? 'selected' : '' }}>{{ $lim }} rows</option>
+                            @foreach ($limOptions as $lim)
+                                <option value="{{ $lim }}" {{ (int) $defaultLimit === (int) $lim ? 'selected' : '' }}>{{ $lim }} rows</option>
                             @endforeach
                         </select>
                         <div class="btn-group btn-group-xs">

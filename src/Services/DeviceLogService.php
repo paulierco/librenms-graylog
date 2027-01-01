@@ -77,8 +77,9 @@ final class DeviceLogService
             $streamsError = $streamResult['error'] ?? null;
         }
 
-        $defaultRange = (int) $request->query('range', (int) ($settings['default_range'] ?? 3600));
-        $defaultLimit = (int) $request->query('limit', (int) ($settings['default_limit'] ?? 50));
+        $settingsDefaultLimit = max(10, min(250, (int) ($settings['default_limit'] ?? 50)));
+        $defaultRange = max(300, min(2592000, (int) $request->query('range', (int) ($settings['default_range'] ?? 3600))));
+        $defaultLimit = max(10, min(250, (int) $request->query('limit', $settingsDefaultLimit)));
 
         $selectedPortId = (int) $request->query('port_id', 0);
         $devicePorts = [];
@@ -151,8 +152,9 @@ final class DeviceLogService
             'initialLevel' => trim((string) $request->query('level', '')),
             'initialStream' => trim((string) $request->query('stream', '')),
             'initialView' => in_array((string) $request->query('view', 'raw'), ['raw', 'grouped', 'timeline'], true) ? (string) $request->query('view', 'raw') : 'raw',
-            'defaultRange' => max(300, min(2592000, $defaultRange)),
-            'defaultLimit' => max(10, min(250, $defaultLimit)),
+            'defaultRange' => $defaultRange,
+            'defaultLimit' => $defaultLimit,
+            'settingsDefaultLimit' => $settingsDefaultLimit,
             'defaultStreams' => $defaultStreams,
             'quickFilters' => DeviceMatcher::quickFiltersForOs(
                 $device->os ?? null,
