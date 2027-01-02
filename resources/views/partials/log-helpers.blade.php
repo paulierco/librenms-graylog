@@ -474,6 +474,11 @@
         var menu = document.getElementById(menuId);
         if (!wrap || !btn || !menu) return function () {};
         function setOpen(open) {
+            // Only one menu may be open at a time, including when opened from code.
+            var active = wireDropdown.active;
+            if (open && active && active !== setOpen) active(false);
+            if (open) wireDropdown.active = setOpen;
+            else if (active === setOpen) wireDropdown.active = null;
             menu.style.display = open ? 'block' : 'none';
             btn.setAttribute('aria-expanded', open ? 'true' : 'false');
         }
