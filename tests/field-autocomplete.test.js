@@ -142,6 +142,18 @@ if (fnSens && fnCollect && fnSuggest && fnWire) {
     'Value "snmp-server community abc" under key "command" is never suggested',
     JSON.stringify(cmdEntry)
   );
+  const authCookieRows = [
+    { fields: { detail: 'Authorization: Basic YWJj' } },
+    { fields: { detail: 'Cookie: sid=abc' } },
+    { fields: { detail: 'Set-Cookie: a=b' } },
+    { fields: { detail: 'normal detail' } },
+  ];
+  const detailEntry = ctx.collectQueryFields(authCookieRows).find(function (f) { return f.name === 'detail'; });
+  check(
+    detailEntry && JSON.stringify(detailEntry.values) === JSON.stringify(['normal detail']),
+    'Authorization/Cookie/Set-Cookie values under harmless key detail are filtered while normal value stays',
+    JSON.stringify(detailEntry)
+  );
 
   // Caps: 40 fields, 10 values per field, 64 chars per value
   const capRows = [];
@@ -180,6 +192,7 @@ if (fnSens && fnCollect && fnSuggest && fnWire) {
   });
   phpSuffixes.forEach(function (s) {
     check(ctx.isSensitiveFieldKey('custom_' + s) === true, 'JS rejects AiEvidenceService suffix: custom_' + s);
+    check(ctx.isSensitiveFieldKey('custom' + s) === true, 'JS rejects AiEvidenceService suffix (no underscore): custom' + s);
   });
   ['userPass', 'apiKey', 'x-api_key'].forEach(function (k) {
     check(ctx.isSensitiveFieldKey(k) === true, 'Rejects sensitive key: ' + k);

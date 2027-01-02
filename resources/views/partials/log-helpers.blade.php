@@ -739,7 +739,7 @@
 
     function collectQueryFields(rows) {
         var core = ['source', 'facility', 'level', 'gl2_remote_ip'];
-        var secretText = /\[REDACTED|passw|passphrase|secret|token|bearer|community|-----BEGIN|(^|[^a-z0-9])(pass|pwd|psk|key)($|[^a-z0-9])/i;
+        var secretText = /\[REDACTED|passw|passphrase|secret|token|bearer|community|authorization|cookie|-----BEGIN|(^|[^a-z0-9])(pass|pwd|psk|key)($|[^a-z0-9])/i;
         var found = Object.create(null);
         function add(key, v) {
             if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(key) || isSensitiveFieldKey(key)) return;
