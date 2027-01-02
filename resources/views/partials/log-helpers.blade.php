@@ -729,6 +729,119 @@
         });
     }
 
+    // Mirrors AiEvidenceService::isSensitiveFieldKey().
+    function isSensitiveFieldKey(key) {
+        var raw = String(key == null ? '' : key).trim();
+        if (/(password|passwd|secret|token|community|apikey|privatekey|psk)$/i.test(raw)) return true;
+        var split = raw.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+        return /(^|[^a-z0-9])(password|passwd|pass|pwd|secret|shared_secret|psksecret|token|access_token|refresh_token|api_key|apikey|authorization|cookie|set_cookie|private_key|ssh_key|snmp_community|community|psk|pre_shared_key)($|[^a-z0-9])/.test(split);
+    }
+
+    function collectQueryFields(rows) {
+        var core = ['source', 'facility', 'level', 'gl2_remote_ip'];
+        var secretText = /\[REDACTED|passw|passphrase|secret|token|bearer|community|-----BEGIN|(^|[^a-z0-9])(pass|pwd|psk|key)($|[^a-z0-9])/i;
+        var found = Object.create(null);
+        function add(key, v) {
+            if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(key) || isSensitiveFieldKey(key)) return;
+            if (v === null || v === undefined || typeof v === 'object') return;
+            var val = String(v).trim();
+            if (val === '' || val === '-') return;
+            var f = found[key] || (found[key] = { count: 0, values: Object.create(null) });
+            f.count++;
+            if (val.length > 64 || /^[\[{]/.test(val) || /[\x00-\x1f\x7f]/.test(val) || secretText.test(val)) return;
+            f.values[val] = (f.values[val] || 0) + 1;
+        }
+        function coreRank(k) {
+            var i = core.indexOf(k);
+            return i === -1 ? core.length : i;
+        }
+        (Array.isArray(rows) ? rows : []).forEach(function (row) {
+            if (!row) return;
+            core.forEach(function (k) { add(k, row[k]); });
+            var extra = row.fields && typeof row.fields === 'object' ? row.fields : {};
+            Object.keys(extra).forEach(function (k) {
+                if (core.indexOf(k) !== -1 || /^gl2_/.test(k) || /^(message|full_message|timestamp|streams)$/.test(k)) return;
+                add(k, extra[k]);
+            });
+        });
+        return Object.keys(found).sort(function (a, b) {
+            return coreRank(a) - coreRank(b) || found[b].count - found[a].count || (a < b ? -1 : 1);
+        }).slice(0, 40).map(function (k) {
+            var vals = found[k].values;
+            return {
+                name: k,
+                values: Object.keys(vals).sort(function (a, b) {
+                    return vals[b] - vals[a] || (a < b ? -1 : 1);
+                }).slice(0, 10)
+            };
+        });
+    }
+
+    // Each suggestion is the full query text, because a datalist replaces the whole input.
+    function buildQuerySuggestions(text, fields) {
+        var s = String(text == null ? '' : text);
+        var start = 0;
+        var inQuote = false;
+        for (var i = 0; i < s.length; i++) {
+            var ch = s.charAt(i);
+            if (ch === '\\') { i++; continue; }
+            if (ch === '"') { inQuote = !inQuote; continue; }
+            if (!inQuote && (/\s/.test(ch) || (ch === '(' && s.charAt(i - 1) !== ':'))) start = i + 1;
+        }
+        var head = s.slice(0, start);
+        var token = s.slice(start);
+        if (token === '' && head !== '') return [];
+        var out = [];
+        var colon = token.indexOf(':');
+        if (colon === -1) {
+            (fields || []).forEach(function (f) {
+                if (f.name.toLowerCase().indexOf(token.toLowerCase()) === 0) out.push(head + f.name + ':');
+            });
+            return out.slice(0, 20);
+        }
+        var name = token.slice(0, colon);
+        var part = token.slice(colon + 1).toLowerCase();
+        (fields || []).forEach(function (f) {
+            if (f.name !== name) return;
+            f.values.forEach(function (v) {
+                var bare = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(v) && !/^(AND|OR|NOT)$/.test(v);
+                var written = bare && part.charAt(0) !== '"'
+                    ? v
+                    : '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+                var lower = written.toLowerCase();
+                if (lower.indexOf(part) === 0 && lower !== part) out.push(head + name + ':' + written);
+            });
+        });
+        return out;
+    }
+
+    function wireQuerySuggest(inputId, listId) {
+        var input = document.getElementById(inputId);
+        var list = document.getElementById(listId);
+        if (!input || !list) return function () {};
+        var fields = [];
+        var shown = '';
+        function refresh() {
+            var options = buildQuerySuggestions(input.value, fields);
+            var key = JSON.stringify(options);
+            if (key === shown) return;
+            shown = key;
+            list.textContent = '';
+            options.forEach(function (value) {
+                var opt = document.createElement('option');
+                opt.value = value;
+                list.appendChild(opt);
+            });
+        }
+        input.addEventListener('input', refresh);
+        input.addEventListener('focus', refresh);
+        return function (rows) {
+            var next = collectQueryFields(rows);
+            if (next.length) fields = next;
+            refresh();
+        };
+    }
+
     window.__glLogHelpers = {
         esc: esc,
         pad2: pad2,
@@ -757,7 +870,11 @@
         buildFieldsGrid: buildFieldsGrid,
         buildRowActions: buildRowActions,
         renderHistogramBars: renderHistogramBars,
-        bindExpandableRow: bindExpandableRow
+        bindExpandableRow: bindExpandableRow,
+        isSensitiveFieldKey: isSensitiveFieldKey,
+        collectQueryFields: collectQueryFields,
+        buildQuerySuggestions: buildQuerySuggestions,
+        wireQuerySuggest: wireQuerySuggest
     };
 })();
 </script>

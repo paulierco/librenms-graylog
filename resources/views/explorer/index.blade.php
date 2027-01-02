@@ -63,9 +63,10 @@
     @else
         {{-- 1. All filters in one row --}}
         <form id="gl-exp-form" class="gl-dt-search-row" style="margin-bottom:8px;">
-            <input type="text" id="gl-exp-q" class="form-control input-sm" style="flex:1 1 200px;min-width:140px;"
+            <input type="text" id="gl-exp-q" list="gl-exp-q-suggest" class="form-control input-sm" style="flex:1 1 200px;min-width:140px;"
                    aria-label="Search logs" value="{{ $initialQuery ?? '' }}"
                    placeholder="Search logs, for example: ospf">
+            <datalist id="gl-exp-q-suggest"></datalist>
 
             <select id="gl-exp-loc" class="form-control input-sm" style="width:auto;max-width:155px;" aria-label="Location">
                 <option value="">All locations</option>
@@ -386,6 +387,7 @@
     var setExportOpen = H.wireDropdown('gl-exp-export-wrap', 'gl-exp-export-btn', 'gl-exp-export-menu');
     var setSavedOpen = H.wireDropdown('gl-exp-saved-wrap', 'gl-exp-saved-btn', 'gl-exp-saved-menu');
     H.wireDropdown('gl-exp-cols-wrap', 'gl-exp-cols-btn', 'gl-exp-cols-menu');
+    var setSuggestRows = H.wireQuerySuggest('gl-exp-q', 'gl-exp-q-suggest');
 
     var colResetBtn = document.getElementById('gl-exp-cols-reset');
 
@@ -955,6 +957,7 @@
                 }
                 state.lastMeta = data;
                 state.lastRows = data.rows || [];
+                setSuggestRows(state.lastRows);
                 state.portsByDevice = data.ports_by_device || {};
                 if (state.deviceId && !state.deviceLabel && Array.isArray(data.which_devices)) {
                     for (var i = 0; i < data.which_devices.length; i++) {

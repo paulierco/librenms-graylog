@@ -204,6 +204,11 @@ jobs:
         env:
           TZ: Europe/Bucharest
         run: node tests/explorer-columns.test.js
+      - name: Run field autocomplete Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/field-autocomplete.test.js
       - name: Run Task 5 cleanup-safety test against LibreNMS
         working-directory: plugin
         env:

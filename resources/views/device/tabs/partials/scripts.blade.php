@@ -174,6 +174,7 @@
 
     var setExportOpen = wireDropdown('gl-export-wrap', 'gl-export-btn', 'gl-export-menu');
     var setSavedOpen = wireDropdown('gl-saved-wrap', 'gl-saved-btn', 'gl-saved-menu');
+    var setSuggestRows = H.wireQuerySuggest('gl-query', 'gl-query-suggest');
 
 
 
@@ -1036,6 +1037,7 @@
                     return;
                 }
                 state.lastRows = data.rows || [];
+                setSuggestRows(state.lastRows);
                 if (state.page === 1) {
                     state.lastPage1TopKey = state.lastRows.length ? rowStableKey(state.lastRows[0]) : '__empty__';
                 }
