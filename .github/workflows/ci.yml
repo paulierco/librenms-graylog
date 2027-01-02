@@ -199,6 +199,11 @@ jobs:
         env:
           TZ: Europe/Bucharest
         run: node tests/explorer-bookmarks.test.js
+      - name: Run Explorer column visibility Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/explorer-columns.test.js
       - name: Run Task 5 cleanup-safety test against LibreNMS
         working-directory: plugin
         env:

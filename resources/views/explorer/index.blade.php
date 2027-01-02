@@ -144,6 +144,31 @@
                         <div id="gl-exp-bookmarks-list"><div class="gl-facet-na">No saved searches yet.</div></div>
                     </div>
                 </div>
+                <div class="gl-dt-dd-wrap" id="gl-exp-cols-wrap">
+                    <button type="button" id="gl-exp-cols-btn" class="btn btn-default btn-xs" aria-haspopup="true" aria-expanded="false">
+                        <i class="fa fa-columns" aria-hidden="true"></i> Columns <span class="caret"></span>
+                    </button>
+                    <div id="gl-exp-cols-menu" class="gl-dt-dd-menu" style="display:none;" role="menu">
+                        <div class="gl-dt-dd-head">Show columns</div>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;opacity:.65;cursor:default;">
+                            <span><input type="checkbox" checked disabled style="margin:0 6px 0 0;vertical-align:middle;">Time</span>
+                        </label>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;">
+                            <span><input type="checkbox" data-col-toggle="device" checked style="margin:0 6px 0 0;vertical-align:middle;">Device</span>
+                        </label>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;">
+                            <span><input type="checkbox" data-col-toggle="severity" checked style="margin:0 6px 0 0;vertical-align:middle;">Severity</span>
+                        </label>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;">
+                            <span><input type="checkbox" data-col-toggle="event" checked style="margin:0 6px 0 0;vertical-align:middle;">Event</span>
+                        </label>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;opacity:.65;cursor:default;">
+                            <span><input type="checkbox" checked disabled style="margin:0 6px 0 0;vertical-align:middle;">Message</span>
+                        </label>
+                        <div class="gl-dt-dd-sep"></div>
+                        <button type="button" id="gl-exp-cols-reset" class="gl-dt-dd-item">Reset to default</button>
+                    </div>
+                </div>
                 <button type="button" id="gl-exp-share" class="btn btn-default btn-xs">Share link</button>
                 @if (! empty($canExport))
                     <div class="gl-dt-dd-wrap" id="gl-exp-export-wrap">
@@ -208,11 +233,11 @@
                         <table class="table table-condensed table-hover gl-dt-msg-table" role="table" style="margin-bottom:0;">
                             <thead role="rowgroup">
                                 <tr role="row">
-                                    <th role="columnheader" style="width:135px;" id="gl-exp-ts-head">Time</th>
-                                    <th role="columnheader" style="width:155px;">Device</th>
-                                    <th role="columnheader" style="width:88px;">Severity</th>
-                                    <th role="columnheader" style="width:140px;">Event</th>
-                                    <th role="columnheader">Message <span class="gl-hint">(click or press Enter for actions and fields)</span></th>
+                                    <th role="columnheader" data-col="time" style="width:135px;" id="gl-exp-ts-head">Time</th>
+                                    <th role="columnheader" data-col="device" style="width:155px;">Device</th>
+                                    <th role="columnheader" data-col="severity" style="width:88px;">Severity</th>
+                                    <th role="columnheader" data-col="event" style="width:140px;">Event</th>
+                                    <th role="columnheader" data-col="message">Message <span class="gl-hint">(click or press Enter for actions and fields)</span></th>
                                 </tr>
                             </thead>
                             <tbody id="gl-exp-tbody" role="rowgroup">
@@ -265,6 +290,36 @@
         if (rawTz === 'utc' || rawTz === 'local') savedTz = rawTz;
     } catch (e) {}
 
+    var colsKey = 'librenms_graylog_explorer_columns_v1';
+
+    function normalizeExplorerColumns(raw) {
+        var d = { device: true, severity: true, event: true };
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return d;
+        return {
+            device: raw.device !== false,
+            severity: raw.severity !== false,
+            event: raw.event !== false
+        };
+    }
+
+    function parseExplorerColumns(json) {
+        try {
+            return normalizeExplorerColumns(JSON.parse(String(json || '{}')));
+        } catch (e) {
+            return { device: true, severity: true, event: true };
+        }
+    }
+
+    function visibleExplorerColCount(cols) {
+        var c = normalizeExplorerColumns(cols);
+        return 2 + (c.device ? 1 : 0) + (c.severity ? 1 : 0) + (c.event ? 1 : 0);
+    }
+
+    var savedCols = { device: true, severity: true, event: true };
+    try {
+        savedCols = parseExplorerColumns(localStorage.getItem(colsKey) || '{}');
+    } catch (e) {}
+
     var state = {
         q: root.getAttribute('data-initial-q') || '',
         baseQuery: initParsed.baseQuery,
@@ -285,6 +340,7 @@
         page: 1,
         tzMode: savedTz,
         tzName: H.detectTimeZoneName(),
+        cols: savedCols,
         openRowKeys: {},
         portsByDevice: {},
         lastRows: [],
@@ -329,6 +385,35 @@
 
     var setExportOpen = H.wireDropdown('gl-exp-export-wrap', 'gl-exp-export-btn', 'gl-exp-export-menu');
     var setSavedOpen = H.wireDropdown('gl-exp-saved-wrap', 'gl-exp-saved-btn', 'gl-exp-saved-menu');
+    H.wireDropdown('gl-exp-cols-wrap', 'gl-exp-cols-btn', 'gl-exp-cols-menu');
+
+    var colResetBtn = document.getElementById('gl-exp-cols-reset');
+
+    function applyExplorerColumns(reRenderRows) {
+        var c = normalizeExplorerColumns(state.cols);
+        state.cols = c;
+        ['device', 'severity', 'event'].forEach(function (key) {
+            var th = root.querySelector('th[data-col="' + key + '"]');
+            if (th) {
+                th.style.display = c[key] ? '' : 'none';
+                th.hidden = !c[key];
+            }
+            var cb = root.querySelector('input[data-col-toggle="' + key + '"]');
+            if (cb) cb.checked = c[key];
+        });
+        if (reRenderRows) {
+            if (state.lastRows && state.lastRows.length) {
+                renderRows(state.lastRows);
+            } else if (tbody) {
+                var single = tbody.querySelector('td[colspan]');
+                if (single) single.setAttribute('colspan', String(visibleExplorerColCount(c)));
+            }
+        }
+    }
+
+    function saveExplorerColumns() {
+        try { localStorage.setItem(colsKey, JSON.stringify(normalizeExplorerColumns(state.cols))); } catch (e) {}
+    }
 
     function selectedText(sel) {
         if (!sel || !sel.value) return '';
@@ -656,8 +741,10 @@
 
     function renderRows(rows) {
         if (!tbody) return;
+        var cols = normalizeExplorerColumns(state.cols);
+        var colSpanCount = visibleExplorerColCount(cols);
         if (!rows || !rows.length) {
-            tbody.innerHTML = '<tr role="row"><td colspan="5" role="cell" style="padding:14px;"><div class="gl-empty">' +
+            tbody.innerHTML = '<tr role="row"><td colspan="' + colSpanCount + '" role="cell" style="padding:14px;"><div class="gl-empty">' +
                 '<div class="gl-empty-icon"><i class="fa fa-inbox" aria-hidden="true"></i></div>' +
                 '<div><div class="gl-empty-title">No logs found</div>' +
                 '<div class="gl-empty-body">Try a longer time range, or clear some filters.</div></div></div></td></tr>';
@@ -695,18 +782,26 @@
                 evParts.push('<div class="text-muted" style="font-size:11px;">' + H.esc(row.interface) + '</div>');
             }
 
-            tr.innerHTML =
-                '<td role="cell" style="white-space:nowrap;font-size:11px;" title="' + H.esc(row.timestamp || '') + '">' + H.esc(H.formatTsInMode(row.timestamp, state.tzMode)) + '</td>' +
-                '<td role="cell">' + devHtml + '</td>' +
-                '<td role="cell">' + H.sevBadge(row.level, row.level_name) + '</td>' +
-                '<td role="cell">' + (evParts.length ? evParts.join('') : '<span class="text-muted">—</span>') + '</td>' +
-                '<td role="cell" class="gl-dt-msg-wrap">' + H.highlightMsg(row.message, state.q) + '</td>';
+            var cellsHtml = [
+                '<td role="cell" data-col="time" style="white-space:nowrap;font-size:11px;" title="' + H.esc(row.timestamp || '') + '">' + H.esc(H.formatTsInMode(row.timestamp, state.tzMode)) + '</td>'
+            ];
+            if (cols.device) {
+                cellsHtml.push('<td role="cell" data-col="device">' + devHtml + '</td>');
+            }
+            if (cols.severity) {
+                cellsHtml.push('<td role="cell" data-col="severity">' + H.sevBadge(row.level, row.level_name) + '</td>');
+            }
+            if (cols.event) {
+                cellsHtml.push('<td role="cell" data-col="event">' + (evParts.length ? evParts.join('') : '<span class="text-muted">—</span>') + '</td>');
+            }
+            cellsHtml.push('<td role="cell" data-col="message" class="gl-dt-msg-wrap">' + H.highlightMsg(row.message, state.q) + '</td>');
+            tr.innerHTML = cellsHtml.join('');
 
             var detailTr = document.createElement('tr');
             detailTr.className = 'gl-fields-row';
             detailTr.setAttribute('role', 'row');
             var td = document.createElement('td');
-            td.colSpan = 5;
+            td.colSpan = colSpanCount;
             td.setAttribute('role', 'cell');
 
             td.appendChild(H.buildRowActions(row, {
@@ -833,7 +928,7 @@
         syncUrl();
         updateExports();
         if (errBox) errBox.style.display = 'none';
-        if (tbody) tbody.innerHTML = '<tr role="row"><td colspan="5" role="cell" class="text-center text-muted" style="padding:18px;">Searching logs&hellip;</td></tr>';
+        if (tbody) tbody.innerHTML = '<tr role="row"><td colspan="' + visibleExplorerColCount(state.cols) + '" role="cell" class="text-center text-muted" style="padding:18px;">Searching logs&hellip;</td></tr>';
 
         var params = buildParams();
         var mp = new URLSearchParams(params.toString());
@@ -1161,7 +1256,26 @@
     if (prevBtn) prevBtn.addEventListener('click', function () { if (state.page > 1) { state.page--; runSearch(); } });
     if (nextBtn) nextBtn.addEventListener('click', function () { state.page++; runSearch(); });
 
+    Array.prototype.forEach.call(root.querySelectorAll('input[data-col-toggle]'), function (cb) {
+        cb.addEventListener('change', function () {
+            var key = cb.getAttribute('data-col-toggle');
+            if (key === 'device' || key === 'severity' || key === 'event') {
+                state.cols[key] = Boolean(cb.checked);
+                saveExplorerColumns();
+                applyExplorerColumns(true);
+            }
+        });
+    });
+    if (colResetBtn) {
+        colResetBtn.addEventListener('click', function () {
+            state.cols = { device: true, severity: true, event: true };
+            saveExplorerColumns();
+            applyExplorerColumns(true);
+        });
+    }
+
     updateTzUi();
+    applyExplorerColumns(false);
     renderExplorerBookmarks();
     runSearch();
 })();
