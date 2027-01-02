@@ -10,6 +10,7 @@ const path = require('path');
 const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
+const helpersSrc = fs.readFileSync(path.join(root, 'resources/views/partials/log-helpers.blade.php'), 'utf8');
 const explorerSrc = fs.readFileSync(path.join(root, 'resources/views/explorer/index.blade.php'), 'utf8');
 const deviceSrc = fs.readFileSync(path.join(root, 'resources/views/device/tabs/partials/scripts.blade.php'), 'utf8');
 
@@ -164,6 +165,88 @@ if (fnNorm && fnParse) {
   );
 } else {
   check(false, 'normalizeExplorerBookmark() and parseExplorerBookmarks() exist in Explorer');
+}
+
+// Bubbling click tests: saving must keep the Saved searches dropdown open (not closed by wireDropdown's document listener)
+const fnWire = extractFn(helpersSrc, 'wireDropdown');
+function runSaveBubbleTest(label, handlerBlock, btnVar, fnNormSrc, fnParseSrc, extraGlobals) {
+  const attrs = {};
+  const menu = { style: { display: 'none' } };
+  const btn = { setAttribute: function (k, v) { attrs[k] = v; }, getAttribute: function (k) { return attrs[k]; }, addEventListener: function () {} };
+  const wrap = { contains: function () { return false; } };
+  const saveBtn = {
+    textContent: 'Save this search',
+    listeners: [],
+    addEventListener: function (type, fn) { if (type === 'click') this.listeners.push(fn); },
+  };
+  const docListeners = [];
+  const doc = {
+    getElementById: function (id) {
+      if (id.endsWith('-wrap')) return wrap;
+      if (id.endsWith('-btn')) return btn;
+      if (id.endsWith('-menu')) return menu;
+      return null;
+    },
+    addEventListener: function (type, fn) { if (type === 'click') docListeners.push(fn); },
+  };
+  const store = {};
+  const ctxObj = Object.assign({
+    String,
+    Array,
+    RegExp,
+    JSON,
+    document: doc,
+    window: { prompt: function () { return 'My Search'; } },
+    localStorage: {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+      setItem: function (k, v) { store[k] = String(v); },
+    },
+    setTimeout: function () { return 0; },
+    selectedText: function () { return ''; },
+    flashBmBtn: function () {},
+    renderExplorerBookmarks: function () {},
+    renderBookmarks: function () {},
+  }, extraGlobals || {});
+  ctxObj[btnVar] = saveBtn;
+  const ctx = vm.createContext(ctxObj);
+  vm.runInContext(
+    fnWire + '\n' + (fnNormSrc || '') + '\n' + (fnParseSrc || '') + '\n'
+      + 'var setSavedOpen = wireDropdown("s-wrap", "s-btn", "s-menu");\n'
+      + handlerBlock,
+    ctx
+  );
+  const ev = {
+    target: saveBtn,
+    stopped: false,
+    stopPropagation: function () { this.stopped = true; },
+  };
+  saveBtn.listeners.forEach(function (fn) { fn(ev); });
+  if (!ev.stopped) {
+    docListeners.forEach(function (fn) { fn(ev); });
+  }
+  check(
+    menu.style.display === 'block' && attrs['aria-expanded'] === 'true',
+    label + ' keeps Saved searches menu open after bubbling click',
+    JSON.stringify({ display: menu.style.display, expanded: attrs['aria-expanded'], stopped: ev.stopped })
+  );
+}
+
+const expHandlerMatch = explorerSrc.match(/if \(expBmBtn\) \{[\s\S]*?\n    \}/);
+const devHandlerMatch = deviceSrc.match(/if \(bmBtn\) \{[\s\S]*?\n    \}/);
+if (fnWire && expHandlerMatch && devHandlerMatch && fnNorm && fnParse) {
+  runSaveBubbleTest('Explorer', expHandlerMatch[0], 'expBmBtn', fnNorm, fnParse, {
+    qEl: { value: 'ospf' },
+    state: { q: 'ospf', locationId: '', os: '', groupId: '', eventType: '', level: '', deviceId: '', deviceLabel: '' },
+    expBmKey: 'librenms_graylog_explorer_bookmarks_v1',
+    loadExplorerBookmarks: function () { return []; },
+  });
+  runSaveBubbleTest('Device tab', devHandlerMatch[0], 'bmBtn', '', '', {
+    state: { q: 'ospf', level: '', stream: '' },
+    bmKey: 'librenms_graylog_bookmarks_v1',
+    loadBookmarks: function () { return []; },
+  });
+} else {
+  check(false, 'Extracted wireDropdown and both save button click handlers');
 }
 
 console.log('\nSUMMARY: ' + passed + ' passed, ' + failed + ' failed.');

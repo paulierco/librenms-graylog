@@ -1102,7 +1102,8 @@
     }
 
     if (expBmBtn) {
-        expBmBtn.addEventListener('click', function () {
+        expBmBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
             var curQ = qEl ? String(qEl.value || '').trim() : String(state.q || '').trim();
             var candidate = normalizeExplorerBookmark({
                 name: 'tmp',

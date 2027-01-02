@@ -1325,7 +1325,8 @@
         });
     }
     if (bmBtn) {
-        bmBtn.addEventListener('click', function () {
+        bmBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
             var name = window.prompt('Name for this saved search:', state.q || 'Custom filter');
             if (!name || !name.trim()) return;
             var cur = loadBookmarks();
