@@ -133,7 +133,17 @@
             <span class="text-muted">Filters:</span>
             <span id="gl-exp-chips" style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;"></span>
             <button type="button" id="gl-exp-clear" class="gl-dt-link-btn" style="display:none;">Clear all</button>
+            <button type="button" id="gl-exp-bookmark-btn" class="gl-dt-link-btn">Save this search</button>
             <div class="gl-dt-tools-right">
+                <div class="gl-dt-dd-wrap" id="gl-exp-saved-wrap">
+                    <button type="button" id="gl-exp-saved-btn" class="btn btn-default btn-xs" aria-haspopup="true" aria-expanded="false">
+                        <i class="fa fa-bookmark-o" aria-hidden="true"></i> Saved searches <span class="caret"></span>
+                    </button>
+                    <div id="gl-exp-saved-menu" class="gl-dt-dd-menu" style="display:none;" role="menu">
+                        <div class="gl-dt-dd-head">Saved in this browser</div>
+                        <div id="gl-exp-bookmarks-list"><div class="gl-facet-na">No saved searches yet.</div></div>
+                    </div>
+                </div>
                 <button type="button" id="gl-exp-share" class="btn btn-default btn-xs">Share link</button>
                 @if (! empty($canExport))
                     <div class="gl-dt-dd-wrap" id="gl-exp-export-wrap">
@@ -318,6 +328,7 @@
     var narrowBadge = document.getElementById('gl-exp-narrow-badge');
 
     var setExportOpen = H.wireDropdown('gl-exp-export-wrap', 'gl-exp-export-btn', 'gl-exp-export-menu');
+    var setSavedOpen = H.wireDropdown('gl-exp-saved-wrap', 'gl-exp-saved-btn', 'gl-exp-saved-menu');
 
     function selectedText(sel) {
         if (!sel || !sel.value) return '';
@@ -968,6 +979,174 @@
             setTimeout(function () { shareBtn.textContent = 'Share link'; }, 1500);
         });
     });
+
+    // Saved searches in this browser (distinct key from Device tab)
+    var expBmKey = 'librenms_graylog_explorer_bookmarks_v1';
+    var expBmListEl = document.getElementById('gl-exp-bookmarks-list');
+    var expBmBtn = document.getElementById('gl-exp-bookmark-btn');
+
+    function normalizeExplorerBookmark(raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        var name = String(raw.name == null ? '' : raw.name).trim().slice(0, 40);
+        if (!name) return null;
+        var cleanId = function (v) {
+            var s = String(v == null ? '' : v).trim();
+            return /^[1-9]\d*$/.test(s) ? s : '';
+        };
+        var cleanLevel = function (v) {
+            var s = String(v == null ? '' : v).trim();
+            return /^[0-7]$/.test(s) ? s : '';
+        };
+        var q = String(raw.q == null ? '' : raw.q).trim();
+        var locationId = cleanId(raw.locationId);
+        var os = String(raw.os == null ? '' : raw.os).trim();
+        var groupId = cleanId(raw.groupId);
+        var eventType = String(raw.eventType == null ? '' : raw.eventType).trim();
+        var level = cleanLevel(raw.level);
+        var deviceId = cleanId(raw.deviceId);
+        var deviceLabel = String(raw.deviceLabel == null ? '' : raw.deviceLabel).trim();
+        var hasFilter = q !== '' || locationId !== '' || os !== '' || groupId !== ''
+            || eventType !== '' || level !== '' || deviceId !== '';
+        if (!hasFilter) return null;
+        return {
+            name: name,
+            q: q,
+            locationId: locationId,
+            os: os,
+            groupId: groupId,
+            eventType: eventType,
+            level: level,
+            deviceId: deviceId,
+            deviceLabel: deviceLabel
+        };
+    }
+
+    function parseExplorerBookmarks(json) {
+        var parsed;
+        try { parsed = JSON.parse(String(json || '[]')); } catch (e) { return []; }
+        if (!Array.isArray(parsed)) return [];
+        var clean = [];
+        for (var i = 0; i < parsed.length; i++) {
+            var item = normalizeExplorerBookmark(parsed[i]);
+            if (item) clean.push(item);
+        }
+        return clean.slice(-12);
+    }
+
+    function loadExplorerBookmarks() {
+        try { return parseExplorerBookmarks(localStorage.getItem(expBmKey) || '[]'); } catch (e) { return []; }
+    }
+
+    function flashBmBtn(msg) {
+        if (!expBmBtn) return;
+        expBmBtn.textContent = msg;
+        setTimeout(function () { expBmBtn.textContent = 'Save this search'; }, 2000);
+    }
+
+    function renderExplorerBookmarks() {
+        if (!expBmListEl) return;
+        var list = loadExplorerBookmarks();
+        expBmListEl.innerHTML = '';
+        if (!list.length) {
+            var empty = document.createElement('div');
+            empty.className = 'gl-facet-na';
+            empty.textContent = 'No saved searches yet.';
+            expBmListEl.appendChild(empty);
+            return;
+        }
+        list.forEach(function (bm, idx) {
+            var row = document.createElement('div');
+            row.className = 'gl-facet-row';
+            var go = document.createElement('button');
+            go.type = 'button';
+            go.className = 'gl-dt-dd-item';
+            go.textContent = bm.name;
+            go.addEventListener('click', function () {
+                var parsedQ = H.parseFlatQuery(bm.q || '');
+                state.q = bm.q || '';
+                state.baseQuery = parsedQ.baseQuery;
+                state.extraTerms = parsedQ.extraTerms;
+                if (qEl) qEl.value = state.q;
+                state.locationId = bm.locationId || '';
+                state.os = bm.os || '';
+                state.groupId = bm.groupId || '';
+                state.eventType = bm.eventType || '';
+                state.level = bm.level || '';
+                state.deviceId = bm.deviceId || '';
+                state.deviceLabel = bm.deviceId ? (bm.deviceLabel || ('#' + bm.deviceId)) : '';
+                if (locEl) locEl.value = state.locationId;
+                if (osEl) osEl.value = state.os;
+                if (grpEl) grpEl.value = state.groupId;
+                if (evEl) evEl.value = state.eventType;
+                if (lvlEl) lvlEl.value = state.level;
+                state.page = 1;
+                setSavedOpen(false);
+                runSearch();
+            });
+            var del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'gl-facet-x';
+            del.setAttribute('aria-label', 'Delete ' + bm.name);
+            del.textContent = '×';
+            del.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                var cur = loadExplorerBookmarks();
+                cur.splice(idx, 1);
+                try { localStorage.setItem(expBmKey, JSON.stringify(cur)); } catch (e) {}
+                renderExplorerBookmarks();
+            });
+            row.appendChild(go);
+            row.appendChild(del);
+            expBmListEl.appendChild(row);
+        });
+    }
+
+    if (expBmBtn) {
+        expBmBtn.addEventListener('click', function () {
+            var curQ = qEl ? String(qEl.value || '').trim() : String(state.q || '').trim();
+            var candidate = normalizeExplorerBookmark({
+                name: 'tmp',
+                q: curQ,
+                locationId: state.locationId,
+                os: state.os,
+                groupId: state.groupId,
+                eventType: state.eventType,
+                level: state.level,
+                deviceId: state.deviceId,
+                deviceLabel: state.deviceLabel
+            });
+            if (!candidate) {
+                flashBmBtn('Add a search or filter first.');
+                return;
+            }
+            var defaultName = curQ || selectedText(locEl) || state.os || selectedText(grpEl) || selectedText(evEl) || selectedText(lvlEl) || state.deviceLabel || 'Saved search';
+            var name = window.prompt('Name for this saved search:', defaultName.slice(0, 40));
+            if (!name || !name.trim()) return;
+            var entry = normalizeExplorerBookmark({
+                name: name,
+                q: curQ,
+                locationId: state.locationId,
+                os: state.os,
+                groupId: state.groupId,
+                eventType: state.eventType,
+                level: state.level,
+                deviceId: state.deviceId,
+                deviceLabel: state.deviceLabel
+            });
+            if (!entry) return;
+            var cur = loadExplorerBookmarks();
+            cur.push(entry);
+            try {
+                localStorage.setItem(expBmKey, JSON.stringify(cur.slice(-12)));
+            } catch (e) {
+                flashBmBtn('Could not save');
+                return;
+            }
+            renderExplorerBookmarks();
+            setSavedOpen(true);
+        });
+    }
+
     if (csvLink) csvLink.addEventListener('click', function () { setExportOpen(false); });
     if (jsonLink) jsonLink.addEventListener('click', function () { setExportOpen(false); });
 
@@ -982,6 +1161,7 @@
     if (nextBtn) nextBtn.addEventListener('click', function () { state.page++; runSearch(); });
 
     updateTzUi();
+    renderExplorerBookmarks();
     runSearch();
 })();
 </script>
