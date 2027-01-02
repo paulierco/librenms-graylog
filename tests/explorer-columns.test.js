@@ -211,5 +211,71 @@ if (fnNorm && fnParse && fnCount && fnApply) {
   check(false, 'Column helper functions exist in Explorer');
 }
 
+// Menu uses role="group" (not role="menu") because it holds checkboxes/labels
+check(
+  explorerSrc.includes('id="gl-exp-cols-menu" class="gl-dt-dd-menu" style="display:none;" role="group" aria-label="Show columns"')
+    && !explorerSrc.includes('id="gl-exp-cols-btn" class="btn btn-default btn-xs" aria-haspopup="true"'),
+  'Columns popover uses role="group" with aria-label and no aria-haspopup="true"'
+);
+
+// Regression: runSearch() clears state.lastRows before fetch resolves so column toggles cannot resurrect stale rows
+const fnRunSearch = extractFn(explorerSrc, 'runSearch');
+if (fnRunSearch && fnNorm && fnCount) {
+  let rowsAtFetch = null;
+  const searchCtx = vm.createContext({
+    String,
+    URLSearchParams,
+    activeCtrl: null,
+    activeFacCtrl: null,
+    AbortController: undefined,
+    searchUrl: '/plugin/graylog/explorer/search',
+    errBox: { style: { display: '' } },
+    tbody: { innerHTML: '' },
+    state: { reqSeq: 0, openRowKeys: { 'id:old': true }, lastRows: [{ id: 'old' }], cols: { device: true, severity: true, event: true } },
+    renderChips: function () {},
+    syncUrl: function () {},
+    updateExports: function () {},
+    buildParams: function () { return new URLSearchParams('range=3600'); },
+    H: { parseJsonOrAuthError: function (r) { return r.json(); } },
+    fetch: function () {
+      rowsAtFetch = searchCtx.state.lastRows.slice();
+      return { then: function () { return this; }, catch: function () { return this; } };
+    },
+  });
+  vm.runInContext(fnNorm + '\n' + fnCount + '\n' + fnRunSearch, searchCtx);
+  searchCtx.runSearch();
+  check(
+    Array.isArray(rowsAtFetch) && rowsAtFetch.length === 0 && searchCtx.state.lastRows.length === 0,
+    'runSearch() clears state.lastRows before fetch resolves',
+    JSON.stringify({ rowsAtFetch, lastRows: searchCtx.state.lastRows })
+  );
+} else {
+  check(false, 'runSearch() extracted for stale-row regression test');
+}
+
+// Regression: timezone toggle does not call renderRows([]) when state.lastRows is empty (loading/error state)
+const tzHandlerMatch = explorerSrc.match(/if \(tzBtn\) tzBtn\.addEventListener\('click', function \(\) \{[\s\S]*?\n    \}\);/);
+if (tzHandlerMatch) {
+  let tzRenderCalls = 0;
+  const tzListeners = [];
+  const tzCtx = vm.createContext({
+    tzKey: 'librenms_graylog_tz_v1',
+    tzBtn: { addEventListener: function (t, fn) { if (t === 'click') tzListeners.push(fn); } },
+    state: { tzMode: 'local', lastRows: [], lastMeta: null, reqSeq: 1 },
+    localStorage: { setItem: function () {} },
+    updateTzUi: function () {},
+    renderChips: function () {},
+    renderWhichDevices: function () {},
+    renderRows: function () { tzRenderCalls++; },
+    loadFacets: function () {},
+    buildParams: function () { return new URLSearchParams(); },
+  });
+  vm.runInContext(tzHandlerMatch[0], tzCtx);
+  tzListeners.forEach(function (fn) { fn(); });
+  check(tzRenderCalls === 0, 'Timezone toggle skips renderRows() when state.lastRows is empty', 'calls=' + tzRenderCalls);
+} else {
+  check(false, 'tzBtn click handler extracted');
+}
+
 console.log('\nSUMMARY: ' + passed + ' passed, ' + failed + ' failed.');
 process.exit(failed > 0 ? 1 : 0);

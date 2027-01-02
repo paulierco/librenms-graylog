@@ -145,10 +145,10 @@
                     </div>
                 </div>
                 <div class="gl-dt-dd-wrap" id="gl-exp-cols-wrap">
-                    <button type="button" id="gl-exp-cols-btn" class="btn btn-default btn-xs" aria-haspopup="true" aria-expanded="false">
+                    <button type="button" id="gl-exp-cols-btn" class="btn btn-default btn-xs" aria-expanded="false">
                         <i class="fa fa-columns" aria-hidden="true"></i> Columns <span class="caret"></span>
                     </button>
-                    <div id="gl-exp-cols-menu" class="gl-dt-dd-menu" style="display:none;" role="menu">
+                    <div id="gl-exp-cols-menu" class="gl-dt-dd-menu" style="display:none;" role="group" aria-label="Show columns">
                         <div class="gl-dt-dd-head">Show columns</div>
                         <label class="gl-dt-dd-item" style="font-weight:400;margin:0;opacity:.65;cursor:default;">
                             <span><input type="checkbox" checked disabled style="margin:0 6px 0 0;vertical-align:middle;">Time</span>
@@ -923,6 +923,7 @@
         activeCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         var mySeq = ++state.reqSeq;
         state.openRowKeys = {};
+        state.lastRows = [];
 
         renderChips();
         syncUrl();
@@ -1062,7 +1063,7 @@
         updateTzUi();
         renderChips();
         renderWhichDevices((state.lastMeta && state.lastMeta.which_devices) || []);
-        renderRows(state.lastRows);
+        if (state.lastRows.length) renderRows(state.lastRows);
         if (state.lastMeta) loadFacets(state.reqSeq, buildParams());
     });
 
