@@ -189,6 +189,11 @@ jobs:
         env:
           TZ: Europe/Bucharest
         run: node tests/pr12-fixes.test.js
+      - name: Run query chip removal Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/query-chips.test.js
       - name: Run Task 5 cleanup-safety test against LibreNMS
         working-directory: plugin
         env:

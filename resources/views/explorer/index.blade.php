@@ -366,6 +366,16 @@
         runSearch();
     }
 
+    function removeQueryChip(term) {
+        var res = H.removeQueryPart(qEl ? qEl.value : state.q, state.q, state.baseQuery, state.extraTerms, term);
+        state.baseQuery = res.baseQuery;
+        state.extraTerms = res.extraTerms;
+        state.q = res.q;
+        if (qEl) qEl.value = res.q;
+        state.page = 1;
+        runSearch();
+    }
+
     function formatExplorerHeader(data) {
         var d = data || {};
         var rows = Array.isArray(d.rows) ? d.rows : [];
@@ -487,30 +497,22 @@
             var baseChip = H.formatTermChipLabel(state.baseQuery, eventCatalog);
             var bLabel = baseChip.isEvent ? baseChip.label : ('Search: ' + (state.baseQuery.length > 36 ? state.baseQuery.slice(0, 36) + '…' : state.baseQuery));
             add(bLabel, baseChip.isExc, 'Remove search text', function () {
-                state.baseQuery = '';
-                state.q = H.composeFlatQuery('', state.extraTerms);
-                if (qEl) qEl.value = state.q;
-                state.page = 1;
-                runSearch();
+                removeQueryChip(null);
             });
         }
-        (state.extraTerms || []).forEach(function (term, idx) {
+        (state.extraTerms || []).forEach(function (term) {
             var info = H.formatTermChipLabel(term, eventCatalog);
             add(info.label, info.isExc, (info.isExc ? 'Stop hiding ' : 'Remove ') + info.label, function () {
-                state.extraTerms.splice(idx, 1);
-                state.q = H.composeFlatQuery(state.baseQuery, state.extraTerms);
-                if (qEl) qEl.value = state.q;
-                state.page = 1;
-                runSearch();
+                removeQueryChip(term);
             });
         });
-        if (state.locationId) add(selectedText(locEl) || ('Location #' + state.locationId), false, 'Remove location filter', function () { state.locationId = ''; if (locEl) locEl.value = ''; state.page = 1; runSearch(); });
-        if (state.os) add(state.os, false, 'Remove system filter', function () { state.os = ''; if (osEl) osEl.value = ''; state.page = 1; runSearch(); });
-        if (state.groupId) add(selectedText(grpEl) || ('Group #' + state.groupId), false, 'Remove group filter', function () { state.groupId = ''; if (grpEl) grpEl.value = ''; state.page = 1; runSearch(); });
-        if (state.eventType) add((eventCatalog[state.eventType] && eventCatalog[state.eventType].label) || state.eventType, false, 'Remove event filter', function () { state.eventType = ''; if (evEl) evEl.value = ''; state.page = 1; runSearch(); });
-        if (state.level !== '') add(selectedText(lvlEl) || ('Level <= ' + state.level), false, 'Remove severity filter', function () { state.level = ''; if (lvlEl) lvlEl.value = ''; state.page = 1; runSearch(); });
-        if (state.deviceId) add('Device: ' + (state.deviceLabel || ('#' + state.deviceId)), false, 'Remove device filter', function () { state.deviceId = ''; state.deviceLabel = ''; state.page = 1; runSearch(); });
-        if (state.from && state.to) add(H.formatTsInMode(state.from, state.tzMode) + ' → ' + H.formatTsInMode(state.to, state.tzMode), false, 'Remove custom date range', function () { resetLastHour(); });
+        if (state.locationId) add(selectedText(locEl) || ('Location #' + state.locationId), false, 'Remove location filter', function () { syncUnsaved(); state.locationId = ''; if (locEl) locEl.value = ''; state.page = 1; runSearch(); });
+        if (state.os) add(state.os, false, 'Remove system filter', function () { syncUnsaved(); state.os = ''; if (osEl) osEl.value = ''; state.page = 1; runSearch(); });
+        if (state.groupId) add(selectedText(grpEl) || ('Group #' + state.groupId), false, 'Remove group filter', function () { syncUnsaved(); state.groupId = ''; if (grpEl) grpEl.value = ''; state.page = 1; runSearch(); });
+        if (state.eventType) add((eventCatalog[state.eventType] && eventCatalog[state.eventType].label) || state.eventType, false, 'Remove event filter', function () { syncUnsaved(); state.eventType = ''; if (evEl) evEl.value = ''; state.page = 1; runSearch(); });
+        if (state.level !== '') add(selectedText(lvlEl) || ('Level <= ' + state.level), false, 'Remove severity filter', function () { syncUnsaved(); state.level = ''; if (lvlEl) lvlEl.value = ''; state.page = 1; runSearch(); });
+        if (state.deviceId) add('Device: ' + (state.deviceLabel || ('#' + state.deviceId)), false, 'Remove device filter', function () { syncUnsaved(); state.deviceId = ''; state.deviceLabel = ''; state.page = 1; runSearch(); });
+        if (state.from && state.to) add(H.formatTsInMode(state.from, state.tzMode) + ' → ' + H.formatTsInMode(state.to, state.tzMode), false, 'Remove custom date range', function () { syncUnsaved(); resetLastHour(); });
         if (clearBtn) clearBtn.style.display = cnt > 0 ? '' : 'none';
         if (zoomOutBtn) zoomOutBtn.style.display = Boolean(state.prevWindow) ? '' : 'none';
     }

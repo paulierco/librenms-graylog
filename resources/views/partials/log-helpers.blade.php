@@ -322,6 +322,30 @@
         };
     }
 
+    // term === null removes the base search; otherwise removes that exact extra term.
+    function removeQueryPart(text, appliedQuery, baseQuery, extraTerms, term) {
+        var cur = String(text == null ? '' : text).trim();
+        var base = String(baseQuery == null ? '' : baseQuery);
+        var terms = (extraTerms || []).slice();
+        var edited = cur !== String(appliedQuery == null ? '' : appliedQuery).trim()
+            && cur !== composeFlatQuery(base, terms).trim();
+        var next = edited ? parseFlatQuery(cur) : { baseQuery: base, extraTerms: terms };
+        var removed = false;
+        if (term === null) {
+            removed = next.baseQuery === base;
+            if (removed) next.baseQuery = '';
+        } else {
+            var at = next.extraTerms.indexOf(term);
+            removed = at !== -1;
+            if (removed) next.extraTerms.splice(at, 1);
+        }
+        return {
+            baseQuery: next.baseQuery,
+            extraTerms: next.extraTerms,
+            q: (removed || next.extraTerms.length) ? composeFlatQuery(next.baseQuery, next.extraTerms) : cur
+        };
+    }
+
     function computeSeverityCounts(st) {
         var s = st || {};
         var err = Number(s.error || 0);
@@ -722,6 +746,7 @@
         formatTermChipLabel: formatTermChipLabel,
         composeFlatQuery: composeFlatQuery,
         parseFlatQuery: parseFlatQuery,
+        removeQueryPart: removeQueryPart,
         computeSeverityCounts: computeSeverityCounts,
         sevKey: sevKey,
         sevBadge: sevBadge,

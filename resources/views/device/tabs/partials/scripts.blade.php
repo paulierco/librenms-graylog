@@ -296,6 +296,22 @@
         loadLogs();
     }
 
+    function removeQueryChip(term) {
+        var res = H.removeQueryPart(
+            queryInput ? queryInput.value : state.q,
+            state.q,
+            queryInput._baseQuery != null ? queryInput._baseQuery : state.q,
+            state.extraTerms,
+            term
+        );
+        queryInput._baseQuery = res.baseQuery;
+        state.extraTerms = res.extraTerms;
+        state.q = res.q;
+        if (queryInput) queryInput.value = res.q;
+        state.page = 1;
+        loadLogs();
+    }
+
     function appendFieldFilter(field, value, exclude) {
         var escapedVal = String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
         var term = (exclude ? 'NOT ' : '') + field + ':"' + escapedVal + '"';
@@ -325,6 +341,7 @@
 
         if (state.level !== '') {
             addChip(sevLabel(state.level), false, 'Remove severity filter', function () {
+                syncUnsavedQuery();
                 state.level = '';
                 state.page = 1;
                 loadLogs();
@@ -334,6 +351,7 @@
             var pInfo = portById[String(state.portId)];
             var pLbl = pInfo ? ('Port ' + pInfo.name) : ('Port #' + state.portId);
             addChip(pLbl, false, 'Remove port filter', function () {
+                syncUnsavedQuery();
                 state.portId = '';
                 if (portSelect) portSelect.value = '';
                 state.page = 1;
@@ -348,6 +366,7 @@
                 });
             }
             addChip(stLbl, false, 'Remove stream filter', function () {
+                syncUnsavedQuery();
                 state.stream = '';
                 if (streamSelect) streamSelect.value = '';
                 state.page = 1;
@@ -365,23 +384,13 @@
             var baseChip = formatTermChipLabel(baseQ, eventCatalog);
             var baseLbl = baseChip.isEvent ? baseChip.label : ('Search: ' + (baseQ.length > 42 ? baseQ.slice(0, 42) + '…' : baseQ));
             addChip(baseLbl, baseChip.isExc, 'Remove search filter', function () {
-                var kept = state.extraTerms.slice();
-                state.extraTerms = kept;
-                queryInput._baseQuery = '';
-                state.q = composeFlatQuery('', kept);
-                queryInput.value = state.q;
-                state.page = 1;
-                loadLogs();
+                removeQueryChip(null);
             }, baseChip.title);
         }
-        (state.extraTerms || []).forEach(function (term, idx) {
+        (state.extraTerms || []).forEach(function (term) {
             var info = formatTermChipLabel(term, eventCatalog);
             addChip(info.label, info.isExc, (info.isExc ? 'Stop hiding ' : 'Remove ') + info.label, function () {
-                state.extraTerms.splice(idx, 1);
-                state.q = composeFlatQuery(queryInput._baseQuery || '', state.extraTerms);
-                queryInput.value = state.q;
-                state.page = 1;
-                loadLogs();
+                removeQueryChip(term);
             }, info.title);
         });
 
