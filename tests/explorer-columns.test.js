@@ -222,6 +222,7 @@ check(
 const fnRunSearch = extractFn(explorerSrc, 'runSearch');
 if (fnRunSearch && fnNorm && fnCount) {
   let rowsAtFetch = null;
+  let metaAtFetch = 'unset';
   const searchCtx = vm.createContext({
     String,
     URLSearchParams,
@@ -231,7 +232,7 @@ if (fnRunSearch && fnNorm && fnCount) {
     searchUrl: '/plugin/graylog/explorer/search',
     errBox: { style: { display: '' } },
     tbody: { innerHTML: '' },
-    state: { reqSeq: 0, openRowKeys: { 'id:old': true }, lastRows: [{ id: 'old' }], cols: { device: true, severity: true, event: true } },
+    state: { reqSeq: 0, openRowKeys: { 'id:old': true }, lastRows: [{ id: 'old' }], lastMeta: { total: 42 }, cols: { device: true, severity: true, event: true } },
     renderChips: function () {},
     syncUrl: function () {},
     updateExports: function () {},
@@ -239,6 +240,7 @@ if (fnRunSearch && fnNorm && fnCount) {
     H: { parseJsonOrAuthError: function (r) { return r.json(); } },
     fetch: function () {
       rowsAtFetch = searchCtx.state.lastRows.slice();
+      metaAtFetch = searchCtx.state.lastMeta;
       return { then: function () { return this; }, catch: function () { return this; } };
     },
   });
@@ -249,6 +251,11 @@ if (fnRunSearch && fnNorm && fnCount) {
     'runSearch() clears state.lastRows before fetch resolves',
     JSON.stringify({ rowsAtFetch, lastRows: searchCtx.state.lastRows })
   );
+  check(
+    metaAtFetch === null && searchCtx.state.lastMeta === null,
+    'runSearch() clears state.lastMeta before fetch resolves',
+    JSON.stringify({ metaAtFetch, lastMeta: searchCtx.state.lastMeta })
+  );
 } else {
   check(false, 'runSearch() extracted for stale-row regression test');
 }
@@ -257,6 +264,8 @@ if (fnRunSearch && fnNorm && fnCount) {
 const tzHandlerMatch = explorerSrc.match(/if \(tzBtn\) tzBtn\.addEventListener\('click', function \(\) \{[\s\S]*?\n    \}\);/);
 if (tzHandlerMatch) {
   let tzRenderCalls = 0;
+  let tzDevicesCalls = 0;
+  let tzFacetsCalls = 0;
   const tzListeners = [];
   const tzCtx = vm.createContext({
     tzKey: 'librenms_graylog_tz_v1',
@@ -265,14 +274,19 @@ if (tzHandlerMatch) {
     localStorage: { setItem: function () {} },
     updateTzUi: function () {},
     renderChips: function () {},
-    renderWhichDevices: function () {},
+    renderWhichDevices: function () { tzDevicesCalls++; },
     renderRows: function () { tzRenderCalls++; },
-    loadFacets: function () {},
+    loadFacets: function () { tzFacetsCalls++; },
     buildParams: function () { return new URLSearchParams(); },
   });
   vm.runInContext(tzHandlerMatch[0], tzCtx);
   tzListeners.forEach(function (fn) { fn(); });
   check(tzRenderCalls === 0, 'Timezone toggle skips renderRows() when state.lastRows is empty', 'calls=' + tzRenderCalls);
+  check(
+    tzDevicesCalls === 0 && tzFacetsCalls === 0,
+    'Timezone toggle skips renderWhichDevices() and loadFacets() when state.lastMeta is null',
+    JSON.stringify({ tzDevicesCalls, tzFacetsCalls })
+  );
 } else {
   check(false, 'tzBtn click handler extracted');
 }

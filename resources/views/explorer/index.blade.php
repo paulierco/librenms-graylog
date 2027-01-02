@@ -924,6 +924,7 @@
         var mySeq = ++state.reqSeq;
         state.openRowKeys = {};
         state.lastRows = [];
+        state.lastMeta = null;
 
         renderChips();
         syncUrl();
@@ -1062,7 +1063,7 @@
         try { localStorage.setItem(tzKey, state.tzMode); } catch (e) {}
         updateTzUi();
         renderChips();
-        renderWhichDevices((state.lastMeta && state.lastMeta.which_devices) || []);
+        if (state.lastMeta) renderWhichDevices(state.lastMeta.which_devices || []);
         if (state.lastRows.length) renderRows(state.lastRows);
         if (state.lastMeta) loadFacets(state.reqSeq, buildParams());
     });
