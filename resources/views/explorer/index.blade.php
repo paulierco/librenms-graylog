@@ -63,9 +63,10 @@
     @else
         {{-- 1. All filters in one row --}}
         <form id="gl-exp-form" class="gl-dt-search-row" style="margin-bottom:8px;">
-            <input type="text" id="gl-exp-q" class="form-control input-sm" style="flex:1 1 200px;min-width:140px;"
+            <input type="text" id="gl-exp-q" list="gl-exp-q-suggest" class="form-control input-sm" style="flex:1 1 200px;min-width:140px;"
                    aria-label="Search logs" value="{{ $initialQuery ?? '' }}"
                    placeholder="Search logs, for example: ospf">
+            <datalist id="gl-exp-q-suggest"></datalist>
 
             <select id="gl-exp-loc" class="form-control input-sm" style="width:auto;max-width:155px;" aria-label="Location">
                 <option value="">All locations</option>
@@ -133,7 +134,42 @@
             <span class="text-muted">Filters:</span>
             <span id="gl-exp-chips" style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;"></span>
             <button type="button" id="gl-exp-clear" class="gl-dt-link-btn" style="display:none;">Clear all</button>
+            <button type="button" id="gl-exp-bookmark-btn" class="gl-dt-link-btn">Save this search</button>
             <div class="gl-dt-tools-right">
+                <div class="gl-dt-dd-wrap" id="gl-exp-saved-wrap">
+                    <button type="button" id="gl-exp-saved-btn" class="btn btn-default btn-xs" aria-haspopup="true" aria-expanded="false">
+                        <i class="fa fa-bookmark-o" aria-hidden="true"></i> Saved searches <span class="caret"></span>
+                    </button>
+                    <div id="gl-exp-saved-menu" class="gl-dt-dd-menu" style="display:none;" role="menu">
+                        <div class="gl-dt-dd-head">Saved in this browser</div>
+                        <div id="gl-exp-bookmarks-list"><div class="gl-facet-na">No saved searches yet.</div></div>
+                    </div>
+                </div>
+                <div class="gl-dt-dd-wrap" id="gl-exp-cols-wrap">
+                    <button type="button" id="gl-exp-cols-btn" class="btn btn-default btn-xs" aria-expanded="false">
+                        <i class="fa fa-columns" aria-hidden="true"></i> Columns <span class="caret"></span>
+                    </button>
+                    <div id="gl-exp-cols-menu" class="gl-dt-dd-menu" style="display:none;" role="group" aria-label="Show columns">
+                        <div class="gl-dt-dd-head">Show columns</div>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;opacity:.65;cursor:default;">
+                            <span><input type="checkbox" checked disabled style="margin:0 6px 0 0;vertical-align:middle;">Time</span>
+                        </label>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;">
+                            <span><input type="checkbox" data-col-toggle="device" checked style="margin:0 6px 0 0;vertical-align:middle;">Device</span>
+                        </label>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;">
+                            <span><input type="checkbox" data-col-toggle="severity" checked style="margin:0 6px 0 0;vertical-align:middle;">Severity</span>
+                        </label>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;">
+                            <span><input type="checkbox" data-col-toggle="event" checked style="margin:0 6px 0 0;vertical-align:middle;">Event</span>
+                        </label>
+                        <label class="gl-dt-dd-item" style="font-weight:400;margin:0;opacity:.65;cursor:default;">
+                            <span><input type="checkbox" checked disabled style="margin:0 6px 0 0;vertical-align:middle;">Message</span>
+                        </label>
+                        <div class="gl-dt-dd-sep"></div>
+                        <button type="button" id="gl-exp-cols-reset" class="gl-dt-dd-item">Reset to default</button>
+                    </div>
+                </div>
                 <button type="button" id="gl-exp-share" class="btn btn-default btn-xs">Share link</button>
                 @if (! empty($canExport))
                     <div class="gl-dt-dd-wrap" id="gl-exp-export-wrap">
@@ -198,11 +234,11 @@
                         <table class="table table-condensed table-hover gl-dt-msg-table" role="table" style="margin-bottom:0;">
                             <thead role="rowgroup">
                                 <tr role="row">
-                                    <th role="columnheader" style="width:135px;" id="gl-exp-ts-head">Time</th>
-                                    <th role="columnheader" style="width:155px;">Device</th>
-                                    <th role="columnheader" style="width:88px;">Severity</th>
-                                    <th role="columnheader" style="width:140px;">Event</th>
-                                    <th role="columnheader">Message <span class="gl-hint">(click or press Enter for actions and fields)</span></th>
+                                    <th role="columnheader" data-col="time" style="width:135px;" id="gl-exp-ts-head">Time</th>
+                                    <th role="columnheader" data-col="device" style="width:155px;">Device</th>
+                                    <th role="columnheader" data-col="severity" style="width:88px;">Severity</th>
+                                    <th role="columnheader" data-col="event" style="width:140px;">Event</th>
+                                    <th role="columnheader" data-col="message">Message <span class="gl-hint">(click or press Enter for actions and fields)</span></th>
                                 </tr>
                             </thead>
                             <tbody id="gl-exp-tbody" role="rowgroup">
@@ -255,6 +291,36 @@
         if (rawTz === 'utc' || rawTz === 'local') savedTz = rawTz;
     } catch (e) {}
 
+    var colsKey = 'librenms_graylog_explorer_columns_v1';
+
+    function normalizeExplorerColumns(raw) {
+        var d = { device: true, severity: true, event: true };
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return d;
+        return {
+            device: raw.device !== false,
+            severity: raw.severity !== false,
+            event: raw.event !== false
+        };
+    }
+
+    function parseExplorerColumns(json) {
+        try {
+            return normalizeExplorerColumns(JSON.parse(String(json || '{}')));
+        } catch (e) {
+            return { device: true, severity: true, event: true };
+        }
+    }
+
+    function visibleExplorerColCount(cols) {
+        var c = normalizeExplorerColumns(cols);
+        return 2 + (c.device ? 1 : 0) + (c.severity ? 1 : 0) + (c.event ? 1 : 0);
+    }
+
+    var savedCols = { device: true, severity: true, event: true };
+    try {
+        savedCols = parseExplorerColumns(localStorage.getItem(colsKey) || '{}');
+    } catch (e) {}
+
     var state = {
         q: root.getAttribute('data-initial-q') || '',
         baseQuery: initParsed.baseQuery,
@@ -275,6 +341,7 @@
         page: 1,
         tzMode: savedTz,
         tzName: H.detectTimeZoneName(),
+        cols: savedCols,
         openRowKeys: {},
         portsByDevice: {},
         lastRows: [],
@@ -318,6 +385,37 @@
     var narrowBadge = document.getElementById('gl-exp-narrow-badge');
 
     var setExportOpen = H.wireDropdown('gl-exp-export-wrap', 'gl-exp-export-btn', 'gl-exp-export-menu');
+    var setSavedOpen = H.wireDropdown('gl-exp-saved-wrap', 'gl-exp-saved-btn', 'gl-exp-saved-menu');
+    H.wireDropdown('gl-exp-cols-wrap', 'gl-exp-cols-btn', 'gl-exp-cols-menu');
+    var setSuggestRows = H.wireQuerySuggest('gl-exp-q', 'gl-exp-q-suggest');
+
+    var colResetBtn = document.getElementById('gl-exp-cols-reset');
+
+    function applyExplorerColumns(reRenderRows) {
+        var c = normalizeExplorerColumns(state.cols);
+        state.cols = c;
+        ['device', 'severity', 'event'].forEach(function (key) {
+            var th = root.querySelector('th[data-col="' + key + '"]');
+            if (th) {
+                th.style.display = c[key] ? '' : 'none';
+                th.hidden = !c[key];
+            }
+            var cb = root.querySelector('input[data-col-toggle="' + key + '"]');
+            if (cb) cb.checked = c[key];
+        });
+        if (reRenderRows) {
+            if (state.lastRows && state.lastRows.length) {
+                renderRows(state.lastRows);
+            } else if (tbody) {
+                var single = tbody.querySelector('td[colspan]');
+                if (single) single.setAttribute('colspan', String(visibleExplorerColCount(c)));
+            }
+        }
+    }
+
+    function saveExplorerColumns() {
+        try { localStorage.setItem(colsKey, JSON.stringify(normalizeExplorerColumns(state.cols))); } catch (e) {}
+    }
 
     function selectedText(sel) {
         if (!sel || !sel.value) return '';
@@ -362,6 +460,16 @@
         }
         state.q = H.composeFlatQuery(state.baseQuery, state.extraTerms);
         if (qEl) qEl.value = state.q;
+        state.page = 1;
+        runSearch();
+    }
+
+    function removeQueryChip(term) {
+        var res = H.removeQueryPart(qEl ? qEl.value : state.q, state.q, state.baseQuery, state.extraTerms, term);
+        state.baseQuery = res.baseQuery;
+        state.extraTerms = res.extraTerms;
+        state.q = res.q;
+        if (qEl) qEl.value = res.q;
         state.page = 1;
         runSearch();
     }
@@ -487,30 +595,22 @@
             var baseChip = H.formatTermChipLabel(state.baseQuery, eventCatalog);
             var bLabel = baseChip.isEvent ? baseChip.label : ('Search: ' + (state.baseQuery.length > 36 ? state.baseQuery.slice(0, 36) + '…' : state.baseQuery));
             add(bLabel, baseChip.isExc, 'Remove search text', function () {
-                state.baseQuery = '';
-                state.q = H.composeFlatQuery('', state.extraTerms);
-                if (qEl) qEl.value = state.q;
-                state.page = 1;
-                runSearch();
+                removeQueryChip(null);
             });
         }
-        (state.extraTerms || []).forEach(function (term, idx) {
+        (state.extraTerms || []).forEach(function (term) {
             var info = H.formatTermChipLabel(term, eventCatalog);
             add(info.label, info.isExc, (info.isExc ? 'Stop hiding ' : 'Remove ') + info.label, function () {
-                state.extraTerms.splice(idx, 1);
-                state.q = H.composeFlatQuery(state.baseQuery, state.extraTerms);
-                if (qEl) qEl.value = state.q;
-                state.page = 1;
-                runSearch();
+                removeQueryChip(term);
             });
         });
-        if (state.locationId) add(selectedText(locEl) || ('Location #' + state.locationId), false, 'Remove location filter', function () { state.locationId = ''; if (locEl) locEl.value = ''; state.page = 1; runSearch(); });
-        if (state.os) add(state.os, false, 'Remove system filter', function () { state.os = ''; if (osEl) osEl.value = ''; state.page = 1; runSearch(); });
-        if (state.groupId) add(selectedText(grpEl) || ('Group #' + state.groupId), false, 'Remove group filter', function () { state.groupId = ''; if (grpEl) grpEl.value = ''; state.page = 1; runSearch(); });
-        if (state.eventType) add((eventCatalog[state.eventType] && eventCatalog[state.eventType].label) || state.eventType, false, 'Remove event filter', function () { state.eventType = ''; if (evEl) evEl.value = ''; state.page = 1; runSearch(); });
-        if (state.level !== '') add(selectedText(lvlEl) || ('Level <= ' + state.level), false, 'Remove severity filter', function () { state.level = ''; if (lvlEl) lvlEl.value = ''; state.page = 1; runSearch(); });
-        if (state.deviceId) add('Device: ' + (state.deviceLabel || ('#' + state.deviceId)), false, 'Remove device filter', function () { state.deviceId = ''; state.deviceLabel = ''; state.page = 1; runSearch(); });
-        if (state.from && state.to) add(H.formatTsInMode(state.from, state.tzMode) + ' → ' + H.formatTsInMode(state.to, state.tzMode), false, 'Remove custom date range', function () { resetLastHour(); });
+        if (state.locationId) add(selectedText(locEl) || ('Location #' + state.locationId), false, 'Remove location filter', function () { syncUnsaved(); state.locationId = ''; if (locEl) locEl.value = ''; state.page = 1; runSearch(); });
+        if (state.os) add(state.os, false, 'Remove system filter', function () { syncUnsaved(); state.os = ''; if (osEl) osEl.value = ''; state.page = 1; runSearch(); });
+        if (state.groupId) add(selectedText(grpEl) || ('Group #' + state.groupId), false, 'Remove group filter', function () { syncUnsaved(); state.groupId = ''; if (grpEl) grpEl.value = ''; state.page = 1; runSearch(); });
+        if (state.eventType) add((eventCatalog[state.eventType] && eventCatalog[state.eventType].label) || state.eventType, false, 'Remove event filter', function () { syncUnsaved(); state.eventType = ''; if (evEl) evEl.value = ''; state.page = 1; runSearch(); });
+        if (state.level !== '') add(selectedText(lvlEl) || ('Level <= ' + state.level), false, 'Remove severity filter', function () { syncUnsaved(); state.level = ''; if (lvlEl) lvlEl.value = ''; state.page = 1; runSearch(); });
+        if (state.deviceId) add('Device: ' + (state.deviceLabel || ('#' + state.deviceId)), false, 'Remove device filter', function () { syncUnsaved(); state.deviceId = ''; state.deviceLabel = ''; state.page = 1; runSearch(); });
+        if (state.from && state.to) add(H.formatTsInMode(state.from, state.tzMode) + ' → ' + H.formatTsInMode(state.to, state.tzMode), false, 'Remove custom date range', function () { syncUnsaved(); resetLastHour(); });
         if (clearBtn) clearBtn.style.display = cnt > 0 ? '' : 'none';
         if (zoomOutBtn) zoomOutBtn.style.display = Boolean(state.prevWindow) ? '' : 'none';
     }
@@ -643,8 +743,10 @@
 
     function renderRows(rows) {
         if (!tbody) return;
+        var cols = normalizeExplorerColumns(state.cols);
+        var colSpanCount = visibleExplorerColCount(cols);
         if (!rows || !rows.length) {
-            tbody.innerHTML = '<tr role="row"><td colspan="5" role="cell" style="padding:14px;"><div class="gl-empty">' +
+            tbody.innerHTML = '<tr role="row"><td colspan="' + colSpanCount + '" role="cell" style="padding:14px;"><div class="gl-empty">' +
                 '<div class="gl-empty-icon"><i class="fa fa-inbox" aria-hidden="true"></i></div>' +
                 '<div><div class="gl-empty-title">No logs found</div>' +
                 '<div class="gl-empty-body">Try a longer time range, or clear some filters.</div></div></div></td></tr>';
@@ -682,18 +784,26 @@
                 evParts.push('<div class="text-muted" style="font-size:11px;">' + H.esc(row.interface) + '</div>');
             }
 
-            tr.innerHTML =
-                '<td role="cell" style="white-space:nowrap;font-size:11px;" title="' + H.esc(row.timestamp || '') + '">' + H.esc(H.formatTsInMode(row.timestamp, state.tzMode)) + '</td>' +
-                '<td role="cell">' + devHtml + '</td>' +
-                '<td role="cell">' + H.sevBadge(row.level, row.level_name) + '</td>' +
-                '<td role="cell">' + (evParts.length ? evParts.join('') : '<span class="text-muted">—</span>') + '</td>' +
-                '<td role="cell" class="gl-dt-msg-wrap">' + H.highlightMsg(row.message, state.q) + '</td>';
+            var cellsHtml = [
+                '<td role="cell" data-col="time" style="white-space:nowrap;font-size:11px;" title="' + H.esc(row.timestamp || '') + '">' + H.esc(H.formatTsInMode(row.timestamp, state.tzMode)) + '</td>'
+            ];
+            if (cols.device) {
+                cellsHtml.push('<td role="cell" data-col="device">' + devHtml + '</td>');
+            }
+            if (cols.severity) {
+                cellsHtml.push('<td role="cell" data-col="severity">' + H.sevBadge(row.level, row.level_name) + '</td>');
+            }
+            if (cols.event) {
+                cellsHtml.push('<td role="cell" data-col="event">' + (evParts.length ? evParts.join('') : '<span class="text-muted">—</span>') + '</td>');
+            }
+            cellsHtml.push('<td role="cell" data-col="message" class="gl-dt-msg-wrap">' + H.highlightMsg(row.message, state.q) + '</td>');
+            tr.innerHTML = cellsHtml.join('');
 
             var detailTr = document.createElement('tr');
             detailTr.className = 'gl-fields-row';
             detailTr.setAttribute('role', 'row');
             var td = document.createElement('td');
-            td.colSpan = 5;
+            td.colSpan = colSpanCount;
             td.setAttribute('role', 'cell');
 
             td.appendChild(H.buildRowActions(row, {
@@ -815,12 +925,14 @@
         activeCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         var mySeq = ++state.reqSeq;
         state.openRowKeys = {};
+        state.lastRows = [];
+        state.lastMeta = null;
 
         renderChips();
         syncUrl();
         updateExports();
         if (errBox) errBox.style.display = 'none';
-        if (tbody) tbody.innerHTML = '<tr role="row"><td colspan="5" role="cell" class="text-center text-muted" style="padding:18px;">Searching logs&hellip;</td></tr>';
+        if (tbody) tbody.innerHTML = '<tr role="row"><td colspan="' + visibleExplorerColCount(state.cols) + '" role="cell" class="text-center text-muted" style="padding:18px;">Searching logs&hellip;</td></tr>';
 
         var params = buildParams();
         var mp = new URLSearchParams(params.toString());
@@ -845,6 +957,7 @@
                 }
                 state.lastMeta = data;
                 state.lastRows = data.rows || [];
+                setSuggestRows(state.lastRows);
                 state.portsByDevice = data.ports_by_device || {};
                 if (state.deviceId && !state.deviceLabel && Array.isArray(data.which_devices)) {
                     for (var i = 0; i < data.which_devices.length; i++) {
@@ -953,8 +1066,8 @@
         try { localStorage.setItem(tzKey, state.tzMode); } catch (e) {}
         updateTzUi();
         renderChips();
-        renderWhichDevices((state.lastMeta && state.lastMeta.which_devices) || []);
-        renderRows(state.lastRows);
+        if (state.lastMeta) renderWhichDevices(state.lastMeta.which_devices || []);
+        if (state.lastRows.length) renderRows(state.lastRows);
         if (state.lastMeta) loadFacets(state.reqSeq, buildParams());
     });
 
@@ -966,6 +1079,175 @@
             setTimeout(function () { shareBtn.textContent = 'Share link'; }, 1500);
         });
     });
+
+    // Saved searches in this browser (distinct key from Device tab)
+    var expBmKey = 'librenms_graylog_explorer_bookmarks_v1';
+    var expBmListEl = document.getElementById('gl-exp-bookmarks-list');
+    var expBmBtn = document.getElementById('gl-exp-bookmark-btn');
+
+    function normalizeExplorerBookmark(raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        var name = String(raw.name == null ? '' : raw.name).trim().slice(0, 40);
+        if (!name) return null;
+        var cleanId = function (v) {
+            var s = String(v == null ? '' : v).trim();
+            return /^[1-9]\d*$/.test(s) ? s : '';
+        };
+        var cleanLevel = function (v) {
+            var s = String(v == null ? '' : v).trim();
+            return /^[0-7]$/.test(s) ? s : '';
+        };
+        var q = String(raw.q == null ? '' : raw.q).trim();
+        var locationId = cleanId(raw.locationId);
+        var os = String(raw.os == null ? '' : raw.os).trim();
+        var groupId = cleanId(raw.groupId);
+        var eventType = String(raw.eventType == null ? '' : raw.eventType).trim();
+        var level = cleanLevel(raw.level);
+        var deviceId = cleanId(raw.deviceId);
+        var deviceLabel = String(raw.deviceLabel == null ? '' : raw.deviceLabel).trim();
+        var hasFilter = q !== '' || locationId !== '' || os !== '' || groupId !== ''
+            || eventType !== '' || level !== '' || deviceId !== '';
+        if (!hasFilter) return null;
+        return {
+            name: name,
+            q: q,
+            locationId: locationId,
+            os: os,
+            groupId: groupId,
+            eventType: eventType,
+            level: level,
+            deviceId: deviceId,
+            deviceLabel: deviceLabel
+        };
+    }
+
+    function parseExplorerBookmarks(json) {
+        var parsed;
+        try { parsed = JSON.parse(String(json || '[]')); } catch (e) { return []; }
+        if (!Array.isArray(parsed)) return [];
+        var clean = [];
+        for (var i = 0; i < parsed.length; i++) {
+            var item = normalizeExplorerBookmark(parsed[i]);
+            if (item) clean.push(item);
+        }
+        return clean.slice(-12);
+    }
+
+    function loadExplorerBookmarks() {
+        try { return parseExplorerBookmarks(localStorage.getItem(expBmKey) || '[]'); } catch (e) { return []; }
+    }
+
+    function flashBmBtn(msg) {
+        if (!expBmBtn) return;
+        expBmBtn.textContent = msg;
+        setTimeout(function () { expBmBtn.textContent = 'Save this search'; }, 2000);
+    }
+
+    function renderExplorerBookmarks() {
+        if (!expBmListEl) return;
+        var list = loadExplorerBookmarks();
+        expBmListEl.innerHTML = '';
+        if (!list.length) {
+            var empty = document.createElement('div');
+            empty.className = 'gl-facet-na';
+            empty.textContent = 'No saved searches yet.';
+            expBmListEl.appendChild(empty);
+            return;
+        }
+        list.forEach(function (bm, idx) {
+            var row = document.createElement('div');
+            row.className = 'gl-facet-row';
+            var go = document.createElement('button');
+            go.type = 'button';
+            go.className = 'gl-dt-dd-item';
+            go.textContent = bm.name;
+            go.addEventListener('click', function () {
+                var parsedQ = H.parseFlatQuery(bm.q || '');
+                state.q = bm.q || '';
+                state.baseQuery = parsedQ.baseQuery;
+                state.extraTerms = parsedQ.extraTerms;
+                if (qEl) qEl.value = state.q;
+                state.locationId = bm.locationId || '';
+                state.os = bm.os || '';
+                state.groupId = bm.groupId || '';
+                state.eventType = bm.eventType || '';
+                state.level = bm.level || '';
+                state.deviceId = bm.deviceId || '';
+                state.deviceLabel = bm.deviceId ? (bm.deviceLabel || ('#' + bm.deviceId)) : '';
+                if (locEl) locEl.value = state.locationId;
+                if (osEl) osEl.value = state.os;
+                if (grpEl) grpEl.value = state.groupId;
+                if (evEl) evEl.value = state.eventType;
+                if (lvlEl) lvlEl.value = state.level;
+                state.page = 1;
+                setSavedOpen(false);
+                runSearch();
+            });
+            var del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'gl-facet-x';
+            del.setAttribute('aria-label', 'Delete ' + bm.name);
+            del.textContent = '×';
+            del.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                var cur = loadExplorerBookmarks();
+                cur.splice(idx, 1);
+                try { localStorage.setItem(expBmKey, JSON.stringify(cur)); } catch (e) {}
+                renderExplorerBookmarks();
+            });
+            row.appendChild(go);
+            row.appendChild(del);
+            expBmListEl.appendChild(row);
+        });
+    }
+
+    if (expBmBtn) {
+        expBmBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            var curQ = qEl ? String(qEl.value || '').trim() : String(state.q || '').trim();
+            var candidate = normalizeExplorerBookmark({
+                name: 'tmp',
+                q: curQ,
+                locationId: state.locationId,
+                os: state.os,
+                groupId: state.groupId,
+                eventType: state.eventType,
+                level: state.level,
+                deviceId: state.deviceId,
+                deviceLabel: state.deviceLabel
+            });
+            if (!candidate) {
+                flashBmBtn('Add a search or filter first.');
+                return;
+            }
+            var defaultName = curQ || selectedText(locEl) || state.os || selectedText(grpEl) || selectedText(evEl) || selectedText(lvlEl) || state.deviceLabel || 'Saved search';
+            var name = window.prompt('Name for this saved search:', defaultName.slice(0, 40));
+            if (!name || !name.trim()) return;
+            var entry = normalizeExplorerBookmark({
+                name: name,
+                q: curQ,
+                locationId: state.locationId,
+                os: state.os,
+                groupId: state.groupId,
+                eventType: state.eventType,
+                level: state.level,
+                deviceId: state.deviceId,
+                deviceLabel: state.deviceLabel
+            });
+            if (!entry) return;
+            var cur = loadExplorerBookmarks();
+            cur.push(entry);
+            try {
+                localStorage.setItem(expBmKey, JSON.stringify(cur.slice(-12)));
+            } catch (e) {
+                flashBmBtn('Could not save');
+                return;
+            }
+            renderExplorerBookmarks();
+            setSavedOpen(true);
+        });
+    }
+
     if (csvLink) csvLink.addEventListener('click', function () { setExportOpen(false); });
     if (jsonLink) jsonLink.addEventListener('click', function () { setExportOpen(false); });
 
@@ -979,7 +1261,27 @@
     if (prevBtn) prevBtn.addEventListener('click', function () { if (state.page > 1) { state.page--; runSearch(); } });
     if (nextBtn) nextBtn.addEventListener('click', function () { state.page++; runSearch(); });
 
+    Array.prototype.forEach.call(root.querySelectorAll('input[data-col-toggle]'), function (cb) {
+        cb.addEventListener('change', function () {
+            var key = cb.getAttribute('data-col-toggle');
+            if (key === 'device' || key === 'severity' || key === 'event') {
+                state.cols[key] = Boolean(cb.checked);
+                saveExplorerColumns();
+                applyExplorerColumns(true);
+            }
+        });
+    });
+    if (colResetBtn) {
+        colResetBtn.addEventListener('click', function () {
+            state.cols = { device: true, severity: true, event: true };
+            saveExplorerColumns();
+            applyExplorerColumns(true);
+        });
+    }
+
     updateTzUi();
+    applyExplorerColumns(false);
+    renderExplorerBookmarks();
     runSearch();
 })();
 </script>

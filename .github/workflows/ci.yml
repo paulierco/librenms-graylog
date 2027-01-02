@@ -189,6 +189,26 @@ jobs:
         env:
           TZ: Europe/Bucharest
         run: node tests/pr12-fixes.test.js
+      - name: Run query chip removal Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/query-chips.test.js
+      - name: Run Explorer saved searches Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/explorer-bookmarks.test.js
+      - name: Run Explorer column visibility Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/explorer-columns.test.js
+      - name: Run field autocomplete Node tests
+        working-directory: plugin
+        env:
+          TZ: Europe/Bucharest
+        run: node tests/field-autocomplete.test.js
       - name: Run Task 5 cleanup-safety test against LibreNMS
         working-directory: plugin
         env:

@@ -225,70 +225,125 @@
     }
 
     function composeFlatQuery(baseQuery, extraTerms) {
-        var parts = [];
-        var base = String(baseQuery == null ? '' : baseQuery).trim();
-        if (base !== '') parts.push('(' + base + ')');
-        var seen = {};
-        (extraTerms || []).forEach(function (t) {
-            var clean = String(t == null ? '' : t).trim();
-            if (clean !== '' && !seen[clean]) {
-                seen[clean] = true;
-                parts.push(clean);
+        function clean(v) {
+            var t = String(v == null ? '' : v).trim();
+            // trim() also eats the space of a trailing "\ ", which would escape our bracket.
+            return /(^|[^\\])(\\\\)*\\$/.test(t) ? t + ' ' : t;
+        }
+        function isOneGroup(s) {
+            if (s.charAt(0) !== '(' || s.charAt(s.length - 1) !== ')') return false;
+            var depth = 0;
+            var inQuote = false;
+            for (var i = 0; i < s.length; i++) {
+                var ch = s.charAt(i);
+                if (ch === '\\') { i++; continue; }
+                if (ch === '"') { inQuote = !inQuote; continue; }
+                if (inQuote) continue;
+                if (/[\/\[\]{}]/.test(ch)) return false;
+                if (ch === '(') depth++;
+                if (ch === ')') {
+                    depth--;
+                    if (depth === 0) return i === s.length - 1;
+                }
             }
+            return false;
+        }
+        var base = clean(baseQuery);
+        var terms = [];
+        (extraTerms || []).forEach(function (t) {
+            var c = clean(t);
+            if (c !== '' && terms.indexOf(c) === -1) terms.push(c);
         });
-        return parts.join(' AND ');
+        return (base !== '' ? [isOneGroup(base) ? base : '(' + base + ')'] : []).concat(terms).join(' AND ');
     }
 
     function parseFlatQuery(rawQuery) {
         var raw = String(rawQuery == null ? '' : rawQuery).trim();
         if (!raw) return { baseQuery: '', extraTerms: [] };
-        // Split top-level " AND " segments respecting quotes and parens
-        var parts = [];
+        // Only split "a AND NOT b AND (c)" chains. Anything else stays one base query,
+        // so composeFlatQuery() wraps it whole and its meaning cannot change.
+        var whole = { baseQuery: raw, extraTerms: [] };
+        var words = [];
         var cur = '';
         var depth = 0;
         var inQuote = false;
         for (var i = 0; i < raw.length; i++) {
-            var ch = raw[i];
-            if (ch === '\\' && inQuote && i + 1 < raw.length) {
-                cur += ch + raw[i + 1];
-                i++;
-                continue;
-            }
-            if (ch === '"') { inQuote = !inQuote; cur += ch; continue; }
-            if (!inQuote) {
-                if (ch === '(') depth++;
-                else if (ch === ')') depth = Math.max(0, depth - 1);
-                if (depth === 0 && raw.slice(i, i + 5).toUpperCase() === ' AND ') {
-                    if (cur.trim() !== '') parts.push(cur.trim());
+            var ch = raw.charAt(i);
+            var next = raw.charAt(i + 1);
+            if (ch === '\\') { cur += ch + next; i++; continue; }
+            if (!inQuote && depth === 0) {
+                if (/\s/.test(ch)) {
+                    if (cur !== '') words.push(cur);
                     cur = '';
-                    i += 4;
                     continue;
                 }
+                if (/[\/\[\]{}&|!]/.test(ch)) return whole;
+                if ((ch === '"' || ch === '(') && cur !== '' && cur.charAt(cur.length - 1) !== ':') return whole;
             }
             cur += ch;
-        }
-        if (cur.trim() !== '') parts.push(cur.trim());
-        if (parts.length <= 1) return { baseQuery: raw, extraTerms: [] };
-
-        var first = parts[0];
-        var baseQuery = first;
-        var startIdx = 1;
-        if (first.length >= 2 && first.charAt(0) === '(' && first.charAt(first.length - 1) === ')') {
-            baseQuery = first.slice(1, -1).trim();
-        } else if (/^NOT\s+/i.test(first)) {
-            baseQuery = '';
-            startIdx = 0;
-        }
-        var extraTerms = [];
-        var seen = {};
-        for (var j = startIdx; j < parts.length; j++) {
-            var t = parts[j].trim();
-            if (t !== '' && !seen[t]) {
-                seen[t] = true;
-                extraTerms.push(t);
+            var closed = false;
+            if (ch === '"') {
+                inQuote = !inQuote;
+                closed = !inQuote;
+            } else if (!inQuote && ch === '(') {
+                depth++;
+            } else if (!inQuote && ch === ')') {
+                depth--;
+                if (depth < 0) return whole;
+                closed = true;
             }
+            if (closed && depth === 0 && next !== '' && !/\s/.test(next)) return whole;
         }
-        return { baseQuery: baseQuery, extraTerms: extraTerms };
+        if (inQuote || depth !== 0) return whole;
+        if (cur !== '') words.push(cur);
+
+        var terms = [];
+        for (var w = 0; w < words.length; w++) {
+            if (terms.length) {
+                if (words[w] !== 'AND') return whole;
+                w++;
+            }
+            var not = words[w] === 'NOT';
+            if (not) w++;
+            var word = words[w] || '';
+            if (word === '' || /^(AND|OR|NOT)$/.test(word) || /^[+\-]/.test(word) || /^\(\s*\)$/.test(word)) return whole;
+            terms.push((not ? 'NOT ' : '') + word);
+        }
+
+        var baseQuery = '';
+        if (!/^NOT /.test(terms[0])) {
+            if (terms.length === 1) return whole;
+            baseQuery = terms.shift();
+            if (baseQuery.charAt(0) === '(') baseQuery = baseQuery.slice(1, -1).trim();
+        }
+        return {
+            baseQuery: baseQuery,
+            extraTerms: terms.filter(function (t, idx) { return terms.indexOf(t) === idx; })
+        };
+    }
+
+    // term === null removes the base search; otherwise removes that exact extra term.
+    function removeQueryPart(text, appliedQuery, baseQuery, extraTerms, term) {
+        var cur = String(text == null ? '' : text).trim();
+        var base = String(baseQuery == null ? '' : baseQuery);
+        var terms = (extraTerms || []).slice();
+        var edited = cur !== String(appliedQuery == null ? '' : appliedQuery).trim()
+            && cur !== composeFlatQuery(base, terms).trim();
+        var next = edited ? parseFlatQuery(cur) : { baseQuery: base, extraTerms: terms };
+        var removed = false;
+        if (term === null) {
+            removed = next.baseQuery === base;
+            if (removed) next.baseQuery = '';
+        } else {
+            var at = next.extraTerms.indexOf(term);
+            removed = at !== -1;
+            if (removed) next.extraTerms.splice(at, 1);
+        }
+        return {
+            baseQuery: next.baseQuery,
+            extraTerms: next.extraTerms,
+            q: (removed || next.extraTerms.length) ? composeFlatQuery(next.baseQuery, next.extraTerms) : cur
+        };
     }
 
     function computeSeverityCounts(st) {
@@ -419,6 +474,11 @@
         var menu = document.getElementById(menuId);
         if (!wrap || !btn || !menu) return function () {};
         function setOpen(open) {
+            // Only one menu may be open at a time, including when opened from code.
+            var active = wireDropdown.active;
+            if (open && active && active !== setOpen) active(false);
+            if (open) wireDropdown.active = setOpen;
+            else if (active === setOpen) wireDropdown.active = null;
             menu.style.display = open ? 'block' : 'none';
             btn.setAttribute('aria-expanded', open ? 'true' : 'false');
         }
@@ -674,6 +734,119 @@
         });
     }
 
+    // Mirrors AiEvidenceService::isSensitiveFieldKey().
+    function isSensitiveFieldKey(key) {
+        var raw = String(key == null ? '' : key).trim();
+        if (/(password|passwd|secret|token|community|apikey|privatekey|psk)$/i.test(raw)) return true;
+        var split = raw.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+        return /(^|[^a-z0-9])(password|passwd|pass|pwd|secret|shared_secret|psksecret|token|access_token|refresh_token|api_key|apikey|authorization|cookie|set_cookie|private_key|ssh_key|snmp_community|community|psk|pre_shared_key)($|[^a-z0-9])/.test(split);
+    }
+
+    function collectQueryFields(rows) {
+        var core = ['source', 'facility', 'level', 'gl2_remote_ip'];
+        var secretText = /\[REDACTED|passw|passphrase|secret|token|bearer|community|authorization|cookie|-----BEGIN|(^|[^a-z0-9])(pass|pwd|psk|key)($|[^a-z0-9])/i;
+        var found = Object.create(null);
+        function add(key, v) {
+            if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(key) || isSensitiveFieldKey(key)) return;
+            if (v === null || v === undefined || typeof v === 'object') return;
+            var val = String(v).trim();
+            if (val === '' || val === '-') return;
+            var f = found[key] || (found[key] = { count: 0, values: Object.create(null) });
+            f.count++;
+            if (val.length > 64 || /^[\[{]/.test(val) || /[\x00-\x1f\x7f]/.test(val) || secretText.test(val)) return;
+            f.values[val] = (f.values[val] || 0) + 1;
+        }
+        function coreRank(k) {
+            var i = core.indexOf(k);
+            return i === -1 ? core.length : i;
+        }
+        (Array.isArray(rows) ? rows : []).forEach(function (row) {
+            if (!row) return;
+            core.forEach(function (k) { add(k, row[k]); });
+            var extra = row.fields && typeof row.fields === 'object' ? row.fields : {};
+            Object.keys(extra).forEach(function (k) {
+                if (core.indexOf(k) !== -1 || /^gl2_/.test(k) || /^(message|full_message|timestamp|streams)$/.test(k)) return;
+                add(k, extra[k]);
+            });
+        });
+        return Object.keys(found).sort(function (a, b) {
+            return coreRank(a) - coreRank(b) || found[b].count - found[a].count || (a < b ? -1 : 1);
+        }).slice(0, 40).map(function (k) {
+            var vals = found[k].values;
+            return {
+                name: k,
+                values: Object.keys(vals).sort(function (a, b) {
+                    return vals[b] - vals[a] || (a < b ? -1 : 1);
+                }).slice(0, 10)
+            };
+        });
+    }
+
+    // Each suggestion is the full query text, because a datalist replaces the whole input.
+    function buildQuerySuggestions(text, fields) {
+        var s = String(text == null ? '' : text);
+        var start = 0;
+        var inQuote = false;
+        for (var i = 0; i < s.length; i++) {
+            var ch = s.charAt(i);
+            if (ch === '\\') { i++; continue; }
+            if (ch === '"') { inQuote = !inQuote; continue; }
+            if (!inQuote && (/\s/.test(ch) || (ch === '(' && s.charAt(i - 1) !== ':'))) start = i + 1;
+        }
+        var head = s.slice(0, start);
+        var token = s.slice(start);
+        if (token === '' && head !== '') return [];
+        var out = [];
+        var colon = token.indexOf(':');
+        if (colon === -1) {
+            (fields || []).forEach(function (f) {
+                if (f.name.toLowerCase().indexOf(token.toLowerCase()) === 0) out.push(head + f.name + ':');
+            });
+            return out.slice(0, 20);
+        }
+        var name = token.slice(0, colon);
+        var part = token.slice(colon + 1).toLowerCase();
+        (fields || []).forEach(function (f) {
+            if (f.name !== name) return;
+            f.values.forEach(function (v) {
+                var bare = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(v) && !/^(AND|OR|NOT)$/.test(v);
+                var written = bare && part.charAt(0) !== '"'
+                    ? v
+                    : '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+                var lower = written.toLowerCase();
+                if (lower.indexOf(part) === 0 && lower !== part) out.push(head + name + ':' + written);
+            });
+        });
+        return out;
+    }
+
+    function wireQuerySuggest(inputId, listId) {
+        var input = document.getElementById(inputId);
+        var list = document.getElementById(listId);
+        if (!input || !list) return function () {};
+        var fields = [];
+        var shown = '';
+        function refresh() {
+            var options = buildQuerySuggestions(input.value, fields);
+            var key = JSON.stringify(options);
+            if (key === shown) return;
+            shown = key;
+            list.textContent = '';
+            options.forEach(function (value) {
+                var opt = document.createElement('option');
+                opt.value = value;
+                list.appendChild(opt);
+            });
+        }
+        input.addEventListener('input', refresh);
+        input.addEventListener('focus', refresh);
+        return function (rows) {
+            var next = collectQueryFields(rows);
+            if (next.length) fields = next;
+            refresh();
+        };
+    }
+
     window.__glLogHelpers = {
         esc: esc,
         pad2: pad2,
@@ -691,6 +864,7 @@
         formatTermChipLabel: formatTermChipLabel,
         composeFlatQuery: composeFlatQuery,
         parseFlatQuery: parseFlatQuery,
+        removeQueryPart: removeQueryPart,
         computeSeverityCounts: computeSeverityCounts,
         sevKey: sevKey,
         sevBadge: sevBadge,
@@ -701,7 +875,11 @@
         buildFieldsGrid: buildFieldsGrid,
         buildRowActions: buildRowActions,
         renderHistogramBars: renderHistogramBars,
-        bindExpandableRow: bindExpandableRow
+        bindExpandableRow: bindExpandableRow,
+        isSensitiveFieldKey: isSensitiveFieldKey,
+        collectQueryFields: collectQueryFields,
+        buildQuerySuggestions: buildQuerySuggestions,
+        wireQuerySuggest: wireQuerySuggest
     };
 })();
 </script>

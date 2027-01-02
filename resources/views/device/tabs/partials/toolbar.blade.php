@@ -23,9 +23,10 @@
 {{-- Row 1: Single Search Row (no "More" menu) --}}
 <div class="gl-dt-search-row">
     <form id="gl-search-form" class="gl-dt-search-form">
-        <input type="text" id="gl-query" class="form-control input-sm" value="{{ $initialQuery ?? '' }}"
+        <input type="text" id="gl-query" list="gl-query-suggest" class="form-control input-sm" value="{{ $initialQuery ?? '' }}"
                aria-label="Search logs"
                placeholder="Search this device's logs, for example: port 1/1/48">
+        <datalist id="gl-query-suggest"></datalist>
         <button type="submit" class="btn btn-primary btn-sm">Search</button>
     </form>
 
