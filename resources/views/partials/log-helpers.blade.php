@@ -225,13 +225,36 @@
     }
 
     function composeFlatQuery(baseQuery, extraTerms) {
-        var base = String(baseQuery == null ? '' : baseQuery).trim();
+        function clean(v) {
+            var t = String(v == null ? '' : v).trim();
+            // trim() also eats the space of a trailing "\ ", which would escape our bracket.
+            return /(^|[^\\])(\\\\)*\\$/.test(t) ? t + ' ' : t;
+        }
+        function isOneGroup(s) {
+            if (s.charAt(0) !== '(' || s.charAt(s.length - 1) !== ')') return false;
+            var depth = 0;
+            var inQuote = false;
+            for (var i = 0; i < s.length; i++) {
+                var ch = s.charAt(i);
+                if (ch === '\\') { i++; continue; }
+                if (ch === '"') { inQuote = !inQuote; continue; }
+                if (inQuote) continue;
+                if (/[\/\[\]{}]/.test(ch)) return false;
+                if (ch === '(') depth++;
+                if (ch === ')') {
+                    depth--;
+                    if (depth === 0) return i === s.length - 1;
+                }
+            }
+            return false;
+        }
+        var base = clean(baseQuery);
         var terms = [];
         (extraTerms || []).forEach(function (t) {
-            var clean = String(t == null ? '' : t).trim();
-            if (clean !== '' && terms.indexOf(clean) === -1) terms.push(clean);
+            var c = clean(t);
+            if (c !== '' && terms.indexOf(c) === -1) terms.push(c);
         });
-        return (base !== '' ? ['(' + base + ')'] : []).concat(terms).join(' AND ');
+        return (base !== '' ? [isOneGroup(base) ? base : '(' + base + ')'] : []).concat(terms).join(' AND ');
     }
 
     function parseFlatQuery(rawQuery) {

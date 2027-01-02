@@ -107,6 +107,27 @@ if (fnCompose && fnParse) {
   const composedCtor = ctx.composeFlatQuery('', ['constructor']);
   check(composedCtor === 'constructor', 'Fix 2: composeFlatQuery keeps constructor term', composedCtor);
 
+  // Avoid double brackets on single groups and keep escaped trailing spaces
+  const composeCases = [
+    ['(a AND b OR c)', '(a AND b OR c) AND NOT "x"'],
+    ['(a) OR (b)', '((a) OR (b)) AND NOT "x"'],
+    ['((a) OR b)', '((a) OR b) AND NOT "x"'],
+    ['("a)" OR b)', '("a)" OR b) AND NOT "x"'],
+    ['a\\ ', '(a\\ ) AND NOT "x"'],
+    ['a\\\\', '(a\\\\) AND NOT "x"'],
+  ];
+  composeCases.forEach(function (c) {
+    const out = ctx.composeFlatQuery(c[0], ['NOT "x"']);
+    check(out === c[1], 'Fix 2: composeFlatQuery(' + JSON.stringify(c[0]) + ', [NOT "x"])', out);
+  });
+  const escapedSpaceParsed = ctx.parseFlatQuery('(a\\ ) AND b');
+  const escapedSpaceRecomposed = ctx.composeFlatQuery(escapedSpaceParsed.baseQuery, escapedSpaceParsed.extraTerms);
+  check(
+    escapedSpaceRecomposed === '(a\\ ) AND b',
+    'Fix 2: parse then compose preserves (a\\ ) AND b',
+    escapedSpaceRecomposed
+  );
+
   // Full Explorer flow: syncUnsaved + appendFlatTerm -> parse -> remove hide -> recompose
   const fnSync = extractFn(explorerSrc, 'syncUnsaved');
   const fnAppend = extractFn(explorerSrc, 'appendFlatTerm');
